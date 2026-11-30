@@ -22,9 +22,15 @@ gewählt. Für die Sichtprobe lag die Achse rund 37 mm hinter der
 Tischmitte, in der Nähe der heutigen OAK4.
 
 1. [Passprobe](cad/passprobe_tisch.stl) auf der flachen Seite drucken.
-   Flächen am Tisch und außen am Profil anlegen. Die Passprobe ist
-   eine Querschnittslehre. Freiraum für Unterbacke und Steckschlüssel
-   zusätzlich über die vollen 144 mm Klemmenbreite kontrollieren.
+   Die obere Lasche flach auf die Tischplatte legen und die Lehre zur
+   Tischmitte schieben, bis der Zahn die kantenseitige Profilflanke
+   berührt. [Seitliche Schnittansicht mit beiden Anlageflächen](passprobe-schnitt.png). Die Lehre hat an der
+   Holzaußenkante keinen festen Anschlag. Waagerechtes Verschieben
+   der Lehre ist deshalb kein direktes Maß für das Spiel der Klemme.
+   Die Unterbacke hat im CAD 33 mm lichte Weite für das 32-mm-Profil.
+   Den Abstand von der Holzaußenkante zur nahen Stahlflanke am
+   vorgesehenen Einbauort direkt prüfen (Soll 35 mm). Freiraum für
+   Unterbacke und Steckschlüssel über 144 mm Klemmenbreite prüfen.
 2. Unterbacke mit Stahl-Gegenplatte von unten ansetzen. Die Oberseite
    der Stahl-Gegenplatte greift unter die Unterseite des Stahlprofils.
    Beide M8-Verbindungen gleichmäßig anlegen. Breite Scheiben liegen

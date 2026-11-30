@@ -509,6 +509,14 @@ ab 12:52 AWST bei Aufgabenvertrauen `Unsure`. Artefakte unter
 - Dritte Kamera ist laut Nutzer angekommen. Ihr Einbau und die
   Einmessung des mobilen Boards zur relativen Tischmessung folgen separat.
   Seitlicher Boardanschlag bleibt separat.
+- 30.11.: Nutzer beobachtet an der rechten Passprobe etwa 3 mm
+  horizontale Luft. Die Bezugflächen des beobachteten Spalts sind offen.
+  Geprüft: Die Lehre hat keinen Holz-Kantenanschlag. Die Unterbacke
+  hat nominell 1 mm horizontale Gesamtluft auf dem 32-mm-Profil.
+  Nutzer bestätigt den direkten Rücksprung von 35 mm. Schnittansicht
+  aus der vorhandenen STL zeigt die obere Auflage und den beim
+  Einschieben an der nahen Profilflanke anliegenden Zahn.
+  [Schnittansicht](hardware/oak_4d_right/passprobe-schnitt.png).
 
 ## Object scan und Asset Library, 26.11.2026
 
