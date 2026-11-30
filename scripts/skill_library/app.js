@@ -22,6 +22,7 @@ const workflowPhase = {
   usb_calibration: "oak_calibration",
   usb_calibration_unavailable: "camera_publish",
   offline_plan: "planning",
+  offline_followup: "planning",
   n100_approach: "motion_review",
   wrist_diagnostic: "wrist",
   oak_entry_capture: "wrist",
@@ -369,6 +370,7 @@ function actions(program) {
     buttons.append(startButton(program, "live", "Start program", "primary"));
     if (program.camera_program) buttons.append(link(programRoute(program.camera_program), "button secondary", "Open camera calibration"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Run offline demo", program.live_available ? "secondary" : "primary"));
+    if (program.drawing_demo_available) buttons.append(startButton(program, "drawing_demo", "Replay drawing reuse", "secondary"));
   }
   section.append(buttons);
   const message = element("p", "feedback");
@@ -407,7 +409,7 @@ function runState(run) {
     ["motion_review", "contact_review"].includes(run.phase);
   const label = waiting ? "REVIEW REQUIRED" :
     ({ running: "RUNNING", succeeded: "COMPLETE", failed: "FAILED" }[run.state] || "UNKNOWN");
-  const mode = { live: "CELL", demo: "OFFLINE DEMO", calibrate: "OAK4 CALIBRATION",
+  const mode = { live: "CELL", demo: "OFFLINE DEMO", drawing_demo: "OFFLINE DRAWING", calibrate: "OAK4 CALIBRATION",
     setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY" }[run.mode];
   return `${mode} · ${label}`;
 }
@@ -498,6 +500,48 @@ function artifactLinks(run) {
   return list.childElementCount ? list : null;
 }
 
+function trajectoryReuse(report) {
+  const section = element("section", "trajectory-reuse");
+  section.append(element("h3", "", "Trajectory reuse"));
+  const phases = {high: "High approach", entry: "Open entry", followup: "Turning and drawing"};
+  const statuses = {reused: "REUSED 1:1", rechecked: "SAME COMMANDS · RECHECKED", new: "NEWLY PLANNED"};
+  const evidence = {real_executed: "real run", offline_qualified: "offline qualification", simulated: "simulation"};
+  for (const [part, result] of Object.entries(report)) {
+    if (!result) continue;
+    const total = result.planned_duration_s;
+    const reused = result.reused_duration_s;
+    if (total > 0 && Number.isFinite(reused)) {
+      const share = `${(100 * reused / total).toFixed(0)}% of ${total.toFixed(1)} s nominal motion reused 1:1`;
+      const planning = Number.isFinite(result.planning_s) ? ` · ${result.planning_s.toFixed(1)} s offline planning and checks` : "";
+      section.append(element("p", "", `${phases[part] || "Approach"} · ${share}${planning}`));
+      if (reused > 0 && Number.isFinite(result.proof_reused_duration_s)) {
+        section.append(element("p", "", `Existing proof retained for ${result.proof_reused_duration_s.toFixed(1)} s of nominal motion.`));
+      }
+    }
+    for (const [phase, item] of Object.entries(result.phases || {})) {
+      const list = element("ul", "arm-evidence");
+      for (const group of item.groups || []) {
+        const duration = Number.isFinite(group.duration_s) ? ` · ${group.duration_s.toFixed(1)} s` : "";
+        const status = evidence[group.reference_status];
+        const reference = group.reference_run ? ` · Reference ${group.reference_run}${status ? ` (${status})` : ""}` : "";
+        const label = group.phase ? ` · ${group.phase.replaceAll("_", " ")}` : "";
+        list.append(element("li", "", `${statuses[group.kind] || group.kind}${label}${duration}${reference}`));
+      }
+      for (const rejection of item.rejected || []) {
+        const reference = rejection.reference_run ? `Reference ${rejection.reference_run} skipped` : "Reuse skipped";
+        list.append(element("li", "", `${reference} · ${rejection.reason}`));
+      }
+      if (list.childElementCount) {
+        const title = phases[phase] || phase.replaceAll("_", " ");
+        const details = element("details", "");
+        details.append(element("summary", "", title), list);
+        section.append(details);
+      }
+    }
+  }
+  return section;
+}
+
 function eventList(run) {
   const list = element("ol", "events");
   for (const event of [...(run.events || [])].reverse()) {
@@ -542,6 +586,10 @@ function updateStatus() {
   }
   const evidence = run.result && summarizeResult(run.result);
   if (evidence) next.push(evidence);
+  if (run.trajectory_reuse) next.push(trajectoryReuse(run.trajectory_reuse));
+  if (run.result?.trajectory_catalog_error) {
+    next.push(element("p", "feedback", `TRAJECTORY CATALOG UPDATE FAILED · ${run.result.trajectory_catalog_error}`));
+  }
   const artifacts = artifactLinks(run);
   if (artifacts) next.push(artifacts);
   if (run.events?.length) next.push(eventList(run));

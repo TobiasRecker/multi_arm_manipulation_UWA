@@ -18,7 +18,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from carton_camera_session import validate_session
-from run_carton_program import live_inputs, CAMERA_PROGRAM
+from run_carton_program import live_inputs, CAMERA_PROGRAM, DRAWING_REPLAY
 from run_multi_camera_program import PROGRAM as MULTI_CAMERA_PROGRAM
 from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availability
 from run_return_home import PROGRAM as HOME_PROGRAM, catalog as home_catalog, validate_request as home_request
@@ -42,7 +42,7 @@ STAGES = [
     {"id": "snapshot", "title": "Read the robot state", "description": "Read the joints and grippers on the N100 and check readiness on ROSmini."},
     {"id": "capture", "title": "Capture the scene", "description": "Acquire current native OAK4 and OAK Pro images when both references are available. Keep the carton still."},
     {"id": "registration", "title": "Locate the carton", "description": "Average agreeing accepted camera poses, or use one strict fit with a second-view presence/occlusion check."},
-    {"id": "planning", "title": "Plan both arms", "description": "Compute and check the high approach and open entry on ROSmini."},
+    {"id": "planning", "title": "Plan both arms", "description": "Check the high approach and open entry on ROSmini. The offline demo tries saved trajectory groups first."},
     {"id": "motion_review", "title": "Review the approach", "description": "Review the current paths in UWA Robot Power before real motion."},
     {"id": "wrist", "title": "Inspect the grasp alignment", "description": "Measure the visible carton rim in archived wrist-camera images. Real contact uses a fresh OAK4 entry photo."},
     {"id": "contact_review", "title": "Close and hold", "description": "Review the actual entry before closing both grippers on the supported carton."},
@@ -68,6 +68,20 @@ def read_json(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+
+
+def followup_reuse(report):
+    if not report:
+        return None
+    reference = report.get("reference") or {}
+    label = reference.get("run_id") or (f"drawing archive {reference['sha256'][:12]}" if "sha256" in reference else None)
+    groups = [dict(phase=group["id"], duration_s=group["duration_s"],
+                   kind="reused" if group["status"] == "reused_exact" else "new",
+                   reference_run=label if group["status"] == "reused_exact" else None)
+              for group in report["groups"]]
+    return dict(phases={"followup": dict(groups=groups)},
+                planned_duration_s=report["total_duration_s"], reused_duration_s=report["reused_duration_s"],
+                planning_s=report["planning_elapsed_s"] + report["qualification_elapsed_s"])
 
 
 def now():
@@ -132,7 +146,8 @@ class Runs:
                        description=('Both right arms grasp the carton20mm higher, lift it20mm together and estimate its mass from wrist forces.' if weigh else
                            "Both right arms grasp the known Avocado carton at its measured pose and hold it on the table."),
                        object="Avocado carton", arms=["Right front", "Right rear"], stages=stages,
-                       demo_available=True, live_available=camera["live_blocker"] is None, **camera)
+                       demo_available=True, drawing_demo_available=(DRAWING_REPLAY / "reuse-manifest.json").is_file(),
+                       live_available=camera["live_blocker"] is None, **camera)
         if air:
             program.update(title='Carton grasp and drawing air trial',
                 description='Use the rehearsed grasp, weigh the empty carton, then carry out the house, circles and six virtual drilling cycles with an empty worker gripper.',
@@ -202,6 +217,11 @@ class Runs:
             record["finished_at"] = exit_record["at"]
         if result is not None:
             record["result"] = result
+        if metadata["program"] == PROGRAM_ID:
+            approach = read_json(output / "plan/workflow.json").get("trajectory_reuse")
+            followup = followup_reuse(read_json(output / "air-followup/qualified.json").get("trajectory_reuse"))
+            if approach or followup:
+                record["trajectory_reuse"] = dict(approach=approach, followup=followup)
         decision = read_json(output/'multiview/decision.json')
         if decision:
             record['perception'] = decision
@@ -230,7 +250,7 @@ class Runs:
         write_json(directory / "exit.json", dict(code=code, at=now()))
 
     def start(self, program, mode, options=None):
-        allowed = {PROGRAM_ID: {"demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
+        allowed = {PROGRAM_ID: {"demo", "drawing_demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
                    MULTI_CAMERA_PROGRAM: {'setup', 'gui'}, PEN_PROGRAM: {'inspect', 'plan', 'live'},
                    HOME_PROGRAM: {'demo', 'plan', 'live'}}
         if not isinstance(program, str) or not isinstance(mode, str) or program not in allowed or mode not in allowed[program]:
@@ -277,6 +297,8 @@ class Runs:
             else:
                 command = [sys.executable, str(ROOT / "tools/run_carton_program.py"),
                            "--program", program, "--mode", mode, "--output", str(output)]
+                if program == PROGRAM_ID and mode in {"demo", "drawing_demo", "live"}:
+                    command.extend(["--trajectory-catalog", str(self.directory / "trajectory-catalog")])
             if mode in {'live', 'calibrate'} or (program == PEN_PROGRAM and mode == 'plan'):
                 command.extend(["--live-config", str(self.live_config)])
             started_at = now()

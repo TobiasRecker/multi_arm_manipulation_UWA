@@ -54,6 +54,7 @@ DEMO_OBSERVATIONS = WORKSPACE / (
 )
 DEMO_WRISTS = WORKSPACE / "setup/tasks/carton_grasp_20261118_wrist01"
 DEMO_ROI = (2400, 2850, 5000, 5050)
+DRAWING_REPLAY = WORKSPACE / "setup/tasks/carton-air-demo-20261126/input-cache01"
 
 
 class Progress:
@@ -114,7 +115,7 @@ def offline_tool(script, *args, checker_prefix=None):
     return offline_command(sys.executable, REPO / "tools" / script, *args, checker_prefix=checker_prefix)
 
 
-def run_demo(program, progress):
+def run_demo(program, progress, *, trajectory_catalog=None):
     out = progress.output
     progress.update("oak_registration", "Fitting the carton pose from the recorded native OAK4 image.")
     registration = out / "registration"
@@ -131,8 +132,10 @@ def run_demo(program, progress):
 
     progress.update("offline_plan", "Preparing and checking the approach from recorded arm observations.")
     plan = out / "plan"
+    planner = ("run_carton_reuse_plan.py", "--trajectory-catalog", trajectory_catalog) if trajectory_catalog else (
+        "run_carton_cycle.py", "--plan-only")
     command = offline_tool(
-        "run_carton_cycle.py", "--plan-only", "--program", program,
+        *planner, "--program", program,
         "--observations", DEMO_OBSERVATIONS, "--object-pose", registration / "object-pose.json",
         "--output", plan,
     )
@@ -169,6 +172,57 @@ def run_demo(program, progress):
                if value.get("overlay")},
         },
     }
+
+
+def run_drawing_demo(progress, trajectory_catalog):
+    out = progress.output
+    progress.update("offline_followup", "Replaying the checked drawing sequence with exact controller data.")
+    references = []
+    if trajectory_catalog:
+        from carton_library_reuse import followup_references
+
+        references = followup_references(trajectory_catalog)
+    command = offline_tool("prepare_carton_air_followup.py", "--replay-bundle", DRAWING_REPLAY,
+                           "--output", out / "air-followup", "--local-replay", "--exact-reuse",
+                           *[arg for reference in references for arg in ("--reference-manifest", reference)])
+    logged_command(command, out / "offline-followup.log", 1200)
+    report = load_json(out / "air-followup/qualified.json")
+    if report.get("success") is not True or report.get("executable") is not False:
+        raise ValueError("The offline drawing replay did not produce a complete qualification.")
+    return {"plan": f"Offline drawing sequence · {report['phases']} checked phases"}
+
+
+def run_drawing_plan(progress, args):
+    from carton_library_reuse import DRAWING_PROGRAM, followup_references
+
+    references = followup_references(args.trajectory_catalog)
+    rejected = []
+    for grip in (DRAWING_PROGRAM, WEIGH_PROGRAM, PROGRAM):
+        attempt = progress.output / grip
+        attempt.mkdir()
+        plan, followup = attempt / "plan", attempt / "air-followup"
+        progress.update("offline_plan", f"Checking acquisition and weighing with {grip}.")
+        try:
+            logged_command(offline_tool("run_carton_reuse_plan.py", "--program", grip,
+                "--observations", args.observations.resolve(strict=True),
+                "--object-pose", args.object_pose.resolve(strict=True), "--weigh",
+                "--trajectory-catalog", args.trajectory_catalog.resolve(), "--output", plan),
+                attempt / "offline-plan.log", 240)
+            progress.update("offline_followup", f"Checking the complete drawing sequence with {grip}.")
+            target = ["--local-replay"] if args.local_replay else ["--job", "carton-reuse-" + uuid.uuid4().hex[:12]]
+            logged_command(offline_tool("prepare_carton_air_followup.py", "--plan", plan, "--output", followup,
+                "--exact-reuse", *target, *[arg for path in references for arg in ("--reference-manifest", path)]),
+                attempt / "offline-followup.log", 1500)
+            report = load_json(followup / "qualified.json")
+            if report.get("success") is not True or report.get("executable") is not False:
+                raise ValueError("The drawing sequence did not qualify offline.")
+        except (OSError, RuntimeError, ValueError) as error:
+            rejected.append(dict(grasp=grip, reason=str(error)))
+            continue
+        return dict(plan=f"{report['phases']} checked drawing phases", grasp=grip,
+                    approach=str(plan), followup=str(followup), rejected_grasps=rejected)
+    raise ValueError("No complete grasp and drawing plan. " + " · ".join(
+        f"{item['grasp']}: {item['reason']}" for item in rejected))
 
 
 def live_inputs(path, *, camera_id="oak4"):
@@ -967,13 +1021,21 @@ def run_live(program, progress, config_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("demo", "live", "calibrate"), required=True)
+    parser.add_argument("--mode", choices=("demo", "drawing_demo", "drawing_plan", "live", "calibrate"), required=True)
     parser.add_argument("--program", choices=(PROGRAM, CAMERA_PROGRAM), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--live-config", type=Path)
+    parser.add_argument("--trajectory-catalog", type=Path)
+    parser.add_argument("--observations", type=Path)
+    parser.add_argument("--object-pose", type=Path)
+    parser.add_argument("--local-replay", action="store_true")
     args = parser.parse_args()
     if args.program == CAMERA_PROGRAM and args.mode != "calibrate":
         parser.error("The OAK4 camera calibration program uses --mode calibrate.")
+    if args.mode == "drawing_plan" and not (args.observations and args.object_pose and args.trajectory_catalog):
+        parser.error("Drawing planning requires saved observations, object pose and trajectory catalog.")
+    if args.mode != "drawing_plan" and (args.observations or args.object_pose or args.local_replay):
+        parser.error("Saved planning inputs and --local-replay require --mode drawing_plan.")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     marker = output / ".program-run"
@@ -984,8 +1046,14 @@ def main():
                     else "Starting the selected carton program.")
     try:
         if args.mode == "demo":
-            result = run_demo(args.program, progress)
+            result = run_demo(args.program, progress, trajectory_catalog=args.trajectory_catalog)
             message = "Recorded carton pose, checked approach and wrist diagnostic completed."
+        elif args.mode == "drawing_demo":
+            result = run_drawing_demo(progress, args.trajectory_catalog)
+            message = "Offline drawing sequence checked."
+        elif args.mode == "drawing_plan":
+            result = run_drawing_plan(progress, args)
+            message = "Acquisition and complete drawing sequence checked offline."
         elif args.mode == "calibrate":
             result = calibrate_camera(progress, args.live_config)
             message = "Right table camera reference saved for 12 hours."
@@ -997,6 +1065,21 @@ def main():
         message = str(error) or "Program interrupted."
         progress.update("failed", message, error=message)
         return 1
+    if args.trajectory_catalog and args.mode in {"demo", "drawing_demo", "live"}:
+        try:
+            from carton_library_reuse import record_completed, record_offline_followup
+
+            completed_at = datetime.now(timezone.utc).isoformat()
+            if args.mode == "drawing_demo":
+                result["trajectory_catalog"] = record_offline_followup(args.trajectory_catalog, output, completed_at)
+            else:
+                result["trajectory_catalog"] = record_completed(
+                    args.trajectory_catalog, output, completed_at=completed_at,
+                    status="real_executed" if args.mode == "live" else "offline_qualified",
+                    followup=bool(result.get("air_demo")))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Trajectory catalog: {error}", file=sys.stderr)
+            result["trajectory_catalog_error"] = str(error)
     progress.update("done", message, result=result)
     return 0
 

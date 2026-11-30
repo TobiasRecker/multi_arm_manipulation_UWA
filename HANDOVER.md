@@ -1,5 +1,36 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Zweites PRO-Board passend aufgelegt, 30.11.2026
+
+Frische OAK4- und USB-OAK-Aufnahmen um12:18AWST bestätigen für BEIDE neuen
+festen Boards je35/35eigene Marker und54/54ChArUco-Ecken in beiden Kameras.
+Rechtes Board mit IDs50–84 vollständig frei und innerhalb beider Bilder;
+grobe Plattenrandreserve OAK4 etwa555px/USB198px. Quer mittig mit freier Fläche
+zum Tischspalt. Position zum Beibehalten und planen Befestigen empfohlen.
+Befestigung noch nicht gemeldet, keine neue Referenz aktiviert. Neue
+Boardbezüge nach endgültiger Befestigung gezielt einmessen.
+[Prüfbilder und Nachweis](work/right-pro-board-placement-20261130.md).
+
+## Neues linkes PRO-Board lose aufgelegt, 30.11.2026
+
+Nutzer meldet die professionellen Boards fertig; linkes550x400mm-Board liegt
+lose und soll vor dem Kleben positioniert werden. Aktuelle native OAK4- und
+USB-OAK-Aufnahmen mit neuer PRO-v1-Definition ausgewertet: beide35/35Marker
+und54/54Ecken erkannt. Alte Boarddefinitionen für diese Messung ungeeignet.
+
+Empfohlene lose Probe:90Grad drehen (550mm quer zwischen den Armseiten),
+Mittelpunkt ca.75mm vom Tischspalt weg nach außen, quer mittig bleiben.
+Äußere Plattenkante bleibt damit ungefähr gleich,150mm mehr freie Fläche
+zur Zellmitte. Nutzer hat anschließend umgelegt; beide aktuellen Fotos um
+12:10AWST bestätigen erneut35/35Marker und54/54Ecken. Muster frei, Kabel
+außerhalb der Mustermerkmale. Tatsächliche Verschiebung grob66mm nach außen.
+Position zum Beibehalten und planen Befestigen empfohlen; Festkleben noch
+nicht gemeldet. Nach Befestigung neuen Boardbezug gezielt einmessen.
+Kein Nachweis höherer metrischer Genauigkeit. Keine neue Kamera-/Board-/
+Basisreferenz oder Roboter-/Schutzänderung. Neue Bilder und Befund unter
+`setup/tasks/left-pro-board-placement-20261130/pose02/verification.json`.
+[Aufnahmen und Nachweis](work/left-pro-board-placement-20261130.md).
+
 ## Qualitätsaufnahmen der Program Library, 26.11.2026
 
 Auf Nutzerwunsch greifen statische Qualitätsaufnahmen auf die OAK4-HQ-Modi

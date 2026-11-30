@@ -1,5 +1,23 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## 1:1-Bahnwiederverwendung, Nutzerentscheidung 30.11.2026
+
+- In der Program Library zuerst passende geprüfte Controllergruppen suchen.
+  Die tatsächlichen Gelenksollwerte, Ableitungen, Zeiten und Armgruppen
+  unverändert übernehmen. An gemeinsamen Haltepunkten anschließen und
+  den Freiraum auch für übernommene Bahnen in der aktuellen Szene belegen.
+- Beim Karton den bewährten objektbezogenen Griff und die bekannte
+  Halterkonfiguration bevorzugen. Den Anschluss an die gespeicherte
+  Arbeitslage für Drehen und Zeichnen prüfen. Falls erforderlich eine neue
+  Griffkonfiguration samt vollständiger Folge offline untersuchen.
+- Erfolgreiche Läufe automatisch aufnehmen. Bis zu drei ausreichend
+  unterschiedliche Referenzen je Programmvariante und Phase führen.
+  Bei Duplikaten entscheidet der vergleichbar nachgewiesene Freiraum,
+  bei Gleichstand oder fehlender Vergleichbarkeit der neuere Lauf.
+- Kartonpilot zuerst offline abnehmen. Jede konkrete Realfahrt bleibt
+  an ihre aktuelle Motion Review gebunden. Für die reale Luftprobe sind
+  weiterhin bestätigte Kartonmaße nötig.
+
 ## Reale Haus-/Bohrbahnprobe ohne Werkzeug, Nutzerauftrag26.11.2026
 
 - Nach dem erfolgreichen Kartongriff den vollständigen in Gazebo erprobten

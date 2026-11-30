@@ -7,6 +7,7 @@ coupled-motion commissioning and explicit Motion Review on the control host.
 import argparse
 from pathlib import Path
 import shutil
+import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -38,6 +39,7 @@ def source_phases(data):
 
 
 def qualify(args):
+    began=time.monotonic()
     folder=args.bundle.resolve();out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
     data=demo.read(folder/'input.json');draft=demo.read(args.draft)
     if not draft.get('success') or draft.get('phase')!='COARSE_HARDWARE_DRAFT_PASSED':
@@ -45,8 +47,8 @@ def qualify(args):
     data=dict(data,start=draft['start'],pose=draft.get('proposed_pose',data['pose']),
         offsets=draft.get('proposed_offsets',data['offsets']),nominal_jaws=draft.get('nominal_jaws',data['nominal_jaws']))
     p=HardwareProblem.__new__(HardwareProblem);p.directory=out/'cell'
-    p.cfg=data['config'];p.names=data['names'];p.description=(folder/'hardware.urdf').read_text()
-    p.original_description=(folder/'original.urdf').read_text()
+    p.cfg=data['config'];p.names=data['names'];p.description=demo.bundle_description(folder,'hardware.urdf')
+    p.original_description=demo.bundle_description(folder,'original.urdf')
     p.collision=CollisionModel(p.description,p.directory/'moveit')
     shutil.copyfile(folder/'hardware.srdf',p.directory/'moveit/robot.srdf')
     for pair in ET.parse(folder/'hardware.srdf').findall('disable_collisions'):
@@ -65,7 +67,7 @@ def qualify(args):
     envelope=speed_envelope(p,list(p.names),.1,1/12)
     offsets={a:np.asarray(v)for a,v in data['offsets'].items()}
     inverse=np.linalg.inv(offsets['right_front'])
-    reference=(folder/'reference.urdf').read_text()
+    reference=demo.bundle_description(folder,'reference.urdf')
     refchains={a:Chain(reference,'world',a+'_tool0')for a in (*demo.HOLDERS,demo.WORKER)}
     references=source_phases(data)
     report=dict(success=False,executable=False,robot_commands_sent=False,physical_tool=False,
@@ -74,6 +76,11 @@ def qualify(args):
         geometry_check_step_rad=.0025,task_obstacles=data.get('task_obstacles',[]),phases=[],required_followup=
         'Current N100 binding, coupled-motion commissioning and explicit Motion Review',
         sources={str(path):demo.digest(path)for path in [folder/'input.json',args.draft,Path(demo.__file__),Path(__file__)]})
+    exact=draft.get('exact_reuse_requested') is True
+    if exact:
+        from carton_air_cache import qualification_identity, same_joint_state
+        report.update(checker=qualification_identity(),source_binding=dict(
+            input_sha256=demo.digest(folder/'input.json'),draft_sha256=demo.digest(args.draft)))
     demo.write(out/'proof.json',report)
     previous=dict(draft['start']);total=0.
     try:
@@ -82,6 +89,8 @@ def qualify(args):
             if phase.get('reuse_qualified'):
                 from carton_air_cache import controller_record
                 record=controller_record(phase,previous,p.collision.bounds)
+                if record['reused_qualification'].get('archived_checker'):
+                    report['archived_checker_inherited']=True
                 for arm,trajectory in record['trajectories'].items():
                     envelope.check_trajectory(arm,trajectory['points'])
                 demo.write(out/(phase['id']+'.json'),record)
@@ -100,12 +109,17 @@ def qualify(args):
                 if np.ptp(q[:,columns],axis=0).max()>1e-5:
                     raise ValueError('Final circle does not keep the worker fixed')
                 q[:,columns]=q[0,columns]
+            if exact:
+                q[0]=[previous[j] for j in names]
             zeros=np.zeros(len(names))
             spline=make_interp_spline(u,q,k=5,bc_type=([(1,zeros),(2,zeros)],[(1,zeros),(2,zeros)]))
             knots=np.unique(np.r_[0.,spline.t[(spline.t>0)&(spline.t<1)],1.])
             duration=1.
             for iteration in range(8):
                 points=controller_points(spline,knots,duration)
+                if exact:
+                    for point, endpoint in ((points[0],q[0]),(points[-1],q[-1])):
+                        point.update(positions=endpoint.tolist(),velocities=zeros.tolist(),accelerations=zeros.tolist())
                 velocity=interpolation_peaks(dict(points=points),1)
                 acceleration=interpolation_peaks(dict(points=points),2)
                 scale=max(1.,float(velocity.max())/.1,
@@ -113,7 +127,7 @@ def qualify(args):
                 trajectories={}
                 for arm in p.names:
                     columns=[names.index(j)for j in joint_names(arm)]
-                    if np.ptp(q[:,columns],axis=0).max()<1e-9:continue
+                    if np.ptp(q[:,columns],axis=0).max()<(1e-12 if exact else 1e-9):continue
                     subset=[dict(time=row['time'],**{key:np.asarray(row[key])[columns].tolist()
                         for key in ('positions','velocities','accelerations')})for row in points]
                     scale=max(scale,envelope.time_scale(arm,subset))
@@ -121,6 +135,8 @@ def qualify(args):
                 if scale<=1+1e-10:break
                 duration*=scale
             else:raise ValueError('Unable to represent shared bounded controller timing')
+            if exact:
+                duration=points[-1]['time']
             for arm,trajectory in trajectories.items():envelope.check_trajectory(arm,trajectory['points'])
             actual=BPoly.from_derivatives([r['time']for r in points],
                 [[r[k]for k in ('positions','velocities','accelerations')]for r in points])
@@ -132,8 +148,8 @@ def qualify(args):
                 reference_curve=BPoly.from_derivatives([r['time']for r in rp],
                     [[r[k]for k in ('positions','velocities','accelerations')]for r in rp])
             closure=angle_error=tip_error=0.;gap=float('inf')
-            for time in checks:
-                state=dict(previous,**dict(zip(names,actual(time))))
+            for instant in checks:
+                state=dict(previous,**dict(zip(names,actual(instant))))
                 pose=p.chains['right_front'].forward(state)@inverse
                 rear=p.chains['right_rear'].forward(state)
                 wanted=pose@offsets['right_rear']
@@ -143,7 +159,7 @@ def qualify(args):
                     raise ValueError(f"{phase['id']}: interpolated fixed-grip error {closure}m/{angle_error}rad")
                 gap=min(gap,demo.check_state(p,held,data,state,pose))
                 if reference_curve is not None:
-                    t=time/duration*source['phase']['points'][-1]['time']
+                    t=instant/duration*source['phase']['points'][-1]['time']
                     rs=dict(source['start'],**dict(zip(source['phase']['joint_names'],reference_curve(t))))
                     refpose=refchains['right_front'].forward(rs)@np.linalg.inv(data['reference_group']['object_to_tcp']['right_front'])
                     reftool=refchains[demo.WORKER].forward(rs);tool=p.chains[demo.WORKER].forward(state)
@@ -154,7 +170,13 @@ def qualify(args):
             record=dict(id=phase['id'],duration_s=duration,trajectories=trajectories,
                 checked_samples=len(checks),minimum_neighbor_gap_m=gap,fixed_grip_error_m=closure,
                 fixed_grip_error_rad=angle_error,virtual_task_error_m=tip_error,
-                start=dict(previous),end={j:float(v)for j,v in zip(names,actual(duration))})
+                start=dict(previous),end={j:float(v)for j,v in zip(names,q[-1] if exact else actual(duration))})
+            if exact:
+                record['end'].update({j:previous[j] for arm in p.names if arm not in trajectories for j in joint_names(arm)})
+            if exact and phase['id']=='align_reference' and draft.get('reuse_start'):
+                target=draft['reuse_start']['positions']
+                if not same_joint_state(dict(previous,**record['end']),target):
+                    raise ValueError('The checked connector does not end at the saved four-arm working pose')
             demo.write(out/(phase['id']+'.json'),record)
             report.setdefault('controller_files',{})[phase['id']]=demo.digest(out/(phase['id']+'.json'))
             report['phases'].append({k:v for k,v in record.items()if k not in ('trajectories','start','end')})
@@ -167,6 +189,7 @@ def qualify(args):
     except Exception as error:
         report.update(error=str(error),phase='CONTROLLER_INTERPOLATION_AUDIT_REJECTED')
         print('REJECTED',error,flush=True)
+    report['qualification_elapsed_s']=time.monotonic()-began
     demo.write(out/'proof.json',report)
     return 0 if report['success'] else 1
 

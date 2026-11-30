@@ -51,6 +51,8 @@ def build_plan(followup,grasp_plan):
     directory=followup/'result/output/qualified';proof=read(directory/'proof.json')
     if sha(directory/'proof.json')!=receipt['proof_sha256'] or not proof.get('success'):
         raise ValueError('Air qualification proof changed')
+    if proof.get('archived_checker_inherited'):
+        raise ValueError('The air trial needs a current qualification before Motion Review')
     data=read(followup/'input/input.json');draft=read(followup/'result/output/draft/result.json')
     groups=[];start=None
     for summary in proof['phases']:
@@ -67,7 +69,10 @@ def build_plan(followup,grasp_plan):
         groups.append(group)
     selected=sorted({arm for group in groups for arm in group['arms']})
     check_boundaries(dict(start=start,groups=groups),start,proof['end'],selected)
-    if len(groups)!=62 or draft['proposed_offsets']!=data['reference_group']['object_to_tcp']:
+    optional={'align_worker_reference'} if proof['start_kind']=='PLANNED_AFTER_NEW_GRASP_NOT_CURRENT' else set()
+    required=[group for group in groups if group['phase'] not in optional]
+    if (len(required)!=62 or len({group['phase'] for group in groups})!=len(groups)
+            or draft['proposed_offsets']!=data['reference_group']['object_to_tcp']):
         raise ValueError('Complete exact simulation-grip sequence required')
     preview_start=dict(start,**draft['nominal_jaws'])
     preview=dict(start=preview_start,groups=groups,robot_description=preview_model(data,followup/'input',groups),

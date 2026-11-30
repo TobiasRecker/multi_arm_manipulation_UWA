@@ -47,6 +47,11 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def bundle_description(folder, name):
+    """Resolve the container's frozen mesh names in a local offline replay."""
+    return (folder/name).read_text().replace('file:///input/assets/', (folder/'assets').as_uri()+'/')
+
+
 def bind_grip(proof, observations, binding, chains):
     """A task continuation requires the exact successful lift end, not an old pose."""
     if not proof.get('success') or proof.get('height_m') != .020:
@@ -402,8 +407,8 @@ def compile_draft(args):
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
     p=HardwareProblem.__new__(HardwareProblem);p.directory=out/'cell'
     p.cfg=data['config'];p.names=data['names']
-    p.description=(folder/'hardware.urdf').read_text()
-    p.original_description=(folder/'original.urdf').read_text()
+    p.description=bundle_description(folder,'hardware.urdf')
+    p.original_description=bundle_description(folder,'original.urdf')
     p.collision=CollisionModel(p.description,p.directory/'moveit')
     shutil.copyfile(folder/'hardware.srdf',p.directory/'moveit/robot.srdf')
     for pair in ET.parse(folder/'hardware.srdf').findall('disable_collisions'):
@@ -415,10 +420,13 @@ def compile_draft(args):
     solver=ObjectTransport.__new__(ObjectTransport);solver.problem=p;solver.collision=p.collision
     solver.arms=(*HOLDERS,WORKER);solver.tcp_offsets={a:np.eye(4)for a in solver.arms}
     offsets={a:np.asarray(v)for a,v in data['offsets'].items()}
-    reference=(folder/'reference.urdf').read_text()
+    reference=bundle_description(folder,'reference.urdf')
     chains={a:Chain(reference,'world',a+'_tool0')for a in solver.arms}
     group=data['reference_group']['object_to_tcp']
-    if args.simulation_grasps:
+    planned_grasp=getattr(args,'planned_grasp',False)
+    if planned_grasp and (not data.get('planned_grasp_binding') or data['start']!=data['planned_grip_end']):
+        raise ValueError('A bound planned weighing endpoint is required')
+    if args.simulation_grasps and not planned_grasp:
         if not args.regrasp_reference_branch:
             raise ValueError('Simulation grips require an explicitly hypothetical regrasp')
         offsets={arm:np.asarray(group[arm])for arm in HOLDERS}
@@ -471,9 +479,12 @@ def compile_draft(args):
             phases.append(dict(align,id='enter_worker_after_'+item['id']))
     phases.extend([restore,data['phases'][-1]])
     state=dict(data['start']);held=moving_model(p,data,out)
-    if args.simulation_grasps:
+    physical_contact=(data.get('planned_contact_model')=='physical_skin_and_outer_hull'
+                      if planned_grasp else args.simulation_grasps)
+    if physical_contact:
         physical=moving_model(p,data,out/'nominal-contact',physical=True)
-        data=dict(data,nominal_jaws=nominal_reference_contact(p,physical,data))
+        if not planned_grasp:
+            data=dict(data,nominal_jaws=nominal_reference_contact(p,physical,data))
         # Near the intended holder grip use the actual skin contact model.
         # The outer hull still checks cameras, wrists, arms, other robots and
         # the environment; the primary cell proof retains every opening.
@@ -487,7 +498,8 @@ def compile_draft(args):
         model_signature=data['model_signature'],phases=[])
     report['work_offset_m']=args.work_offset
     report['opposite_roll_deg']=args.opposite_roll_deg
-    report['start_kind']='HYPOTHETICAL_REGRASP_NOT_CURRENT' if hypothetical else 'MEASURED_CURRENT_GRASP'
+    report['start_kind']=('PLANNED_AFTER_NEW_GRASP_NOT_CURRENT' if planned_grasp else
+                          'HYPOTHETICAL_REGRASP_NOT_CURRENT' if hypothetical else 'MEASURED_CURRENT_GRASP')
     report['start']=data['start']
     report['opposite_direct']=args.opposite_direct
     report['opposite_excursion_m']=args.opposite_excursion
@@ -498,16 +510,27 @@ def compile_draft(args):
     report['proposed_pose']=data['pose']
     report['proposed_offsets']=data['offsets']
     report['nominal_jaws']=data['nominal_jaws']
-    report['contact_model']='physical_skin_and_outer_hull'if args.simulation_grasps else 'outer_hull_nominal_pads'
+    report['contact_model']='physical_skin_and_outer_hull'if physical_contact else 'outer_hull_nominal_pads'
     report['task_obstacles']=data.get('task_obstacles',[])
     cache=None
+    anchor=None
+    exact=getattr(args,'exact_reuse',False)
+    report['exact_reuse_requested']=exact
     if getattr(args,'reuse_qualified',None):
-        from carton_air_cache import Cache
+        from carton_air_cache import Cache, same_joint_state
         if (args.work_offset!=[0.,0.,0.] or args.opposite_roll_deg!=0. or args.opposite_pose is not None
                 or args.opposite_offset!=[0.,0.,0.] or args.opposite_direct or args.regrasp_canonical):
             raise ValueError('Evidence reuse requires the unchanged canonical middle presentation')
-        cache=Cache(args.reuse_qualified,data,folder)
+        cache=Cache(args.reuse_qualified,data,folder,exact=exact,
+                    allow_historical=getattr(args,'historical_reference',False))
         cache.bind_contact(offsets,data['nominal_jaws'])
+        if exact:
+            first_reused=cache.record(phases[3]['id'])
+            anchor=first_reused['start']
+            report['reuse_start'] = dict(phase=first_reused['id'], positions=anchor)
+            names=joint_names(WORKER)
+            if not same_joint_state({j:state[j] for j in names},{j:anchor[j] for j in names}):
+                phases.insert(2,dict(align,id='align_worker_reference'))
     write(out/'result.json',report)
     refstate=dict(initial);minimum=float('inf');opposite=False;opposite_adjust=np.eye(4)
     try:
@@ -516,9 +539,13 @@ def compile_draft(args):
             positions=np.asarray([point['positions']for point in phase['points']])
             reused=cache.coarse(phase['id'],state,p.collision.bounds) if cache else None
             if reused is not None:
-                report['phases'].append(reused);state=dict(reused['samples'][-1]['positions'])
+                report['phases'].append(reused)
+                if exact:
+                    state.update(cache.record(phase['id'])['end'])
+                else:
+                    state=dict(reused['samples'][-1]['positions'])
                 refstate.update(zip(phase['joint_names'],positions[-1]))
-                minimum=min(minimum,min(row['minimum_neighbor_gap_m'] for row in cache.proof['phases']))
+                minimum=min(minimum,cache.summaries[phase['id']]['minimum_neighbor_gap_m'])
                 write(out/'result.json',report)
                 print('Reused unchanged qualified phase',phase['id'],flush=True)
                 continue
@@ -527,7 +554,8 @@ def compile_draft(args):
             indices=np.unique(np.linspace(0,len(positions)-1,count).astype(int))
             clearing=phase['id'].startswith('clear_worker_before_')
             entering=phase['id'].startswith('enter_worker_after_')
-            connector=clearing or entering or phase['id'] in ('worker_to_drawing_start','reverse_worker_to_drawing_start')
+            align_worker=phase['id']=='align_worker_reference'
+            connector=clearing or entering or align_worker or phase['id'] in ('worker_to_drawing_start','reverse_worker_to_drawing_start')
             box_transition=phase['id'].startswith(('present_','return_from_'))
             worker_start=np.asarray([state[j]for j in joint_names(WORKER)])
             worker_goal=None
@@ -535,11 +563,17 @@ def compile_draft(args):
             parking=phase['id']=='park_left_rear'
             rear_route=None
             if parking:
+                target=(nearest_home(p,state,'left_rear') if anchor is None else
+                        np.asarray([anchor[j] for j in joint_names('left_rear')]))
                 rear_route=free_route(p,held,data,state,np.asarray(data['pose']),'left_rear',
-                                      [nearest_home(p,state,'left_rear')])
+                                      [target])
             if connector:
+                fixed_pose=p.chains[HOLDERS[0]].forward(state)@np.linalg.inv(offsets[HOLDERS[0]])
                 preferred=None
-                if clearing:
+                if align_worker:
+                    worker_goal=np.asarray([anchor[j] for j in joint_names(WORKER)])
+                    solutions=[worker_goal]
+                elif clearing:
                     worker_goal=nearest_home(p,state,WORKER)
                     solutions=[worker_goal]
                 elif phase['id'].startswith('reverse'):
@@ -565,7 +599,6 @@ def compile_draft(args):
                     if not solutions:raise ValueError('Worker drawing prepose is unreachable in all14 bounded IK attempts')
                 # Test whole free transitions, including alternatives above the
                 # table. A closest endpoint alone is not a valid task branch.
-                fixed_pose=p.chains[HOLDERS[0]].forward(state)@np.linalg.inv(offsets[HOLDERS[0]])
                 worker_route=free_route(p,held,data,state,fixed_pose,WORKER,solutions,preferred)
             rows=[]
             transition_start=p.chains[HOLDERS[0]].forward(state)@np.linalg.inv(offsets[HOLDERS[0]])
@@ -601,9 +634,12 @@ def compile_draft(args):
                         wanted=interpolate_pose(transition_start,transition_goal,u)
                         wanted[:3,3]+=np.sin(np.pi*u)**2*np.asarray(args.opposite_excursion)
                 if parking:wanted=np.asarray(data['pose'])
+                if align_worker:wanted=fixed_pose
                 alignment=phase['id']in ('align_reference','restore_current_pose')
                 if alignment:
                     endpoints=(transform@high,canonical@high)
+                    if anchor is not None:
+                        endpoints=(transform@high,p.chains[HOLDERS[0]].forward(anchor)@np.linalg.inv(offsets[HOLDERS[0]]))
                     if phase['id']=='restore_current_pose':endpoints=endpoints[::-1]
                     wanted=interpolate_pose(*endpoints,float(index)/(len(positions)-1))
                     worker_target=p.chains[WORKER].forward(data['start'])
@@ -636,6 +672,13 @@ def compile_draft(args):
                     state.update(zip(joint_names(WORKER),polyline_at(worker_route,fraction)))
                 if parking:
                     state.update(zip(joint_names('left_rear'),polyline_at(rear_route,float(index)/(len(positions)-1))))
+                if anchor is not None and phase['id']=='align_reference' and index==indices[-1]:
+                    if any(abs(state[j]-anchor[j])>.5 for arm in HOLDERS for j in joint_names(arm)):
+                        raise ValueError('The return to the saved working pose needs a different holder branch or winding')
+                    if not same_joint_state({j:state[j] for arm in (WORKER,'left_rear') for j in joint_names(arm)},
+                                            {j:anchor[j] for arm in (WORKER,'left_rear') for j in joint_names(arm)}):
+                        raise ValueError('The other arms have not reached the saved working pose')
+                    state=dict(anchor)
                 minimum=min(minimum,check_state(p,held,data,state,wanted,contacts=True))
                 rows.append(dict(source_index=int(index),positions=dict(state),object_pose=wanted.tolist()))
             report['phases'].append(dict(id=phase['id'],samples=rows,
@@ -671,6 +714,9 @@ if __name__=='__main__':
     p.add_argument('--simulation-grasps',action='store_true')
     p.add_argument('--regrasp-canonical',action='store_true')
     p.add_argument('--reuse-qualified',type=Path,help='Sealed unchanged canonical middle; new connectors still checked')
+    p.add_argument('--exact-reuse',action='store_true',help='Preserve numeric controller commands and verify exact four-arm joins')
+    p.add_argument('--historical-reference',action='store_true',help='Use the sealed historical evidence in an offline replay')
+    p.add_argument('--planned-grasp',action='store_true',help='Start at the bound future weighing endpoint')
     a=parser.parse_args()
     if a.operation=='pack':pack(a)
     else:raise SystemExit(compile_draft(a))
