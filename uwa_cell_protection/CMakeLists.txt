@@ -21,9 +21,8 @@ find_package(moveit_core REQUIRED)
 find_package(moveit_ros_planning REQUIRED)
 find_package(urdf REQUIRED)
 find_package(srdfdom REQUIRED)
-find_package(ur_client_library REQUIRED)
+find_package(ur_robot_driver REQUIRED)
 find_package(nlohmann_json REQUIRED)
-find_package(Threads REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 add_library(collision_core src/collision_core.cpp)
@@ -35,7 +34,7 @@ target_link_libraries(collision_core PUBLIC ${moveit_core_TARGETS} ${moveit_ros_
 add_executable(protection_node src/protection_node.cpp)
 target_link_libraries(protection_node collision_core ${rclcpp_TARGETS} ${std_msgs_TARGETS}
   ${std_srvs_TARGETS} ${sensor_msgs_TARGETS} ${controller_manager_msgs_TARGETS}
-  ur_client_library::urcl Threads::Threads)
+  ur_robot_driver::ur_robot_driver__rosidl_typesupport_cpp)
 add_executable(collision_replay src/collision_replay.cpp)
 target_link_libraries(collision_replay collision_core)
 
@@ -62,7 +61,7 @@ if(BUILD_TESTING)
   target_compile_options(test_pause_ramp PRIVATE -UNDEBUG)
   add_test(NAME pause_ramp COMMAND test_pause_ramp)
   add_executable(test_rtde_source_clock test/test_rtde_source_clock.cpp)
-  target_include_directories(test_rtde_source_clock PRIVATE include)
+  target_include_directories(test_rtde_source_clock PRIVATE ${ur_robot_driver_INCLUDE_DIRS})
   target_compile_options(test_rtde_source_clock PRIVATE -UNDEBUG)
   add_test(NAME rtde_source_clock COMMAND test_rtde_source_clock)
   add_test(NAME protection_mock_api COMMAND ${Python3_EXECUTABLE}

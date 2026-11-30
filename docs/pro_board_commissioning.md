@@ -3,6 +3,11 @@
 Stand30.11.2026. Nutzer bestätigt beide Boards befestigt und die bedruckte
 Oberfläche3mm über der Tischplatte. Diese Höhe ist eine Nutzerangabe.
 
+Nutzerentscheidung desselben Tages: das bisherige automatische Gerüst mit
+Armfahrten um die festen Boards wiederverwenden. [Angepasster automatischer
+Ablauf](automatic_pro_board_reference.md). OAK4 könnte sich übers Wochenende
+gesetzt haben; deren historische Pose wird nicht als Einmessanker benutzt.
+
 ## Umgestellte Definition
 
 `uwa_cell_description/config/hardware_charuco_pro_v1.yaml` enthält die

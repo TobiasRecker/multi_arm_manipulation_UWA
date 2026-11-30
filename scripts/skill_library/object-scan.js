@@ -50,11 +50,18 @@ function panel(title, ...children) {
   return section;
 }
 
-function heading(title, caption, back) {
+function heading(title, caption, back, actions = []) {
   const header = el("header", "page-heading");
-  if (back) header.append(link(back[0], "text-link back-link", back[1]));
-  header.append(el("h1", "", title));
-  if (caption) header.append(el("p", "", caption));
+  const copy = el("div", "page-heading-copy");
+  if (back) copy.append(link(back[0], "text-link back-link", `← ${back[1]}`));
+  copy.append(el("h1", "", title));
+  if (caption) copy.append(el("p", "", caption));
+  header.append(copy);
+  if (actions.length) {
+    const bar = el("div", "page-heading-actions");
+    bar.append(...actions);
+    header.append(bar);
+  }
   return header;
 }
 
@@ -595,9 +602,9 @@ function assetCard(asset) {
 }
 
 function renderAssets(view, assets) {
-  const intro = heading("Asset library", "Browse scanned objects and download their saved drafts.", ["#library", "Program library"]);
+  view.onAssets?.(assets);
   const start = link(programUrl, "button primary", "Open Object scan");
-  intro.append(start);
+  const intro = heading("Asset library", "Browse scanned objects and download their saved drafts.", ["#library", "Program library"], [start]);
   if (!assets.length) {
     view.root.replaceChildren(intro, panel("No saved asset drafts", el("p", "", "Create an Object scan to add the first asset.")));
     return;
@@ -605,7 +612,10 @@ function renderAssets(view, assets) {
   const filter = el("input");
   filter.type = "search";
   filter.placeholder = "Name or description";
-  const results = el("div", "program-list");
+  const toolbar = el("div", "asset-toolbar");
+  const count = el("p", "asset-date", `${assets.length} saved asset ${assets.length === 1 ? "draft" : "drafts"}`);
+  toolbar.append(field("Search assets", filter), count);
+  const results = el("div", "asset-grid");
   const status = el("p", "asset-filter-result", "");
   status.setAttribute("role", "status");
   const cards = assets.map(asset => [asset, assetCard(asset)]);
@@ -616,11 +626,12 @@ function renderAssets(view, assets) {
       card.hidden = !`${asset.name} ${asset.description || ""}`.toLowerCase().includes(query);
       if (!card.hidden) shown++;
     }
+    count.textContent = `${shown} of ${assets.length} shown`;
     status.textContent = shown ? "" : "No asset drafts match this search.";
   };
   filter.addEventListener("input", update);
   results.append(...cards.map(([, card]) => card));
-  view.root.replaceChildren(intro, field("Search assets", filter), status, results);
+  view.root.replaceChildren(intro, toolbar, status, results);
 }
 
 function showLoadError(view, error) {
@@ -657,13 +668,13 @@ export function scanRoute(hash) {
   return null;
 }
 
-export function renderScanView(root, route, request) {
+export function renderScanView(root, route, request, onAssets) {
   if (activeView?.route.kind === route.kind && activeView.route.id === route.id) return;
   leaveScanView();
   const title = route.kind === "assets" ? "Asset library" : "Object scan";
   document.title = `${title} · UWA Robot Power`;
   root.replaceChildren(heading(title, "", ["#library", "Program library"]), feedback("Loading…"));
-  activeView = { root, route, request };
+  activeView = { root, route, request, onAssets };
   load(activeView);
 }
 

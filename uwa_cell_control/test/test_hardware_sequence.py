@@ -20,8 +20,16 @@ def test_new_native_hd_design_uses_nominal_proxy_without_reusing_vga_intrinsics(
     assert camera['k']!=layout['calibration']['robots']['right_rear']['camera']['camera_matrix']
 
 
-def test_batch_preserves_roles_checked_samples_and_preview_cannot_execute_as_one_trajectory(tmp_path,monkeypatch):
+@pytest.mark.parametrize('reference_mode',[False,True])
+def test_batch_preserves_roles_checked_samples_and_preview_cannot_execute_as_one_trajectory(tmp_path,monkeypatch,reference_mode):
+    configured=[]; original_configure=module.configure_model
+    def configure(model,arm,partner):
+        configured.append((arm,partner));original_configure(model,arm,partner)
+    monkeypatch.setattr(module,'configure_model',configure)
     layout=load_layout();profiles={r:{'ur_type':a['type'],'kinematics_file':None} for r,a in layout['robots'].items()}
+    if reference_mode:
+        layout['board_reference_acquisition']=dict(purpose='fixed_optics_board_reference',
+            velocity_limit_rad_s=.1,acceleration_limit_rad_s2=.2)
     model,layout=make_model(layout,profiles,tmp_path)
     start={j:q for r,a in layout['robots'].items() for j,q in zip(joint_names(r),a['initial_positions'])}
     q0=[start[j] for j in joint_names('right_rear')]
@@ -33,9 +41,12 @@ def test_batch_preserves_roles_checked_samples_and_preview_cannot_execute_as_one
     plan=acquisition_plan(model,layout,profiles,'right_rear',start,
         {r:'live_joint_states' for r in ROBOT_IDS},[],30,tmp_path,'/tmp/test-layout.yaml')
     validate_batch(plan,profiles,layout)
+    assert plan['independent_diagonal_arm']==(None if reference_mode else 'left_front')
+    assert bool(configured) is (not reference_mode)
     assert len(plan['segments'])==30 and not plan['automatic_return']
     assert sum(s['role']=='validation' for s in plan['segments'])==6
     assert not json.loads((tmp_path/'plan.json').read_text())['executable']
+    assert json.loads((tmp_path/'plan.json').read_text())['velocity_limit']==(.1 if reference_mode else .05)
     assert plan['planning_only_camera_model']['source'].startswith('validated hardware')
     assert plan['planning_only_camera_model']['k']==layout['calibration']['robots']['right_rear']['camera']['camera_matrix']
     assert plan['planning_only_camera_model']['required_focus']==404

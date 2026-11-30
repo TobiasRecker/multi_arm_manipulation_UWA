@@ -1,5 +1,258 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## PRO-Boardmessung nach N100-Abnahme gestartet, 30.11.2026
+
+Nutzer beauftragt vollständige Vorbereitung und Start nach Abschluss der
+parallelen N100-Schutzarbeiten. Positive reale Abnahme und aktive Runtime
+`ros-joint.t7QsG7Bj` abgewartet. Alle Modelle/Checker erneut gebunden;
+keine Änderung des Schutzdienstes durch den Kalibrierauftrag.
+
+Linke automatische Reihe abgeschlossen:41akzeptierte Beobachtungen,
+33Fit-/8Prüfbilder,Fokus406. Fester Optik-/Hand-Auge-Fit der neuen Boardlage
+besteht: Prüfmedian0,165738px, Positions-RMS0,277385mm, Winkel-RMS0,051875°.
+Unabhängige lokale Neuauswertung identisch, sämtliche Eingabehashes geprüft.
+Sitzung `setup/calibration/pro_boards_20261130/left-session/`. Ergebnis noch
+nicht aktiviert. Die Zahlen beschreiben interne Konsistenz.
+
+Rechte erste Anfahrt aus dem linken Endzustand geprüft und erfolgreich
+ausgeführt;28,498s,0,1rad/s. Sicht vollständig,54Ecken,VGA640x480,
+Profilfokus404 fest. Rechte40Folgeansichten einschließlich TCP-/Controller-
+Intervallen vollständig geprüft,207,889s. Erste reguläre Fitaufnahme vorhanden.
+
+Der erste Übergang der rechten Folge wurde nicht angefahren: `ros.urp`
+rechts hinten nativSTOPPED bei SicherheitNORMAL; Reverse-Verbindung laut
+N100-Journal seit14:13:33 getrennt. Aktuelle Positionsänderung zum Start
+maximal0,0000371rad, sechs Geschwindigkeiten0. Vorhandenes Ausführungsbudget
+15,238s abgelaufen. Auslöser des nativen Programmendes offen. Kein Konflikt
+oder Warnhinweis des Kollisionsdienstes, Daten vollständig.
+
+Das noch vorgemerkte Ziel gezielt per UUID storniert und `action_active=false`
+für alle vier Arme bestätigt. Kein DashboardStop/Play oder Dienstwechsel
+durch diese Diagnose. Separate Nutzerfreigabe ausschließlich für Play des
+bereits geladenen `ros.urp` rechts hinten angefragt; noch ausstehend.
+Konkrete Fortsetzungsreview `4a9c181e3870447cb3ee7741d4378985` ist vorbereitet,
+**PRO right board: loaded-program Play and 40 checked views**. Keine aktiven
+Fahrziele. Kein automatischer Rückweg, keine OAK-Pose verwendet, unveränderte
+Basisanbindungen/Intrinsics/Hand-Auge. Linkes Ergebnis vollständig erhalten.
+[Aktueller Arbeitsstand](work/pro-board-series-20261130.md).
+
+## Automatisches Gerüst für PRO-Boardanbindung angepasst, 30.11.2026
+
+Nutzer wählt ausdrücklich den früher bewährten automatischen Ablauf mit
+Armfahrten um die festen Tischboards. Manuelles mobiles Sechskamera-Capture
+ist nicht gemeint. OAK-Registrierung danach. OAK4 könnte sich laut Nutzer
+übers Wochenende/thermisch gesetzt haben; das ist eine Möglichkeit, kein
+gemessener Versatz. Alte OAK-Pose nicht als verlässlichen Einmessanker nutzen.
+
+`handeye_hardware` erweitert um `prepare-board-reference` und
+`assemble-board-reference`. Vorbereiteter Modus behält individuelle
+Intrinsics und T_tool0_camera fest und schätzt nur T_base_newboard.
+Bestehende automatische Aufnahme, Fit-/Prüfrollen, Unterbrechung/Fortsetzung
+und Minimal-Ausführung wiederverwendet. Bewährte41Ansichten je Rear-Arm
+(33Fit/8Prüfung),0,1rad/s und0,2rad/s²; kein Rückfall auf historisches0,05.
+Erste Sicht für größeres Board und gemessenen Hauptpunkt angepasst.
+Räumliche Zielannahmen nur zum Planen, keine neuen Messreferenzen.
+
+Vorbereitung unter `setup/calibration/pro_boards_20261130/acquisition_v3/`,
+Layout plus Manifest. VGA-Altprofile an passenden Formaten weiterverwendet:
+LR406/RR404,640x480. Vollständige Kandidatenübertragung auf vier Arme über
+die unveränderten übernommenen Basispaare; Ergebnis nicht automatisch aktiv.
+48 Offline-Tests bestanden: feste Optik, unabhängige Prüfbilder, fehlende
+OAK-Abhängigkeit, neue Musterprojektion,0,1rad/s, Fortsetzung und Quellbindung.
+Protokoll `setup/tasks/automatic-pro-board-reference-20261130/pytest-final.txt`.
+
+Noch vor realem Start: aktuelle Szenen-/Gelenkaufnahme, neue vollständige
+Anfahr-/Serienprüfung sowie Task-Staging mit passender Pfad-/Modellbindung
+auf N100. Größere Planung auf titanpc; keine große lokale Suche gestartet.
+Keine echte Fahrt, Power/Play, Kameraaufnahme, N100-Übernahme oder Dienst-
+änderung in diesem Arbeitsgang. Schutzprogramm unverändert.
+[Bedienung und Grenzen](docs/automatic_pro_board_reference.md).
+
+## Fehlende Kollisionsdaten aller vier Arme, 30.11.2026
+
+Das GUI-Protokoll zu **Start + ROS** erfasst die Warnung um 12:18:47 AWST.
+Der separate Dashboard-Befehl `play` für links vorne lief in ein Timeout.
+Die Statusabfrage um 12:20:14 AWST bestätigte `ros.urp` und die
+ROS-Rückverbindung für alle vier Arme.
+[GUI-Protokoll](../../setup/logs/uwa-control/sessions/20261130_121843_45086_40835ba4/gui.log#L10)
+
+Der lesende N100-Abruf um 12:42:50 AWST meldete alle vier Arme unter
+`unavailable_arms` und null geprüfte Kollisionspaare. Die Controller meldeten
+`RUNNING` ohne aktive Trajektorienziele. Um 12:43 AWST waren die zuletzt vom
+Schutzprozess akzeptierten Gelenkdaten aller vier Arme rund 325.000 s alt
+(26.11. gegen 18:27 AWST, Frischegrenze 0,2 s). Das Journal verzeichnet in
+diesem Zeitfenster RTDE-Verbindungsabbrüche mit Wiederverbindungsversuchen
+und am 30.11. gegen 11:26 erfolgreiche Wiederverbindungen. Die genaue
+Ursache für die weiterhin fehlende Übernahme aktueller Gelenkdaten ist
+offen. Die Abfragen waren lesend.
+
+Nachprüfung der Einschaltreihenfolge am 30.11. Der aktuelle N100-Boot läuft
+seit 24.11., der Schutzdienst in derselben Invocation seit 26.11. um 12:43 AWST.
+Damit hatte der Dienst nach seinem Start mehrere Stunden lang Daten angenommen.
+Der RTDE-Leser wiederholt fehlgeschlagene Erstverbindungen. Bei einer internen
+Wiederverbindung der UR-Bibliothek bleibt im Schutzprozess die bisherige
+Zeitzuordnung bestehen. Ein nach UR-Neustart zurückgesetzter Gerätezeitstempel
+kann deshalb verworfen werden. Das ist eine Quellcode-Hypothese für den
+anhaltenden Befund. Die Zeitstempel der verworfenen Pakete sind nicht erfasst.
+
+Der erneute lesende Abruf um 12:57 AWST bestätigte den aktiven Befund für
+alle vier Arme, null geprüfte Paare und keine aktiven Trajektorienziele.
+Der gelbe Hinweis folgt dem Live-Status und verschwindet automatisch,
+sobald dessen Kollisionsdaten vollständig verfügbar sind.
+
+Lesender Vergleich um 13:03 AWST. **ROS READY** ergibt sich aus dem laufenden
+`ros.urp` und der Reverse-Verbindung. Der Kollisionsschutz liest eigene
+RTDE-Verbindungen. Auf diesen stieg der TCP-Empfangszähler für links vorne,
+links hinten und rechts hinten, während der Schutzstatus um 13:01 AWST
+weiter null geprüfte Paare meldete. Rechts vorne waren die bestehenden
+RTDE-Verbindungen von Schutzprozess und ROS-Treiber offen, ohne neue
+Nutzdaten seit 26.11. gegen 18:27 AWST laut TCP-Zählern.
+
+Das vorhandene Output-only-Werkzeug erhielt in einer separaten Kurzabfrage
+von allen vier URs jeweils drei fortschreitende Zeitstempel. Aktuell rund
+5.972–5.995 s Gerätezeit, zuletzt vom Schutzprozess akzeptiert rund
+28.530–28.542 s. Die bisherige Zeitzuordnung verwirft diese niedrigeren
+Werte nach einem internen Reconnect. Rechts vorne liefert der UR auf einer
+neuen Verbindung frische Daten. Der Grund für die hängenden bestehenden
+Verbindungen rechts vorne bleibt offen. Keine Bewegungsbefehle oder
+Dienständerungen.
+
+### Kollisionsdaten aus den bestehenden ROS-Treibern, 30.11.2026
+
+Nutzer hat Umsetzung und Offline-Prüfung des gemeinsamen Datenpfads
+freigegeben. Der aktive Datenpfad ersetzt die vier zusätzlichen
+RTDE-Verbindungen des Schutzprozesses durch je ein ROS-Abonnement pro Arm
+auf `rtde_joint_state`. Die Treiber liefern Istpositionen und Geschwindigkeiten
+aus ihrem bestehenden RTDE-Puffer mit maximal 20 Hz außerhalb der
+Controller-Regelschleife. Die Gerätezeit wird im Treiber je RTDE-Stream mit
+der N100-Zeit abgeglichen. Gerätezeit, Quellzeit, N100-Empfangszeit und
+Streamkennung gehen an den Schutzprozess. Die 0,2-s-Frischegrenze gilt
+weiterhin für Quelle und Empfang. Der Schutz hängt für diesen Datenpfad
+von der Verfügbarkeit des jeweiligen Treibers ab.
+
+Sieben Pakete im separaten ROS-Lyrical-Overlay gebaut. Sieben Schutztests
+und drei RTDE-Loopback-Tests bestanden. Ein zusätzlicher Test des
+Hardware-Empfangspfads mit ausschließlich synthetischen ROS-Nachrichten
+in einem eigenen Loopback-Netz bestätigte alle vier Abonnements, Warnung
+bei alter Quelle und Wiederverbindung mit zurückgesetzter Gerätezeit.
+Der RTDE-Loopback prüfte zusätzlich den Empfangspuffer und die neue
+Streamkennung beim internen Reconnect. Drei reine Datei-/Zeitprüfungen
+bestanden zusätzlich auf N100 vor der Übernahme.
+[Kandidatenbau und Betrieb](docs/minimal_hardware_protection.md#candidate-preparation).
+
+Nach Freigabe der realen Abnahme den Datenpfad um 13:57 AWST im Stillstand
+auf `ros-joint.t7QsG7Bj` umgestellt. Vor dem Wechsel bestätigten vier
+Controller die Software-Pause ohne aktive Ziele. Vier Treiberdienste und
+Kollisionsdienst starten aus demselben Overlay. Modellkonfiguration
+bytegleich, permanent `Restart=no` ohne `ExecStopPost`. Alte Unit und
+Treiberbindungen im neuen Kandidaten unter `validation/` gesichert.
+Desktop-Startmenü und Safety Log sind auf die neue Runtime gebunden.
+
+Die vier Steuer-Rückverbindungen waren nach dem Treiberwechsel getrennt.
+Nach gesonderter Nutzerfreigabe wurde das bereits geladene `ros.urp` auf
+jedem UR per Dashboard Stop/Play einmal neu gestartet. Alle vier Statuswerte
+danach **ROS READY**, native Sicherheit **NORMAL**. Abschlussprüfung fand
+vier RTDE-Sockets der Treiber und je einen ROS-Publisher plus Abonnement
+für alle vier Arme. Die Abnahme im Stillstand enthielt keine Fahrziele.
+
+Im abschließenden 30-s-Fenster bei **ROS READY** waren alle 596 beobachteten
+Schutzmeldungen vollständig und ohne Konflikt oder Warnung. Älteste
+Quellprobe 69,655 ms bei 200 ms Grenze. Gegenüber der 30-s-Referenz stieg
+das größte armweise 95. Perzentil des Datenalters von 49,307 auf 62,107 ms.
+Vier Treiber plus Schutzprozess nutzten zusammen 125,162 statt 134,656 %
+eines CPU-Kerns. Der Vergleich gilt für diese zwei Leerlaufmessfenster.
+Größte Gelenkdifferenz zwischen Referenz und Abschluss 0,00009423 rad.
+[Messung](../../setup/tasks/n100-ros-joint-source-20261130/after-ready.json) · [Dienstbindung](../../setup/tasks/n100-ros-joint-source-20261130/final-verification.txt)
+
+Anfahrtsauftrag zu den neuen Tischboards: nach ausdrücklicher Nutzerfreigabe
+den vorhandenen Kollisionsdienst einmal um13:13:11 AWST neu gestartet.
+Direkt davor alle vier Controller ohne aktive Trajektorie. Danach wieder
+Kollisionsdaten aller vier Arme, leere Konflikt-/Warnlisten und geprüfte
+Nachbarpaare. Keine Schutzquellen oder Roboterprogramme hierfür verändert.
+
+Start-/Modellexport13:14 AWST und zusätzlicher ROS-Vergleich13:16 AWST:
+drei Arme maximal0,000072rad Unterschied, rechts vorne0,008385rad.
+Für diese Planung den neu erfassten direkten RTDE-Stand verwendet.
+Nutzer bestätigt unveränderte Armstellung und erlaubt gespeicherte ROS-
+Gelenkdaten für die reine Offlineplanung; Alter/Herkunft dokumentieren.
+
+Erste Anfahrt links hinten auf titanpc bestanden:26,5068s bei0,1rad/s,
+operatives Modell und PRO-Layout geprüft, volle Greiferöffnungshüllen;
+kleinster Arm-Sphärenabstand414mm. Aktuelles OAK4-Szenenbild13:16 AWST.
+Zusätzlich geschätzten aufrechten Kameraständer als0,34x0,34x2m-Quader
+geprüft: kontinuierliche untere Abstandsschranke91mm. Quader-/Boardlage
+sind Planungsannahmen, kein vermessener neuer Zellbezug.
+
+Konkrete Motion Review `16d231f81301472aad0ef022608f9b7b` auf N100
+nach Nutzerfreigabe erfolgreich ausgeführt, Status `done`:
+**PRO board first view: left rear only, 26.5 s**. Eigenständiger
+Task `camera_calibration`, ausdrückliche Entscheidung erforderlich; keine
+Übernahme des Kartonvertrauens. Taskmodule/Bahn getrennt unter
+`~/uwa-ur-runtime/tasks/pro-board-first-approach-20261130/review-v1/`.
+Vorschau mit identischer Zeitfolge und portablen Meshes geprüft; drei
+gezielte Reviewtests bestanden. Reale Anfahrt13:34 AWST, Controller erfolgreich,
+27,3607s Ausführungszeit und maximale Endabweichung0,0000662rad. Andere drei
+Arme stehen geblieben. Keine Kollisionsmeldung/Schutzwarnung im Endprotokoll.
+
+Wrist-Bild links hinten bestätigt vollständiges Board und54Ecken bei640x480.
+Vorhandenen Autofokus auf den festen Profilfokus406 umgestellt und erneut
+bestätigt. Sichtbilder und Fokuswerte unter
+`setup/tasks/pro-board-first-approach-20261130/first-view-fixed-focus/`.
+Noch keine gelenkzugeordnete Fitbeobachtung oder automatische Folgemessreihe;
+diese aus der erreichten Pose als nächste Phase vorbereiten. Keine Rückfahrt.
+[Arbeitsstand](work/pro-board-first-approach-20261130.md).
+
+## Karton-Vorbereitung mit belegten Armen, 30.11.2026
+
+Nutzer stellte den Karton auf den rechten Tisch und bestätigte die ruhende
+Szene. Auftrag bis zur Bewegungsvorbereitung, während die Arme anderweitig
+verwendet werden. Browserzugriff nicht verfügbar. Tatsächlich ausgeführt
+wurden die Library-Kameravorprüfung, eine native OAK4-Standardaufnahme
+um 12:32 AWST bei Fokus107 und die reguläre rechte Boardauswertung.
+35 Marker, 54 ChArUco-Ecken, 1,9105px RMS an zurückgehaltenen Punkten.
+Der Bildfit besteht. Das Erstellen der Kamerasitzung verweigert der
+reguläre Pfad wegen der noch ausstehenden PRO-Board-zu-Zell-Anbindung.
+Die vorherige OAK4-Sitzung war bereits abgelaufen. Keine neue Sitzung
+veröffentlicht, keine Zellpose, Bahn oder Motion Review erzeugt und keine
+Arm-/Greiferbefehle gesendet.
+
+Die manuell im Bild markierte vordere Auflagekante ergibt diagnostisch
+einen Mittelpunkt rund345mm vom Musterzentrum des rechten Boards Richtung
+Tischspalt und rund9° zur Board-X-Achse. Die Projektion verwendet die vom
+Nutzer angegebenen3mm zwischen Druckfläche und Tisch. Vollständige
+Aufnahme und Befunde in `setup/tasks/carton-pre-motion-20261130-123236/`.
+[Vorprüfung](../../setup/tasks/carton-pre-motion-20261130-123236/preflight.json) · [Kartonbefund](../../setup/tasks/carton-pre-motion-20261130-123236/carton-edge-board-relative.json)
+
+## Befestigte PRO-Boards im regulären Bildpfad, 30.11.2026
+
+Nutzer bestätigt beide Boards befestigt, bedruckte Fläche3mm über Tischplatte.
+Auftrag zur Umstellung der Definition umgesetzt. Neue Hardwarequelle
+`uwa_cell_description/config/hardware_charuco_pro_v1.yaml`: DICT_5X5_250,
+10x7/50mm, Marker36mm, IDs0–34/50–84, Oberflächenhöhe0,003m.
+OAK-Suchkonfiguration, feste Capture-Auswahl und Karton-/Stift-Bildprüfer
+nutzen diese Quelle. Simulation und historische Kalibrierdateien erhalten.
+
+Neue Basiszuordnungsdatei `config/calibration/pro_boards_20261130/base_bindings.json`
+unter `uwa_cell_description/` markiert die ausstehende Frameübertragung und
+enthält keine umbenannten Altmatrizen. Veröffentlichung/Verwendung neuer
+kamerabezogener Robotikreferenzen erfolgt erst mit passender PRO-Zuordnung.
+Keine bestehenden Basisreferenzen neu geschätzt; keine Roboterfahrt,
+Referenzaktivierung, N100-Task-Übernahme oder Dienst-/Schutzänderung.
+
+110 gezielte Offline-Tests bestanden. Reguläre Detektion an gespeicherten
+nativen Installationsbildern: beide Boards je35Marker/54Ecken in beiden OAKs.
+Metrischer Prüf-RMS OAK4 links1,769/rechts2,225px, USB links0,461/rechts1,054px.
+OAK4 rechts überschreitet die unveränderte2px-Grenze und ist kein akzeptierter
+metrischer Fit. Bei Schritt4 gezielt Optik-/Bildfit prüfen; daraus allein
+keine Boardverstellung oder Intrinsics-Neukalibrierung ableiten.
+
+Empfohlene Schritte3/4: neue Boardframes über die vorhandenen Rear-Wrist-
+Intrinsics/Hand-Auge und zugeordnete Gelenkstände an die übernommenen Basen
+anbinden, mehrere Ansichten plus unabhängige Prüfbilder. Erst dann beide
+OAKs registrieren, wechselseitig prüfen und12h-Sitzungen erneuern.
+Konkrete nötige Anfahrwege vorher offline/Motion Review; keine Fahrt durch
+die Ablaufempfehlung beauftragt. [Ablauf und Nachweis](docs/pro_board_commissioning.md).
+
 ## 1:1-Bahnwiederverwendung im Kartonpiloten, 30.11.2026
 
 **Run offline demo** und **Replay drawing reuse** zeigen Referenz, unveränderte
@@ -37,9 +290,9 @@ mit erneuerten Library-Sitzungen. Alte T_base_board-Zahlen nicht unverändert
 dem neuen Musterursprung zuordnen. Individuelle Intrinsics, Wrist-Hand-Auge,
 native Kinematik und Stereo-Werkskalibrierung bei unveränderter Optik/Montage
 weiterverwenden. Bestehende physische Basisbindungen als übernommen erhalten.
-Der reguläre Suchpfad verwendet noch die alte4x4-/40mm-Tischdefinition;
-PRO-v1 bisher getrennte Druckdefinition und lokale Sichtauswertung.
-Noch keine operative Definition oder Kalibrierung durch diese Beratung geändert.
+Bei dieser ersten Beratung verwendete der Suchpfad noch die alte4x4-/40mm-
+Tischdefinition. Im anschließenden ausdrücklichen Auftrag wurde die neue
+Hardware-Bilddefinition übernommen; räumliche Anbindung bleibt separat (oben).
 [Einordnung](work/right-pro-board-placement-20261130.md).
 
 ## Zweites PRO-Board passend aufgelegt, 30.11.2026
@@ -49,8 +302,8 @@ festen Boards je35/35eigene Marker und54/54ChArUco-Ecken in beiden Kameras.
 Rechtes Board mit IDs50–84 vollständig frei und innerhalb beider Bilder;
 grobe Plattenrandreserve OAK4 etwa555px/USB198px. Quer mittig mit freier Fläche
 zum Tischspalt. Position zum Beibehalten und planen Befestigen empfohlen.
-Befestigung noch nicht gemeldet, keine neue Referenz aktiviert. Neue
-Boardbezüge nach endgültiger Befestigung gezielt einmessen.
+Befestigung anschließend vom Nutzer bestätigt,3mm Oberflächenhöhe. Keine neue
+Referenz aktiviert; neue Boardbezüge nun gezielt einmessen.
 [Prüfbilder und Nachweis](work/right-pro-board-placement-20261130.md).
 
 ## Neues linkes PRO-Board lose aufgelegt, 30.11.2026
@@ -66,8 +319,8 @@ Mittelpunkt ca.75mm vom Tischspalt weg nach außen, quer mittig bleiben.
 zur Zellmitte. Nutzer hat anschließend umgelegt; beide aktuellen Fotos um
 12:10AWST bestätigen erneut35/35Marker und54/54Ecken. Muster frei, Kabel
 außerhalb der Mustermerkmale. Tatsächliche Verschiebung grob66mm nach außen.
-Position zum Beibehalten und planen Befestigen empfohlen; Festkleben noch
-nicht gemeldet. Nach Befestigung neuen Boardbezug gezielt einmessen.
+Position zum Beibehalten und planen Befestigen empfohlen; Festkleben
+anschließend bestätigt (Oberfläche3mm). Neuen Boardbezug gezielt einmessen.
 Kein Nachweis höherer metrischer Genauigkeit. Keine neue Kamera-/Board-/
 Basisreferenz oder Roboter-/Schutzänderung. Neue Bilder und Befund unter
 `setup/tasks/left-pro-board-placement-20261130/pose02/verification.json`.

@@ -73,12 +73,16 @@ def test_minimal_joint_observer_uses_only_shared_state_and_no_native_or_stationa
     assert 'left_front' not in observer.received
 
 
-def test_minimal_planning_reads_complete_shared_input_instead_of_manual_fallback(monkeypatch):
+@pytest.mark.parametrize('board_reference',[False,True])
+def test_minimal_planning_reads_complete_shared_input_instead_of_manual_fallback(monkeypatch,board_reference):
     monkeypatch.setenv('UWA_PROTECTION_BACKEND','minimal')
     @contextmanager
     def shared(*args):
         assert args[-1]==[]
+        assert args[1] is None if board_reference else args[1]=='/tmp/layout'
         yield Box(snapshot=lambda:full_state(.3))
+    monkeypatch.setattr(handeye_hardware,'load_layout',lambda path:
+        {'board_reference_acquisition':{'purpose':'fixed_optics_board_reference'}} if board_reference else {})
     monkeypatch.setattr(minimal_calibration,'checked_motion',shared)
     monkeypatch.setattr(handeye_hardware,'JointObserver',lambda *args:Box(received={}))
     monkeypatch.setattr(handeye_hardware,'manual_states',lambda path:{
@@ -113,12 +117,14 @@ def test_minimal_parking_keeps_frozen_path_and_uses_controller_completion(monkey
     assert json.loads(capsys.readouterr().out)['success']
 
 
+@pytest.mark.parametrize('board_reference',[False,True])
 def test_minimal_acquisition_dispatches_each_frozen_segment_and_preserves_capture_order(
-        tmp_path,monkeypatch,capsys):
+        tmp_path,monkeypatch,capsys,board_reference):
     monkeypatch.setenv('UWA_PROTECTION_BACKEND','minimal')
     calls=[];state=full_state();rid='right_rear'
     @contextmanager
     def shared(*args):
+        assert args[1] is None if board_reference else args[1]=='/tmp/layout.yaml'
         def follow(arm,path):
             calls.append(('motion',arm,path))
             state.update(zip(joint_names(arm),path[-1]['positions']))
@@ -147,10 +153,13 @@ def test_minimal_acquisition_dispatches_each_frozen_segment_and_preserves_captur
     plan=dict(arm=rid,layout_file='/tmp/layout.yaml',start=full_state(),
         state_sources={arm:'live_joint_states' for arm in ROBOT_IDS},segments=segments,
         planning_only_camera_model={},fingerprint='bound')
-    hardware_sequence.acquire_minimal(Box(inventory='/tmp/inventory.yaml',check_only=False),plan,
+    if board_reference:
+        plan['layout']={'board_reference_acquisition':{'purpose':'fixed_optics_board_reference'}}
+    hardware_sequence.acquire_minimal(Box(inventory='/tmp/inventory.yaml',check_only=False,
+        before_segment=lambda segment:calls.append(('review',segment['sample_id']))),plan,
         {rid:dict(ip='192.0.2.1')},{},tmp_path)
-    assert [item[0] for item in calls]==['motion','capture','motion','capture']
-    assert calls[0][2] is segments[0]['points'] and calls[2][2] is segments[1]['points']
-    assert calls[1][1:]==('sample_001','validation')
-    assert calls[3][1:]==('sample_002','fit')
+    assert [item[0] for item in calls]==['review','motion','capture','review','motion','capture']
+    assert calls[1][2] is segments[0]['points'] and calls[4][2] is segments[1]['points']
+    assert calls[2][1:]==('sample_001','validation')
+    assert calls[5][1:]==('sample_002','fit')
     assert 'ACQUISITION_COMPLETE' in capsys.readouterr().out

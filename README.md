@@ -3,6 +3,8 @@
 The installed fixed [ChArUco PRO boards](docs/pro_board_commissioning.md) use
 a separate physical-board definition. Their new frame-to-base registration
 is pending; nominal simulation and adopted historical base references remain.
+The [adapted automatic wrist acquisition](docs/automatic_pro_board_reference.md)
+retains existing optics and measures only the replacement board frames.
 
 **Program library → [Object scan](docs/object_scan_library.md)** records OAK
 and wrist views, uses Gemini to propose grips and presentation views, and

@@ -1,10 +1,11 @@
-#include "uwa_cell_protection/rtde_source_clock.hpp"
+#include "ur_robot_driver/rtde_source_clock.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <limits>
 
-using uwa_cell_protection::RtdeSourceClock;
+using ur_robot_driver::RtdeSourceClock;
+using ur_robot_driver::RtdeStreamClock;
 
 int main()
 {
@@ -34,6 +35,20 @@ int main()
   RtdeSourceClock next(200.);
   assert(next.observe(.01, 200.03).value() == 200.);
   assert(next.observe(.06, 200.08).value() <= 200.08);
+
+  // Replay the observed restart with the first RTDE frame skipped by the
+  // publisher. Neither old-stream packets nor replayed ROS packets refresh it.
+  RtdeStreamClock relayed;
+  assert(relayed.observe({1000., 28530.2, 1000.008, 28530.24, 1000.048}, 1000.05));
+  assert(!relayed.observe({1000., 28530.2, 1000.008, 5972.734, 1100.018}, 1100.02));
+  const auto reset = relayed.observe({1100., 5972.734, 1100.018, 5972.784, 1100.068}, 1100.08);
+  assert(reset && std::abs(*reset - 1100.05) < .001);
+  assert(!relayed.observe({1000., 28530.2, 1000.008, 28530.25, 1000.058}, 1100.09));
+  assert(!relayed.observe({1100., 5972.734, 1100.018, 5972.784, 1100.068}, 1100.1));
+  assert(!relayed.observe({1200., 1., 1200.02, 1.05, 1200.07}, 1100.1));
+  // A fresh ROS delivery of a delayed RTDE packet preserves its old source time.
+  const auto delayed = relayed.observe({1100., 5972.734, 1100.018, 5972.834, 1100.42}, 1100.43);
+  assert(delayed && 1100.43 - *delayed > .2);
 
   // Long-running healthy streams with bounded positive or negative drift.
   for (double rate : {.9994, 1.0006}) {

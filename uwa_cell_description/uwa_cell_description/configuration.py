@@ -139,7 +139,7 @@ def load_layout(path=None):
     charuco.update({key: value for key, value in supplied.items() if key != 'boards'})
     if not isinstance(charuco['enabled'], bool):
         raise ValueError('charuco.enabled must be true or false')
-    if charuco['dictionary'] not in ('DICT_4X4_100', 'DICT_5X5_100', 'DICT_6X6_250'):
+    if charuco['dictionary'] not in ('DICT_4X4_100', 'DICT_5X5_100', 'DICT_5X5_250', 'DICT_6X6_250'):
         raise ValueError('Unsupported ChArUco dictionary')
     for key in ('squares_x', 'squares_y', 'pixels_per_square', 'min_corners', 'samples'):
         value = charuco[key]

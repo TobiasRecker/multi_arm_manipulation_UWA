@@ -1,7 +1,5 @@
 #include "uwa_cell_protection/collision_core.hpp"
-#include "uwa_cell_protection/rtde_source_clock.hpp"
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -9,16 +7,14 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <mutex>
 #include <set>
-#include <thread>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <controller_manager_msgs/srv/list_controllers.hpp>
 #include <controller_manager_msgs/srv/switch_controller.hpp>
-#include <ur_client_library/rtde/rtde_client.h>
+#include <ur_robot_driver/msg/rtde_joint_state.hpp>
 
 namespace uwa_cell_protection
 {
@@ -26,13 +22,15 @@ using Trigger = std_srvs::srv::Trigger;
 using List = controller_manager_msgs::srv::ListControllers;
 using Switch = controller_manager_msgs::srv::SwitchController;
 using String = std_msgs::msg::String;
+using RtdeJointState = ur_robot_driver::msg::RtdeJointState;
 namespace
 {
 double monotonic()
 {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-bool finite(const std::vector<double> & values)
+template<class Range>
+bool finite(const Range & values)
 {
   return values.size() == 6 && std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
 }
@@ -47,14 +45,16 @@ struct Sample
 {
   std::vector<double> q, v;
   double stamp = 0., received = -1., source = -1., offset = 0.;
+  uint64_t stream = 0;
 };
 struct Arm
 {
-  std::string id, ip, ns, controller;
+  std::string ns, controller;
   std::vector<std::string> joints;
   rclcpp::Publisher<String>::SharedPtr command;
   rclcpp::Subscription<String>::SharedPtr ack_subscription;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr mock_subscription;
+  rclcpp::Subscription<RtdeJointState>::SharedPtr rtde_subscription;
   rclcpp::Client<List>::SharedPtr list;
   rclcpp::Client<Switch>::SharedPtr switch_controller;
   Json ack = Json::object();
@@ -71,9 +71,6 @@ class ProtectionNode : public rclcpp::Node
   std::map<std::string, Arm> arms_;
   std::map<std::string, Sample> samples_;
   std::map<std::string, std::string> source_errors_;
-  std::mutex sample_mutex_;
-  std::atomic<bool> done_{false};
-  std::vector<std::thread> readers_;
   std::set<std::string> available_;
   std::map<std::string, double> recovery_baselines_;
   std::string recovery_sha_;
@@ -115,8 +112,7 @@ public:
     for (const auto * rid : arm_ids) {
       auto & a = arms_[rid];
       const auto & entry = config_.at("arms").at(rid);
-      a.id = rid; a.ns = entry.at("namespace");
-      a.ip = entry.at("ip");
+      a.ns = entry.at("namespace");
       a.joints = entry.at("joint_names").get<std::vector<std::string>>();
       a.controller = entry.value("controller", mode_ == "hardware" ?
           "scaled_joint_trajectory_controller" : "joint_trajectory_controller");
@@ -139,7 +135,7 @@ public:
         });
       a.list = create_client<List>(a.ns + "/controller_manager/list_controllers");
       a.switch_controller = create_client<Switch>(a.ns + "/controller_manager/switch_controller");
-      if (mode_ == "mock")
+      if (mode_ == "mock") {
         a.mock_subscription = create_subscription<sensor_msgs::msg::JointState>(a.ns + "/joint_states",
           rclcpp::SensorDataQoS(), [this, rid](const sensor_msgs::msg::JointState & message) {
             auto & arm = arms_.at(rid);
@@ -150,8 +146,14 @@ public:
               if (found == message.name.end() || index >= message.position.size() || index >= message.velocity.size()) return;
               q.push_back(message.position[index]); v.push_back(message.velocity[index]);
             }
-            accept(rid, message.header.stamp.sec + message.header.stamp.nanosec * 1e-9, q, v);
+            accept_mock(rid, message.header.stamp.sec + message.header.stamp.nanosec * 1e-9, q, v);
           });
+      } else {
+        a.rtde_subscription = create_subscription<RtdeJointState>(a.ns + "/rtde_joint_state",
+          rclcpp::SensorDataQoS().keep_last(1), [this, rid](const RtdeJointState & message) {
+            accept_hardware(rid, message);
+          });
+      }
     }
     pause_service_ = create_service<Trigger>("/uwa_cell/protection/pause_all",
       [this](const Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
@@ -210,66 +212,42 @@ public:
         }
       });
     timer_ = create_wall_timer(std::chrono::milliseconds(50), [this] { tick(); });
-    if (mode_ == "hardware")
-      for (const auto * rid : arm_ids) readers_.emplace_back([this, rid] { read_rtde(rid); });
     RCLCPP_INFO(get_logger(), "Minimal collision protection in %s mode: collision pause only; missing data warns only", mode_.c_str());
   }
-  ~ProtectionNode() override
-  {
-    done_ = true;
-    for (auto & reader : readers_) if (reader.joinable()) reader.join();
-  }
 private:
-  void accept(const std::string & id, double stamp, const std::vector<double> & q,
-    const std::vector<double> & v, RtdeSourceClock * clock = nullptr)
+  void accept_mock(const std::string & id, double stamp, const std::vector<double> & q,
+    const std::vector<double> & v)
   {
     if (!finite(q) || !finite(v) || !std::isfinite(stamp)) return;
     const double now = monotonic();
-    if (clock) {
-      const auto source = clock->observe(stamp, now);
-      if (!source) return;
-      std::lock_guard<std::mutex> lock(sample_mutex_);
-      samples_[id] = Sample{q, v, stamp, now, *source};
-      source_errors_.erase(id);
-      return;
-    }
-    std::lock_guard<std::mutex> lock(sample_mutex_);
     auto previous = samples_.find(id);
     if (previous != samples_.end() && stamp == previous->second.stamp) return;
     double offset = now - stamp;
     if (previous != samples_.end() && stamp > previous->second.stamp)
       offset = std::min(offset, previous->second.offset);
     samples_[id] = Sample{q, v, stamp, now, stamp + offset, offset};
-    source_errors_.erase(id);
   }
-  void read_rtde(const std::string & id)
+  void accept_hardware(const std::string & id, const RtdeJointState & message)
   {
-    const auto ip = arms_.at(id).ip;
-    while (!done_) {
-      try {
-        urcl::comm::INotifier notifier;
-        const std::vector<std::string> outputs{"timestamp", "actual_q", "actual_qd"};
-        const std::vector<std::string> inputs;  // Output-only: no registers or robot commands.
-        urcl::rtde_interface::RTDEClient client(ip, notifier, outputs, inputs, rate_);
-        if (!client.init(1, std::chrono::milliseconds(500), 1))
-          throw std::runtime_error("RTDE output connection unavailable");
-        RtdeSourceClock clock(monotonic());
-        if (!client.start(true))
-          throw std::runtime_error("RTDE output connection unavailable");
-        urcl::rtde_interface::DataPackage package(client.getOutputRecipe());
-        while (!done_) {
-          if (!client.getDataPackage(package, std::chrono::milliseconds(200))) continue;
-          double stamp;
-          urcl::vector6d_t q, v;
-          if (package.getData("timestamp", stamp) && package.getData("actual_q", q) && package.getData("actual_qd", v))
-            accept(id, stamp, {q.begin(), q.end()}, {v.begin(), v.end()}, &clock);
-        }
-      } catch (const std::exception & error) {
-        std::lock_guard<std::mutex> lock(sample_mutex_);
-        source_errors_[id] = error.what();
-      }
-      for (unsigned i = 0; i != 10 && !done_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (!finite(message.position) || !finite(message.velocity)) {
+      source_errors_[id] = "Invalid RTDE joint values";
+      return;
     }
+    const double received = message.received_monotonic_ns * 1e-9;
+    const auto stream = message.stream_started_monotonic_ns;
+    const auto previous = samples_.find(id);
+    if (!std::isfinite(message.device_timestamp) || message.device_timestamp < 0. || stream == 0 ||
+        message.source_monotonic_ns < stream || message.received_monotonic_ns < message.source_monotonic_ns ||
+        received > monotonic() || (previous != samples_.end() &&
+        (received <= previous->second.received || stream < previous->second.stream ||
+        (stream == previous->second.stream && message.device_timestamp <= previous->second.stamp)))) {
+      source_errors_[id] = "Invalid or non-advancing RTDE timestamp";
+      return;
+    }
+    samples_[id] = Sample{{message.position.begin(), message.position.end()},
+      {message.velocity.begin(), message.velocity.end()}, message.device_timestamp, received,
+      message.source_monotonic_ns * 1e-9, 0., stream};
+    source_errors_.erase(id);
   }
   void publish_commands()
   {
@@ -373,13 +351,11 @@ private:
     const double tolerance = plan.at("start_tolerance_rad");
     if (!states.is_array() || states.size() < 2 || !std::isfinite(tolerance) || tolerance <= 0.)
       throw std::runtime_error("Recovery needs checked states and existing start tolerance");
-    std::map<std::string, Sample> samples;
-    { std::lock_guard<std::mutex> lock(sample_mutex_); samples = samples_; }
     const auto start = states.at(0).get<std::map<std::string, double>>();
     for (const auto & [id, arm] : arms_)
       for (size_t i = 0; i != 6; ++i)
         if (!start.count(arm.joints[i]) || !std::isfinite(start.at(arm.joints[i])) ||
-            std::abs(start.at(arm.joints[i]) - samples.at(id).q[i]) > tolerance)
+            std::abs(start.at(arm.joints[i]) - samples_.at(id).q[i]) > tolerance)
           throw std::runtime_error("Recovery start differs from current measured arm positions");
     const auto initial = core_->evaluate(start, available_);
     std::map<std::string, double> baselines, previous;
@@ -419,13 +395,11 @@ private:
   }
   void evaluate()
   {
-    std::map<std::string, Sample> records;
-    { std::lock_guard<std::mutex> lock(sample_mutex_); records = samples_; }
     const double now = monotonic();
     available_.clear();
     std::map<std::string, double> positions, velocities;
     Json serialized = Json::object();
-    for (const auto & [id, sample] : records) {
+    for (const auto & [id, sample] : samples_) {
       const auto & names = arms_.at(id).joints;
       for (size_t i = 0; i != 6; ++i) { positions[names[i]] = sample.q[i]; velocities[names[i]] = sample.v[i]; }
       serialized[id] = {{"q", sample.q}, {"v", sample.v}, {"device_timestamp", sample.stamp},
@@ -476,8 +450,6 @@ private:
   Json status()
   {
     Json states = Json::object(), unavailable = Json::array(), warnings = Json::array();
-    std::map<std::string, std::string> state_errors;
-    { std::lock_guard<std::mutex> lock(sample_mutex_); state_errors = source_errors_; }
     bool all_confirmed = true, all_zero = true;
     for (const auto & [id, arm] : arms_) {
       const bool confirmed = command_sent_ && arm.ack.value("generation", uint64_t(0)) == generation_ &&
@@ -503,7 +475,7 @@ private:
             {"state", paused_ ? (all_zero ? "PAUSED" : "PAUSE REQUESTED") : "RUNNING"},
             {"reason", reason_}, {"generation", generation_}, {"collision_data_available", unavailable.empty()},
             {"unavailable_arms", unavailable}, {"known_collisions", collisions_}, {"pairs", pair_status_},
-            {"state_errors", state_errors},
+            {"state_errors", source_errors_},
             {"warnings", warnings}, {"arms", states}, {"model_signature", signature_},
             {"recovery_active", !recovery_baselines_.empty()}, {"recovery_reviewed_sha256", recovery_sha_},
             {"evaluated_monotonic_s", monotonic()}};

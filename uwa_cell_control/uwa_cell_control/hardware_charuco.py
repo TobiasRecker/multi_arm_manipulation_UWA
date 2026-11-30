@@ -16,11 +16,29 @@ from uwa_cell_gazebo.charuco_views import Chain,desired_camera_pose
 from .parking import plan_parking
 
 
+def first_camera_target(layout,rid,world_table):
+    target=world_table@desired_camera_pose(layout,rid)
+    if layout.get('board_reference_acquisition',{}).get('purpose')=='fixed_optics_board_reference':
+        # Centre the board on the sensor, including the measured off-centre
+        # principal point. The old small-target optical-axis aim can clip PRO.
+        measured=layout['calibration']['robots'][rid]['camera']
+        k=np.asarray(measured['camera_matrix'],float)
+        width,height=measured['image_size']
+        ray2=cv2.undistortPoints(np.array([[[width/2,height/2]]],float),k,
+                               np.asarray(measured['distortion'],float))[0,0]
+        ray=np.r_[ray2,1.];ray/=np.linalg.norm(ray)
+        axis=np.cross(ray,[0.,0.,1.]);sine=np.linalg.norm(axis)
+        if sine>1e-12:
+            turn=Rotation.from_rotvec(axis/sine*np.arctan2(sine,ray[2])).as_matrix()
+            target[:3,:3]=target[:3,:3]@turn
+    return target
+
+
 def first_view(model,layout,rid,start,velocity=.05,acceleration=.10):
     names=joint_names(rid);q0=np.array([start[j] for j in names])
     table=layout['robots'][rid]['table']
     world_table=Chain(model.description,'world',table+'_table_top').forward({})
-    target=world_table@desired_camera_pose(layout,rid)
+    target=first_camera_target(layout,rid,world_table)
     camera=Chain(model.description,'world',rid+'_wrist_camera_optical_frame')
     bounds=np.array([model.bounds[j] for j in names]).T
     def residual(q):

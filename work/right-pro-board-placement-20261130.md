@@ -1,7 +1,8 @@
 # Zweites PRO-Board vor Befestigung
 
 - Status: Lage aus beiden Kameras bestätigt und zum Beibehalten empfohlen,
-  30.11.2026, Australia/Perth. Befestigung vom Nutzer noch nicht gemeldet.
+  30.11.2026, Australia/Perth. Nutzer bestätigt anschließend befestigt,
+  bedruckte Fläche3mm über Tischplatte.
 - Nutzer fragt, ob das zweite Board ebenfalls passend liegt. Neue PRO-v1-
   Definition des rechten Boards, IDs50–84,10x7Felder50mm/Marker36mm verwenden.
 - Nur vorhandene Kamera-Fotopfade und lokale Bildauswertung, anschließend

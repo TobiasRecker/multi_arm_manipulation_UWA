@@ -27,10 +27,20 @@ from .minimal_calibration import enabled as minimal_enabled
 
 
 def read_state(node,profiles,args):
+    if getattr(args, 'state_file', None):
+        packet=json.loads(Path(args.state_file).read_text())
+        if packet.get('execution_mode') != 'hardware':
+            raise ValueError('Offline planning needs a recorded hardware snapshot')
+        state=packet['start']
+        if any(j not in state or not np.isfinite(state[j]) for r in profiles for j in joint_names(r)):
+            raise ValueError('Recorded snapshot lacks complete finite arm joints')
+        return None,{r:dict(positions=[state[j] for j in joint_names(r)],source='live_joint_states',
+                            recorded_snapshot=str(Path(args.state_file).resolve())) for r in profiles}
     observer=JointObserver(node,profiles,[r for r,p in profiles.items() if p['ip']],args.mode)
     if minimal_enabled():
         from .minimal_calibration import checked_motion,shared_readings
-        with checked_motion(args.inventory,args.layout,args.mode,[]) as motion:
+        reference=load_layout(args.layout).get('board_reference_acquisition',{}).get('purpose')=='fixed_optics_board_reference'
+        with checked_motion(args.inventory,None if reference else args.layout,args.mode,[]) as motion:
             readings=shared_readings(motion,args.mode)
         observer.received={r:dict(record) for r,record in readings.items()}
         return observer,readings
@@ -54,7 +64,9 @@ def plan_view(args):
         observer,readings=read_state(node,profiles,args)
         start,sources,missing=complete_state(layout,readings)
         model,layout=make_model(layout,profiles,directory)
-        path=first_view(model,layout,args.arm,start)
+        from .board_reference_calibration import motion_limits
+        velocity,acceleration=motion_limits(layout)
+        path=first_view(model,layout,args.arm,start,velocity=velocity,acceleration=acceleration)
         path['layout_file']=str(Path(args.layout).resolve())
         artifact=save_plan(directory,path,model,layout,profiles,sources,missing,args.mode)
         atomic_json(directory/'states.json',{'mode':args.mode,'arms':readings})
@@ -247,6 +259,21 @@ def fit(args):
     records=[r for r in records if r.get('accepted')]
     if not records:raise ValueError('No accepted hardware observations')
     rid=metadata['robot_id'];layout=metadata['layout']
+    if layout.get('board_reference_acquisition',{}).get('purpose')=='fixed_optics_board_reference':
+        if args.intrinsics_only:raise ValueError('Board-reference mode retains existing intrinsics')
+        from .board_reference_calibration import fit_reference
+        result=fit_reference(metadata,records)
+        inputs=[directory/'session.json']
+        for record in records:
+            inputs.extend([directory/'records'/(record['sample_id']+'.json'),
+                           directory/'records'/record['image']])
+        result.update(session_dir=str(directory.resolve()),
+            input_files_sha256={str(p.relative_to(directory)):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs})
+        atomic_json(directory/'board_reference_result.json',result)
+        print(json.dumps(dict(passed=result['passed'],result=str(directory/'board_reference_result.json'),
+                              activated=False,intrinsics_modified=False,handeye_modified=False),indent=2))
+        if not result['passed']:raise ValueError('Independent board-reference validation failed; result not activated')
+        return
     intrinsics=calibrate_intrinsics(records,focus=records[0]['camera_settings']['focus'],image_size=records[0]['image_size'])
     atomic_json(directory/'intrinsics.json',intrinsics)
     if args.intrinsics_only:
@@ -278,6 +305,17 @@ def fit(args):
 def main():
     ws=Path(os.environ.get('UWA_WS',str(Path.home()/'UWA_ws')))
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
+    p=sub.add_parser('prepare-board-reference',help='Prepare PRO acquisition with fixed adopted wrist optics')
+    p.add_argument('--layout',default=str(default_layout_path()))
+    p.add_argument('--definition',default=str(ws/'src/multi_arm_manipulation_UWA/uwa_cell_description/config/hardware_charuco_pro_v1.yaml'))
+    p.add_argument('--output',required=True)
+    p.add_argument('--left-center',type=float,nargs=2,default=[-.075,0.],metavar=('X','Y'))
+    p.add_argument('--right-center',type=float,nargs=2,default=[.075,0.],metavar=('X','Y'))
+    p=sub.add_parser('assemble-board-reference',help='Build a non-active four-arm candidate from both rear sessions')
+    p.add_argument('--left-result',required=True);p.add_argument('--right-result',required=True)
+    p.add_argument('--adopted-bases',default=str(ws/'src/multi_arm_manipulation_UWA/uwa_cell_description/config/calibration/hardware_20261118_base_fixed_v1/base_bindings.json'))
+    p.add_argument('--definition',default=str(ws/'src/multi_arm_manipulation_UWA/uwa_cell_description/config/hardware_charuco_pro_v1.yaml'))
+    p.add_argument('--output',required=True)
     for command in ('plan-view','plan-series','resume-series','capture'):
         p=sub.add_parser(command)
         p.add_argument('--inventory',default=str(ws/'src/multi_arm_manipulation_UWA/config/hardware_inventory.yaml'))
@@ -287,6 +325,7 @@ def main():
         p.add_argument('--manual-states',default=str(ws/'setup/calibration/parking/left_home.json'))
         if command in ('plan-view','plan-series','resume-series'):
             p.add_argument('--output',required=True)
+            p.add_argument('--state-file',help='Read-only N100 snapshot for offline planning on ROSmini/compute host')
             if command=='plan-series':
                 p.add_argument('--camera-source',choices=['http_vga','wrist_hd_service'],default=None,
                                help='Image source to design for; native HD uses a nominal FOV proxy, not scaled VGA calibration')
@@ -312,6 +351,22 @@ def main():
     p.add_argument('--intrinsics-only',action='store_true',help='Fit intrinsics after acquisition; do not run hand-eye fitting')
     args=parser.parse_args()
     try:
+        if args.command=='assemble-board-reference':
+            from .board_reference_calibration import binding_candidate
+            output=Path(args.output)
+            if output.exists():raise ValueError('Reference output already exists; refusing to overwrite')
+            result=binding_candidate({side:json.loads(Path(path).read_text()) for side,path in
+                [('left',args.left_result),('right',args.right_result)]},args.adopted_bases,args.definition)
+            atomic_json(output,result)
+            print(json.dumps(dict(candidate=str(output),activated=False),indent=2))
+            return 0
+        if args.command=='prepare-board-reference':
+            from .board_reference_calibration import prepare
+            path=prepare(load_layout(args.layout),args.definition,args.output,
+                         left_center=args.left_center,right_center=args.right_center)
+            print(json.dumps(dict(layout=str(path),planning_pose_only=True,external_camera_used=False,
+                                  velocity_limit_rad_s=.1,activated=False),indent=2))
+            return 0
         if args.command=='run-series':
             from .hardware_sequence import acquire
             acquire(args)

@@ -1,5 +1,12 @@
 # Reale Wrist-Kamera: erste Sicht, Intrinsics und Hand-Auge
 
+**Aktueller PRO-Boardablauf30.11.2026:** Das automatische Gerüst wird mit
+festen vorhandenen Intrinsics/Hand-Auge zur Boardlagenmessung wiederverwendet.
+Neue Muster, größere erste Sicht und0,1rad/s; alte OAK-Pose ist kein Anker.
+[Vorbereitung, Ablauf und noch nötiges N100-Staging](automatic_pro_board_reference.md).
+Die folgenden historischen Erstkalibrierungen einschließlich0,05rad/s und
+Optik-Neufit sind nicht die Vorgaben dieses neuen Modus.
+
 **Übernahme2026-11-11:** Auf ausdrücklichen Folgeauftrag sind die gültigen
 Intrinsics beider rechten Kameras und die Rear-Hand-Auge-Kalibrierung im
 [gemeinsamen Modellprofil](applied_calibrations.md) aktiviert. Front-Hand-Auge

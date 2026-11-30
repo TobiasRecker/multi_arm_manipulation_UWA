@@ -1,7 +1,8 @@
 # Linkes PRO-Board vor dem Festkleben
 
 - Status: umgelegte Position aus beiden Kameras bestätigt und zum Befestigen
-  empfohlen, 30.11.2026 (Australia/Perth), Codex. Festkleben noch nicht gemeldet.
+  empfohlen, 30.11.2026 (Australia/Perth), Codex. Nutzer bestätigt anschließend
+  befestigt, bedruckte Fläche3mm über Tischplatte.
 - Nutzer meldet alle professionell gedruckten Boards fertig; linkes Board
   liegt lose auf dem Tisch. Gewünscht: konkrete Verschiebung bzw. 90-Grad-
   Drehung anhand der aktuellen Lage empfehlen, vor dem Festkleben.

@@ -82,6 +82,22 @@ def test_area_or_speed_change_invalidates_a_review(tmp_path):
     assert caps(START_PERCENT) == pytest.approx((.1, .25/3))
 
 
+def test_calibration_motion_needs_its_own_explicit_decision(tmp_path):
+    store = ReviewStore(tmp_path)
+    store.area("new", True)
+    store.settings(task=TASK, trust=100)
+    meta = dict(packet(), task="camera_calibration", explicit_regular_start=True)
+    identifier = store.submit("calibration/first-view", meta, {})
+    assert not store.claim(identifier)  # Carton trust does not cover calibration.
+    store.settings(task="camera_calibration", trust=100)
+    assert not store.claim(identifier)  # This first approach requires a decision.
+    store.decide(identifier, store.export(identifier)["sha256"], "approve")
+    assert store.claim(identifier)
+    store.begin_component(identifier, "high")
+    store.begin_component(identifier, "entry")
+    assert store.finish(identifier, True) == "done"
+
+
 def test_contact_and_task_trust(tmp_path):
     store = ReviewStore(tmp_path)
     store.area("new", True)

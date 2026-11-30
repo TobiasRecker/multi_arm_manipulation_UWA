@@ -40,7 +40,8 @@ def planning_camera(layout,rid,*,capture_source=None,focus=None):
 def acquisition_plan(model,layout,profiles,rid,start,sources,missing,count,directory,layout_file,progress=lambda p:None,*,view_design='standard',capture_source=None,focus=None,joint_window_deg=None):
     if not 30<=count<=79:raise ValueError('Hardware acquisition supports30–79 new poses (31–80 including initial view)')
     if missing:raise ValueError('Observe or explicitly declare all stationary arm poses before planning')
-    configure_model(model,rid,DIAGONAL[rid])
+    if layout.get('board_reference_acquisition',{}).get('purpose')!='fixed_optics_board_reference':
+        configure_model(model,rid,DIAGONAL[rid])
     nominal=planning_camera(layout,rid,capture_source=capture_source,focus=focus)
     # This K bounds proposed views only. Real calibration fitting never receives it.
     proposed=generate_plan(model,layout,start,{rid:nominal},[rid],count,progress,view_design=view_design,
@@ -55,13 +56,16 @@ def acquisition_plan(model,layout,profiles,rid,start,sources,missing,count,direc
 
 
 def assemble_plan(model,layout,profiles,rid,start,sources,missing,poses,directory,layout_file,nominal,*,resume=None):
+    from .board_reference_calibration import motion_limits
+    velocity, acceleration = motion_limits(layout)
     if not poses:raise ValueError('No outstanding acquisition views')
-    configure_model(model,rid,DIAGONAL[rid])
+    reference=layout.get('board_reference_acquisition',{}).get('purpose')=='fixed_optics_board_reference'
+    if not reference:configure_model(model,rid,DIAGONAL[rid])
     state=dict(start);segments=[];combined=[];tool_path=[];offset=0.
     from uwa_cell_gazebo.charuco_views import Chain
     tool=Chain(model.description,'world',rid+'_tool0')
     for pose in poses:
-        path=timed_path(model,rid,state,pose['joints'],velocity=.05,acceleration=.10)
+        path=timed_path(model,rid,state,pose['joints'],velocity=velocity,acceleration=acceleration)
         segments.append({'sample_id':pose['sample_id'],'role':pose['role'],
                          'target':pose['joints'],'points':path})
         if 'projected_board_corner_bounds_px' in pose:
@@ -79,18 +83,19 @@ def assemble_plan(model,layout,profiles,rid,start,sources,missing,poses,director
           'segments':segments,'layout':layout,'layout_file':str(Path(layout_file).resolve()),
           'inventory_fingerprint':digest(profiles),'description':model.description,
           'planning_only_camera_model':dict({'source':'nominal FOV; never passed to intrinsic/hand-eye fit'},**nominal),
-          'independent_diagonal_arm':DIAGONAL[rid],
-          'diagonal_policy_source':'User physical reach statement and authorization2026-11-12; not measured geometry',
+          'independent_diagonal_arm':None if reference else DIAGONAL[rid],
+          'diagonal_policy_source':('Full-cell PRO reference acquisition: no diagonal exemption' if reference else
+              'User physical reach statement and authorization2026-11-12; not measured geometry'),
           'new_observations':len(segments),'automatic_return':False,'duration_motion_s':sum(s['points'][-1]['time'] for s in segments)}
     if resume is not None:plan['resume']=resume
     plan['fingerprint']=digest(plan)
     directory=Path(directory);atomic_json(directory/'batch.json',plan)
     preview={'purpose':'ChArUco acquisition sequence','arm':rid,'joint_names':joint_names(rid),
-             'independent_diagonal_arm':DIAGONAL[rid],
+             'independent_diagonal_arm':plan['independent_diagonal_arm'],
              'start':start,'target':segments[-1]['target'],'points':combined,'duration':offset,
              'tool_path_world':tool_path,'nominal_camera_target_world':None,
              'method':'full MoveIt collision sweep per segment; captures while stationary',
-             'velocity_limit':.05,'acceleration_limit':.10,'collision_samples':len(combined)}
+             'velocity_limit':velocity,'acceleration_limit':acceleration,'collision_samples':len(combined)}
     preview=save_plan(directory,preview,model,layout,profiles,sources,missing,'hardware')
     preview['executable']=False;preview.pop('fingerprint');preview['fingerprint']=digest(preview)
     atomic_json(directory/'plan.json',preview)  # Only batch-aware execution may capture/run it.
@@ -282,7 +287,11 @@ def acquire_minimal(args,plan,profiles,metadata,directory):
     observer=JointObserver(node,profiles,
         [r for r,s in plan['state_sources'].items() if s=='live_joint_states'],'hardware')
     try:
-        with checked_motion(args.inventory,plan['layout_file'],'hardware',[rid]) as motion:
+        reference=plan.get('layout',{}).get('board_reference_acquisition',{}).get('purpose')=='fixed_optics_board_reference'
+        # Use the unchanged operative model for the shared execution client.
+        # The prepared board target still belongs in the finite offline sweep.
+        execution_layout=None if reference else plan['layout_file']
+        with checked_motion(args.inventory,execution_layout,'hardware',[rid]) as motion:
             model,layout=make_model(load_layout(plan['layout_file']),profiles,directory/'acquisition_model')
             validate_batch(plan,profiles,layout)
             diagonal=independent_arm(plan)
@@ -323,6 +332,8 @@ def acquire_minimal(args,plan,profiles,metadata,directory):
                     state=dict(live,**dict(zip(joint_names(rid),point['positions'])))
                     if not model.check(state)[0]:raise ValueError('Current full-cell segment collision check failed')
                 print(json.dumps(dict(phase='MOVING',sample_id=segment['sample_id'],role=segment['role'])),flush=True)
+                if getattr(args,'before_segment',None) is not None:
+                    args.before_segment(segment)
                 motion.follow(rid,segment['points'])
                 observer.sample(.2)
                 record=capture_observation(camera,node,observer,model,layout,rid,directory/'records',

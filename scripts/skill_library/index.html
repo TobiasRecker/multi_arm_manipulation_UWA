@@ -16,9 +16,25 @@
       <span class="brand-mark">UWA</span>
       <span>Robot Power</span>
     </a>
-    <nav aria-label="Main">
-      <a id="program-navigation" href="#library" aria-current="page">Program library</a>
-      <a id="asset-navigation" href="#assets" hidden>Asset Library</a>
+    <nav class="sidebar-nav" aria-label="Main">
+      <div class="nav-group" id="program-nav-group">
+        <div class="nav-group-row">
+          <a id="program-navigation" class="nav-parent" href="#library" aria-current="page">Program library</a>
+          <button id="program-nav-toggle" class="nav-toggle" type="button" aria-expanded="true" aria-controls="program-subnav" aria-label="Toggle program list">
+            <span class="nav-chevron" aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <ul id="program-subnav" class="nav-sublist" aria-label="Programs"></ul>
+      </div>
+      <div class="nav-group" id="asset-nav-group" hidden>
+        <div class="nav-group-row">
+          <a id="asset-navigation" class="nav-parent" href="#assets">Asset Library</a>
+          <button id="asset-nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="asset-subnav" aria-label="Toggle asset list">
+            <span class="nav-chevron" aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <ul id="asset-subnav" class="nav-sublist" aria-label="Assets" hidden></ul>
+      </div>
     </nav>
     <div class="location">Local workstation</div>
   </aside>

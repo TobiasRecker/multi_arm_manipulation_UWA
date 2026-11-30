@@ -2,8 +2,14 @@ const content = document.querySelector("#content");
 const main = document.querySelector("main");
 const navigation = document.querySelector("#program-navigation");
 const assetNavigation = document.querySelector("#asset-navigation");
+const assetNavGroup = document.querySelector("#asset-nav-group");
+const programNavToggle = document.querySelector("#program-nav-toggle");
+const assetNavToggle = document.querySelector("#asset-nav-toggle");
+const programSubnav = document.querySelector("#program-subnav");
+const assetSubnav = document.querySelector("#asset-subnav");
 let scanUI;
 const cameraProgramId = "oak4-camera-calibration-v1";
+const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
 const timestamp = new Intl.DateTimeFormat("en-AU", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   timeZone: "Australia/Perth",
@@ -33,8 +39,9 @@ const workflowPhase = {
   entry_capture: "contact_review",
 };
 const state = {
-  programs: [], catalogError: "", loading: true, run: null, pending: "", actionError: "",
-  connectionError: "", timer: null,
+  programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
+  run: null, pending: "", actionError: "", connectionError: "", timer: null,
+  nav: { programsOpen: true, assetsOpen: false },
 };
 
 function element(tag, className, text) {
@@ -87,34 +94,87 @@ async function request(url, options) {
   return result;
 }
 
-function heading(title, description) {
+function heading(title, description, back = null, headerActions = []) {
   const header = element("header", "page-heading");
-  header.append(element("h1", "", title));
-  if (description) header.append(element("p", "", description));
+  const copy = element("div", "page-heading-copy");
+  if (back) copy.append(link(back[0], "text-link back-link", `← ${back[1]}`));
+  copy.append(element("h1", "", title));
+  if (description) copy.append(element("p", "", description));
+  header.append(copy);
+  if (headerActions.length) {
+    const bar = element("div", "page-heading-actions");
+    bar.append(...headerActions);
+    header.append(bar);
+  }
   return header;
 }
 
-function cartonImage(program) {
+function programPreviewMeta(program) {
+  if (program.preview?.video) return program.preview;
   if (program.id !== "carton-supported-v1") return null;
-  const figure = element("figure", "program-image");
-  const image = element("img");
-  image.src = "/assets/carton.png";
-  image.alt = "Avocado carton on the worktable in the UWA cell model";
-  image.width = 912;
-  image.height = 808;
-  figure.append(image, element("figcaption", "", "Cell model"));
+  const isAir = /air trial/i.test(program.title || "");
+  return isAir
+    ? { video: "/assets/carton-air-trial.mp4", poster: "/assets/carton-air-trial-poster.jpg", caption: "Simulation · Grasp, turn & draw" }
+    : { video: "/assets/carton-grasp.mp4", poster: "/assets/carton-grasp-poster.jpg", caption: "Simulation · Two-arm grasp & lift" };
+}
+
+function cartonMedia(program, detailed = false) {
+  const meta = programPreviewMeta(program);
+  if (!meta) return null;
+  const figure = element("figure", "program-media");
+  const video = element("video");
+  video.src = meta.video;
+  video.poster = meta.poster;
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.preload = "metadata";
+  if (detailed) video.controls = true;
+  if (!reducedMotion) video.autoplay = true;
+  video.setAttribute("aria-label", `${program.title} simulation preview`);
+
+  const fallbackImage = () => {
+    if (!figure.isConnected && !video.parentNode) return;
+    const img = element("img");
+    img.src = "/assets/carton.png";
+    img.alt = "Avocado carton on the worktable in the UWA cell model";
+    figure.replaceChildren(img, element("figcaption", "", "Cell model"));
+  };
+  video.addEventListener("error", fallbackImage, { once: true });
+
+  figure.append(video);
+  if (!detailed) {
+    figure.append(element("figcaption", "", meta.caption || "Simulation preview"));
+    const toggle = element("button", "media-toggle", reducedMotion ? "Play" : "Pause");
+    toggle.type = "button";
+    toggle.setAttribute("aria-label", reducedMotion ? "Play preview animation" : "Pause preview animation");
+    const syncLabel = () => {
+      const paused = video.paused;
+      toggle.textContent = paused ? "Play" : "Pause";
+      toggle.setAttribute("aria-label", paused ? "Play preview animation" : "Pause preview animation");
+    };
+    toggle.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    });
+    video.addEventListener("play", syncLabel);
+    video.addEventListener("pause", syncLabel);
+    figure.append(toggle);
+  }
   return figure;
 }
 
 function details(program) {
   const list = element("dl", "facts");
   const facts = program.kind === "camera_calibration"
-    ? [["Device", program.device], ["Reference", program.object], ["Validity", "12 hours from capture"], ["Operation", "Camera only"]]
+    ? [["Device", program.device], ["Reference", program.object], ["Validity", "12 h from capture"], ["Operation", "Camera only"]]
     : program.kind === "multi_camera_capture"
-    ? [["Cameras", program.device], ["Board", program.object], ["Motion", "Four arms in sequence · 0.09 rad/s"], ["Result", "Calibration images and robot states"]]
+    ? [["Cameras", program.device], ["Board", program.object], ["Motion", "Four arms · 0.09 rad/s"], ["Result", "Calibration dataset"]]
     : program.kind === "object_scan"
-    ? [["Cameras", "OAK4 · OAK Pro · Wrist cameras"], ["Result", "Scan session and asset draft"]]
-    : [["Workpiece", program.object], ["Arms", program.arms.join(" · ")]];
+    ? [["Cameras", "OAK4 · OAK Pro · Wrists"], ["Result", "Scan & 3D asset draft"]]
+    : [["Workpiece", program.object], ["Arms", (program.arms || []).join(" · ")]];
   for (const [term, value] of facts) {
     const item = element("div");
     item.append(element("dt", "", term), element("dd", "", value));
@@ -123,15 +183,97 @@ function details(program) {
   return list;
 }
 
+function programCategory(program) {
+  if (["camera_calibration", "multi_camera_capture", "object_scan"].includes(program.kind)) {
+    return "calibration";
+  }
+  return "manipulation";
+}
+
+function programBadgeLabel(program) {
+  if (program.kind === "camera_calibration") return "Camera calibration";
+  if (program.kind === "multi_camera_capture") return "6-camera capture";
+  if (program.kind === "object_scan") return "3D object scan";
+  if (program.kind === "pen_grasp") return "Single-arm grasp";
+  if (program.kind === "return_to_home") return "Cell return";
+  return /air trial/i.test(program.title || "") ? "Cooperative trial" : "Two-arm grasp";
+}
+
+function programCardStatus(program) {
+  if (state.run?.program === program.id && state.run.state === "running") {
+    return { label: "Running", tone: "running" };
+  }
+  if (program.kind === "camera_calibration") {
+    const valid = program.camera_valid_until && new Date(program.camera_valid_until).getTime() > Date.now();
+    return valid
+      ? { label: `Valid · ${expiryDate.format(new Date(program.camera_valid_until))}`, tone: "valid" }
+      : { label: "Calibration needed", tone: "warn" };
+  }
+  if (program.id === "carton-supported-v1") {
+    return program.live_available
+      ? { label: "Cell ready", tone: "valid" }
+      : { label: "Demo · Calibrate for cell", tone: "warn" };
+  }
+  return null;
+}
+
+function groupedPrograms(programs) {
+  const manipulationOrder = ["carton-supported-v1", "pen-grasp-v1", "return-to-home-v1"];
+  const calibrationOrder = [cameraProgramId, "multi-camera-capture-v1", "object-scan-v1"];
+  const rank = (order, id) => {
+    const index = order.indexOf(id);
+    return index === -1 ? 99 : index;
+  };
+  const manipulation = programs
+    .filter(program => programCategory(program) === "manipulation")
+    .sort((a, b) => rank(manipulationOrder, a.id) - rank(manipulationOrder, b.id));
+  const calibration = programs
+    .filter(program => programCategory(program) === "calibration")
+    .sort((a, b) => rank(calibrationOrder, a.id) - rank(calibrationOrder, b.id));
+  return [
+    { id: "manipulation", title: "Manipulation", programs: manipulation },
+    { id: "calibration", title: "Calibration & Scanning", programs: calibration },
+  ].filter(group => group.programs.length);
+}
+
+function cardStepPreview(program) {
+  const stages = Array.isArray(program.stages) ? program.stages : [];
+  if (!stages.length) return null;
+  const limit = 4;
+  const list = element("ol", "card-steps");
+  for (const stage of stages.slice(0, limit)) {
+    list.append(element("li", "", stage.title));
+  }
+  if (stages.length > limit) {
+    list.append(element("li", "card-steps-more", `+ ${stages.length - limit} more steps`));
+  }
+  return list;
+}
+
 function programCard(program) {
   const card = element("article", "program-card");
-  const figure = cartonImage(program);
+  const bar = element("div", "program-card-bar");
+  bar.append(element("span", "program-badge", programBadgeLabel(program)));
+  const pill = programCardStatus(program);
+  if (pill) {
+    const node = element("span", `card-pill ${pill.tone}`, pill.label);
+    if (program.kind === "camera_calibration") node.dataset.referenceBadge = program.id;
+    bar.append(node);
+  }
+  card.append(bar);
+
+  const figure = cartonMedia(program, false);
   if (figure) card.append(figure);
-  else card.classList.add("text-only");
+
   const copy = element("div", "program-copy");
-  copy.append(element("h2", "", program.title), element("p", "", program.description), details(program));
-  if (program.kind === "camera_calibration") copy.append(cameraReference(program));
-  copy.append(link(programRoute(program.id), "button primary", "Open program"));
+  copy.append(element("h3", "", program.title), element("p", "", program.description), details(program));
+  if (!figure) {
+    const previewSteps = cardStepPreview(program);
+    if (previewSteps) copy.append(previewSteps);
+  }
+  const footer = element("div", "program-card-footer");
+  footer.append(link(programRoute(program.id), "button primary", "Open program"));
+  copy.append(footer);
   card.append(copy);
   return card;
 }
@@ -609,6 +751,106 @@ function updateStatus() {
   }
 }
 
+function renderSidebar() {
+  const program = selectedProgram();
+  const scan = scanUI?.scanRoute(window.location.hash);
+  const inAssets = scan?.kind === "assets" || scan?.kind === "session";
+  const inProgramScan = scan?.kind === "program";
+
+  if (assetNavGroup) assetNavGroup.hidden = !scanUI;
+
+  if (inAssets) {
+    navigation.removeAttribute("aria-current");
+    assetNavigation.setAttribute("aria-current", scan.kind === "assets" ? "page" : "location");
+  } else {
+    navigation.setAttribute("aria-current", program || inProgramScan ? "location" : "page");
+    assetNavigation.removeAttribute("aria-current");
+  }
+
+  programNavToggle.setAttribute("aria-expanded", String(state.nav.programsOpen));
+  programSubnav.hidden = !state.nav.programsOpen;
+  assetNavToggle.setAttribute("aria-expanded", String(state.nav.assetsOpen));
+  assetSubnav.hidden = !state.nav.assetsOpen;
+
+  const orderedPrograms = groupedPrograms(state.programs).flatMap(group => group.programs);
+  const programItems = [];
+  for (const item of orderedPrograms) {
+    const li = element("li");
+    const a = link(programRoute(item.id), "nav-sublink", "");
+    a.append(element("span", "nav-sublink-label", item.title));
+    const isCurrent = program?.id === item.id || (inProgramScan && item.kind === "object_scan");
+    if (isCurrent) a.setAttribute("aria-current", "page");
+
+    let dotClass = "";
+    let dotTitle = "";
+    if (state.run?.program === item.id && state.run.state === "running") {
+      dotClass = "running";
+      dotTitle = "Program running";
+    } else if (item.kind === "camera_calibration") {
+      const valid = item.camera_valid_until && new Date(item.camera_valid_until).getTime() > Date.now();
+      dotClass = valid ? "ok" : "warn";
+      dotTitle = valid ? "Camera reference valid" : "Calibration required";
+    }
+    if (dotClass) {
+      const dot = element("span", `nav-dot ${dotClass}`);
+      dot.title = dotTitle;
+      dot.setAttribute("aria-label", dotTitle);
+      a.append(dot);
+    }
+    li.append(a);
+    programItems.push(li);
+  }
+  if (!programItems.length) {
+    programItems.push(element("li", "nav-subempty", state.loading ? "Loading…" : "No programs"));
+  }
+  programSubnav.replaceChildren(...programItems);
+
+  const assetItems = [];
+  if (scanUI) {
+    if (!state.assetsLoaded) {
+      assetItems.push(element("li", "nav-subempty", "Loading assets…"));
+    } else if (!state.assets.length) {
+      assetItems.push(element("li", "nav-subempty", "No saved assets yet"));
+    } else {
+      for (const asset of state.assets) {
+        const scanId = asset.scan_id || asset.id;
+        const li = element("li");
+        const a = link(`#scan/${encodeURIComponent(scanId)}`, "nav-sublink", "");
+        a.append(element("span", "nav-sublink-label", asset.name));
+        if (scan?.kind === "session" && scan.id === scanId) a.setAttribute("aria-current", "page");
+        li.append(a);
+        assetItems.push(li);
+      }
+    }
+    const newScanItem = element("li");
+    newScanItem.append(link("#program/object-scan-v1", "nav-sublink nav-subaction", "+ New object scan"));
+    assetItems.push(newScanItem);
+  }
+  assetSubnav.replaceChildren(...assetItems);
+}
+
+function updateLibraryBanner() {
+  const host = document.querySelector("#library-run-banner");
+  if (!host) return;
+  const run = state.run;
+  if (!run) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  const program = state.programs.find(candidate => candidate.id === run.program);
+  const mainPart = element("div", "status-banner-main");
+  mainPart.append(
+    element("strong", `status ${run.state}`, runState(run)),
+    element("strong", "", program?.title || run.program),
+  );
+  if (run.message) mainPart.append(element("span", "", run.message));
+  const next = [mainPart];
+  if (program) next.push(link(programRoute(program.id), "text-link", "Open run details →"));
+  host.hidden = false;
+  host.replaceChildren(...next);
+}
+
 function updateActions() {
   const program = selectedProgram();
   for (const node of document.querySelectorAll("[data-reference-program]")) {
@@ -616,6 +858,16 @@ function updateActions() {
     if (owner) {
       const updated = cameraReference(owner);
       if (updated.textContent !== node.textContent) node.replaceWith(updated);
+    }
+  }
+  for (const node of document.querySelectorAll("[data-reference-badge]")) {
+    const owner = state.programs.find(item => item.id === node.dataset.referenceBadge);
+    if (owner) {
+      const pill = programCardStatus(owner);
+      if (pill) {
+        node.className = `card-pill ${pill.tone}`;
+        node.textContent = pill.label;
+      }
     }
   }
   const blocked = Boolean(state.pending) || state.run?.state === "running";
@@ -627,32 +879,47 @@ function updateActions() {
     feedback.classList.toggle("pending", Boolean(state.pending) && !state.actionError);
     feedback.textContent = state.actionError || (state.pending ? "Sending start request…" : "");
   }
+  updateLibraryBanner();
+  renderSidebar();
 }
 
-function render() {
+async function loadAssets() {
+  if (!scanUI) return;
+  try {
+    const result = await request("/api/assets");
+    state.assets = Array.isArray(result.assets) ? result.assets : [];
+  } catch {
+    state.assets = [];
+  } finally {
+    state.assetsLoaded = true;
+    renderSidebar();
+  }
+}
+
+function render(syncNav = false) {
   const program = selectedProgram();
   const scan = scanUI?.scanRoute(window.location.hash);
-  assetNavigation.hidden = !scanUI;
-  if (scan?.kind === "assets") {
-    navigation.removeAttribute("aria-current");
-    assetNavigation.setAttribute("aria-current", "page");
-  } else {
-    navigation.setAttribute("aria-current", program || scan ? "location" : "page");
-    assetNavigation.removeAttribute("aria-current");
+  if (syncNav) {
+    if (scan?.kind === "assets" || scan?.kind === "session") state.nav.assetsOpen = true;
+    else state.nav.programsOpen = true;
   }
+  renderSidebar();
   if (scan) {
-    scanUI.renderScanView(content, scan, request);
+    scanUI.renderScanView(content, scan, request, assets => {
+      state.assets = Array.isArray(assets) ? assets : [];
+      state.assetsLoaded = true;
+      renderSidebar();
+    });
     return;
   }
   scanUI?.leaveScanView();
   document.title = `${program?.title || "Program library"} · UWA Robot Power`;
   if (program) {
-    const intro = heading(program.title, program.description);
-    intro.prepend(link("#library", "text-link back-link", "Program library"));
+    const intro = heading(program.title, program.description, ["#library", "Program library"]);
     const columns = element("div", "columns");
     const left = element("div", "stack");
     const right = element("div", "stack");
-    const figure = cartonImage(program);
+    const figure = cartonMedia(program, true);
     const identity = element("section", "panel program-identity");
     if (figure) identity.append(figure);
     identity.append(details(program));
@@ -661,27 +928,38 @@ function render() {
     columns.append(left, right);
     content.replaceChildren(intro, columns);
   } else {
-    const intro = heading("Program library", "Open a saved program to review its steps or start a run.");
-    const cards = element("div", "program-list");
+    const intro = heading("Program library", "Select a saved program to review steps, check camera status or start a run.");
+    const banner = element("section", "status-banner");
+    banner.id = "library-run-banner";
+    banner.setAttribute("aria-label", "Latest run status");
+    banner.hidden = true;
+
+    const body = element("div", "program-groups");
     if (state.loading) {
       const message = element("p", "", "Loading saved programs…");
       message.setAttribute("role", "status");
-      cards.append(message);
+      body.append(message);
     } else if (state.catalogError) {
       const message = element("p", "feedback", state.catalogError);
       message.setAttribute("role", "alert");
       const retry = element("button", "button secondary", "Reload library");
       retry.type = "button";
       retry.addEventListener("click", loadCatalog);
-      cards.append(message, retry);
+      body.append(message, retry);
     } else if (!state.programs.length) {
-      cards.append(element("p", "", "No saved programs are available."));
+      body.append(element("p", "", "No saved programs are available."));
     } else {
-      cards.append(...state.programs.map(programCard));
+      for (const group of groupedPrograms(state.programs)) {
+        const section = element("section", "program-group");
+        const header = element("div", "group-heading");
+        header.append(element("h2", "", group.title), element("span", "", `${group.programs.length} programs`));
+        const grid = element("div", "program-grid");
+        grid.append(...group.programs.map(programCard));
+        section.append(header, grid);
+        body.append(section);
+      }
     }
-    content.replaceChildren(intro, cards);
-    if (state.run) content.append(statusPanel());
-    if (scanUI) content.append(scanUI.renderAssetLink());
+    content.replaceChildren(intro, banner, body);
   }
   updateActions();
   updateStatus();
@@ -742,10 +1020,46 @@ async function loadCatalog() {
     state.catalogError = `Could not load the library. ${error.message}`;
   } finally {
     state.loading = false;
-    render();
+    render(true);
+    if (scanUI && !state.assetsLoaded) loadAssets();
     poll();
   }
 }
+
+programNavToggle.addEventListener("click", () => {
+  state.nav.programsOpen = !state.nav.programsOpen;
+  renderSidebar();
+});
+
+assetNavToggle.addEventListener("click", () => {
+  state.nav.assetsOpen = !state.nav.assetsOpen;
+  if (state.nav.assetsOpen && scanUI && !state.assetsLoaded) loadAssets();
+  renderSidebar();
+});
+
+navigation.addEventListener("click", event => {
+  const onLibraryRoot = !window.location.hash || window.location.hash === "#library";
+  if (onLibraryRoot) {
+    event.preventDefault();
+    state.nav.programsOpen = !state.nav.programsOpen;
+    renderSidebar();
+  } else {
+    state.nav.programsOpen = true;
+  }
+});
+
+assetNavigation.addEventListener("click", event => {
+  const onAssetsRoot = window.location.hash === "#assets";
+  if (onAssetsRoot) {
+    event.preventDefault();
+    state.nav.assetsOpen = !state.nav.assetsOpen;
+    if (state.nav.assetsOpen && scanUI && !state.assetsLoaded) loadAssets();
+    renderSidebar();
+  } else {
+    state.nav.assetsOpen = true;
+    if (scanUI && !state.assetsLoaded) loadAssets();
+  }
+});
 
 document.querySelector(".skip-link").addEventListener("click", event => {
   event.preventDefault();
@@ -753,7 +1067,7 @@ document.querySelector(".skip-link").addEventListener("click", event => {
 });
 window.addEventListener("hashchange", () => {
   state.actionError = "";
-  render();
+  render(true);
   main.focus();
 });
 let lastExpiryRefresh = 0;

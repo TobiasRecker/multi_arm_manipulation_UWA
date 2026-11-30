@@ -1,5 +1,15 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Planungsstart aus ruhender Szene, Nutzerkorrektur 30.11.2026
+
+- Für reine Offlineplanung dürfen gespeicherte ROS-/Istgelenkdaten verwendet
+  werden, auch etwa eine Minute alte, wenn der Nutzer die unveränderte
+  Armstellung bestätigt. Herkunft und Aufnahmezeit festhalten; fehlende
+  Live-Kollisionsdaten sind dafür kein pauschaler Planungsblocker.
+- Vor realer Ausführung den tatsächlichen Start mit der konkreten geprüften
+  Bahn vergleichen. Diese Entscheidung ändert keine Laufzeit-Frischegrenze
+  und erteilt keine pauschale Freigabe von Schutzänderungen.
+
 ## 1:1-Bahnwiederverwendung, Nutzerentscheidung 30.11.2026
 
 - In der Program Library zuerst passende geprüfte Controllergruppen suchen.
@@ -116,6 +126,13 @@ aktiven N100-Schutzprogramm einschließlich möglicher zusätzlicher
 Rechenzeit pro Paket. Frischegrenze 0,2 s erhalten. Laut Nutzer keine
 tatsächliche Kollision bei der gespeicherten Meldung links vorne.
 
+Konkrete Nutzerfreigabe 30.11.2026 für Umsetzung und Offline-Prüfung des
+ROS-Datenpfads samt möglicher CPU- und Latenzkosten. Je Arm vorhandenen
+RTDE-Treiberdatenstrom nutzen, bis 20 Hz über ROS weitergeben und direkte
+RTDE-Verbindung des Schutzprozesses ersetzen. Original-Gerätezeit,
+N100-Empfangszeit, Streamkennung und Frischegrenze 0,2 s erhalten.
+Die reale Übernahme ist separat vorgesehen.
+
 Vor der Umsetzung einer Änderung am Sicherheitsprogramm ist die **ausdrückliche
 Genehmigung des Nutzers** erforderlich, sobald mindestens eine Bedingung zutrifft:
 
@@ -166,8 +183,8 @@ frühere Anforderungen an UWA-Guards, Supervisoren, Watchdogs und Ablaufmonitore
 - Robot Power/Motion Review bleiben. Stop unabhängig von laufender GUI-Aktion
   erreichbar und auf Englisch mit deutlich sichtbarem Text rückmelden.
 - Der aktive Backendpfad ist seit dem beauftragten Betriebswechsel24.11.2026
-  `UWA_PROTECTION_BACKEND=minimal`. N100-Runtime:
-  `/home/rosmatch/uwa-ur-runtime/minimal-candidates/minimal.upWhPwQC`.
+  `UWA_PROTECTION_BACKEND=minimal`. Aktive N100-Runtime seit30.11.2026:
+  `/home/rosmatch/uwa-ur-runtime/minimal-candidates/ros-joint.t7QsG7Bj`.
   Dauerhafter Dienst `uwa-minimal-protection.service`, `Restart=no`, ohne
   ExecStopPost. Alte Wächter beendet; keine Mischaktivierung. Historische
   Wächterregeln unten beschreiben den abgelösten Altbetrieb.
@@ -1636,6 +1653,11 @@ angezeigten Arme und die Revision gebunden.
   CAD-Wechsel erhalten; CAD-zu-Optik-Anker und Stativ bleiben visuelle Näherungen.
   Nur Übersichtsentität neu laden, keine Zelle/Armzustände dafür zurücksetzen.
 - ChArUco-Boards zentral je Tisch und Kameras initial darauf ausrichten.
+  Nutzerentscheidung30.11.2026: für die neue Boardanbindung das bewährte
+  automatische Gerüst mit Armfahrten um feste Boards wiederverwenden,
+  nicht die manuelle mobile Sechskamera-Aufnahme. OAK-Registrierung danach.
+  OAK4 könnte sich laut Nutzer thermisch/übers Wochenende gesetzt haben;
+  ihre historische Pose nicht als verlässlichen Einmessanker verwenden.
   Seit Nutzerbestätigung30.11.2026 sind beide festen PRO-v1-Boards befestigt;
   bedruckte Oberfläche laut Nutzer3mm über Tischplatte. Reguläre feste
   Hardware-Boarddefinition `uwa_cell_description/config/hardware_charuco_pro_v1.yaml`:

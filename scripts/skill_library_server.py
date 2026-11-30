@@ -37,6 +37,10 @@ STATIC = {
     "/object-scan.js": (ROOT / "scripts/skill_library/object-scan.js", "text/javascript; charset=utf-8"),
     "/scan-textures.js": (ROOT / "scripts/skill_library/scan-textures.js", "text/javascript; charset=utf-8"),
     "/assets/carton.png": (ROOT / "output/images/carton_in_virtual_cell.png", "image/png"),
+    "/assets/carton-grasp.mp4": (ROOT / "output/videos/carton_grasp_preview.mp4", "video/mp4"),
+    "/assets/carton-grasp-poster.jpg": (ROOT / "output/images/carton_grasp_poster.jpg", "image/jpeg"),
+    "/assets/carton-air-trial.mp4": (ROOT / "output/videos/carton_air_trial_preview.mp4", "video/mp4"),
+    "/assets/carton-air-trial-poster.jpg": (ROOT / "output/images/carton_air_trial_poster.jpg", "image/jpeg"),
 }
 STAGES = [
     {"id": "snapshot", "title": "Read the robot state", "description": "Read the joints and grippers on the N100 and check readiness on ROSmini."},
@@ -149,12 +153,16 @@ class Runs:
                        description=('Both right arms grasp the carton20mm higher, lift it20mm together and estimate its mass from wrist forces.' if weigh else
                            "Both right arms grasp the known Avocado carton at its measured pose and hold it on the table."),
                        object="Avocado carton", arms=["Right front", "Right rear"], stages=stages,
+                       preview=dict(video="/assets/carton-grasp.mp4", poster="/assets/carton-grasp-poster.jpg",
+                                    caption="Simulation · Two-arm grasp & lift"),
                        demo_available=True, drawing_demo_available=(DRAWING_REPLAY / "reuse-manifest.json").is_file(),
                        live_available=camera["live_blocker"] is None, **camera)
         if air:
             program.update(title='Carton grasp and drawing air trial',
                 description='Use the rehearsed grasp, weigh the empty carton, then carry out the house, circles and six virtual drilling cycles with an empty worker gripper.',
-                arms=['Right front','Right rear','Left front','Left rear'])
+                arms=['Right front','Right rear','Left front','Left rear'],
+                preview=dict(video='/assets/carton-air-trial.mp4', poster='/assets/carton-air-trial-poster.jpg',
+                             caption='Simulation · Grasp, turn & draw'))
             stages[3]['description']='Check the complete new acquisition and air trial before any approach. Reuse unchanged qualified paths.'
             stages.append(dict(id='air_demo',title='Drawing trial without a tool',
                 description='Review the complete carry and turning sequence. Left front follows the virtual tool reference with an empty gripper; left rear parks. No pen pickup or material processing.'))
@@ -318,7 +326,7 @@ class Runs:
 class Handler(BaseHTTPRequestHandler):
     server_version = "UWAProgramLibrary"
 
-    def headers_for(self, code, length, media):
+    def headers_for(self, code, length, media, extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(length))
@@ -327,11 +335,45 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        if extra_headers:
+            for name, value in extra_headers.items():
+                self.send_header(name, value)
         self.end_headers()
 
-    def response(self, code, body, media):
-        self.headers_for(code, len(body), media)
+    def response(self, code, body, media, extra_headers=None):
+        self.headers_for(code, len(body), media, extra_headers=extra_headers)
         self.wfile.write(body)
+
+    def serve_static(self, path, media):
+        data = path.read_bytes()
+        total = len(data)
+        range_header = self.headers.get("Range")
+        if range_header and range_header.startswith("bytes=") and "," not in range_header:
+            spec = range_header.removeprefix("bytes=").strip()
+            start_str, _, end_str = spec.partition("-")
+            try:
+                if start_str == "":
+                    suffix = int(end_str)
+                    if suffix <= 0:
+                        raise ValueError
+                    start = max(0, total - suffix)
+                    end = total - 1
+                else:
+                    start = int(start_str)
+                    end = int(end_str) if end_str else total - 1
+                if start < 0 or start >= total or end < start:
+                    raise ValueError
+                end = min(end, total - 1)
+            except ValueError:
+                self.headers_for(416, 0, media, extra_headers={"Content-Range": f"bytes */{total}"})
+                return
+            chunk = data[start:end + 1]
+            self.response(206, chunk, media, extra_headers={
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total}",
+            })
+            return
+        self.response(200, data, media, extra_headers={"Accept-Ranges": "bytes"})
 
     def json(self, code, payload):
         self.response(code, json.dumps(payload, allow_nan=False).encode(), "application/json; charset=utf-8")
@@ -367,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(404, {"error": "Run not found."})
         elif self.path in STATIC and STATIC[self.path][0].is_file():
             path, media = STATIC[self.path]
-            self.response(200, path.read_bytes(), media)
+            self.serve_static(path, media)
         else:
             self.json(404, {"error": "Page not found."})
 
@@ -433,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(202 if asynchronous else 200, scan)
 
     def log_request(self, code="-", size="-"):
-        if str(code) not in {"200", "201", "202"}:
+        if str(code) not in {"200", "201", "202", "206"}:
             super().log_request(code, size)
 
 

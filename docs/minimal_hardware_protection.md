@@ -1,7 +1,8 @@
 # Minimal hardware protection
 
 Operator decisions, implementation and real operating transition:24November2026.
-The N100 now runs `/home/rosmatch/uwa-ur-runtime/minimal-candidates/minimal.upWhPwQC`.
+Since 30 November 2026 the N100 runs
+`/home/rosmatch/uwa-ur-runtime/minimal-candidates/ros-joint.t7QsG7Bj`.
 The desktop launcher, Safety Log and Motion Review use this same runtime.
 
 ## Active operation and physical check
@@ -70,11 +71,22 @@ service or native service-exit fallback.
 
 ## Geometry and execution
 
-`uwa_cell_protection` contains one C++ process with four output-only RTDE readers,
-one cached MoveIt/FCL scene and the existing link-local sphere envelopes.
-Geometry runs at 20 Hz. Models are loaded once; identical states reuse the
-previous result. Collision calculation and GUI/status work are outside the
-ros2_control update loop.
+`uwa_cell_protection` contains one C++ process with one cached MoveIt/FCL scene
+and the existing link-local sphere envelopes. Geometry runs at 20 Hz.
+Models are loaded once and identical states reuse the previous result.
+Collision calculation and GUI/status work run outside the ros2_control
+update loop.
+
+The active ROS data path uses one `rtde_joint_state` subscription in each
+arm namespace. The UR driver publishes actual positions and velocities from
+its existing RTDE reader outside the controller update loop, at up to 20 Hz.
+The driver aligns the device clock when a new RTDE stream starts. Each message
+includes the original device sample time, the aligned source time, the N100's
+monotonic receipt time and the origin of that RTDE stream. A late subscriber
+can use the already aligned times. A delayed or repeated ROS message retains
+the original sample age. If a driver stops producing fresh samples, its pairs
+become unavailable under the existing 200 ms rule. The earlier release commissioned
+on 24 November uses four separate output-only RTDE readers.
 
 - Four neighbouring arm pairs retain the 40 mm sphere-envelope margin.
 - FCL covers all six arm combinations, tables and self-collisions, including
@@ -90,7 +102,7 @@ ros2_control update loop.
 The JTC-derived C++ plugin keeps its original `FollowJointTrajectory` goal and
 trajectory during pause. It ramps its virtual time factor to zero and back,
 in addition to the native UR scaling. The installed JTC version is bound to
-6.9.0; no UR driver fork is needed. New ordinary goals/topics are rejected while
+6.9.0. New ordinary goals/topics are rejected while
 paused. Existing action names are unchanged. See the
 [controller implementation note](../../../setup/patches/lyrical-controllers/pausable-jtc.md).
 
@@ -117,16 +129,17 @@ bash build-minimal-runtime.sh
 bash protection.sh prepare-model --mode hardware --output prepared-protection
 ```
 
-The default build reuses the existing runtime as an underlay and builds only
-the five changed packages, sequentially at low CPU priority. Package discovery
-is limited to `src/`; a candidate-root `COLCON_IGNORE` prevents a parent workspace
+The default build reuses the existing runtime as an underlay and builds seven
+packages, including the UR library and driver, sequentially at low CPU
+priority. Package discovery is limited to `src/`. A candidate-root
+`COLCON_IGNORE` prevents a parent workspace
 from discovering the archived packages. `--full` is the
 separate full-source build. `UWA_MINIMAL_UNDERLAY` can select another existing
 install. Neither build connects to a robot. Model preparation is file-only.
 
-Activation requires the planned operating transition: finish current tasks,
-stop the old runtime in its existing operating procedure, and start the arm
-drivers from the candidate with `UWA_PROTECTION_BACKEND=minimal`. Existing
+Activation requires the planned operating transition. Finish current tasks,
+stop the old runtime in its existing operating procedure, and start all four arm
+drivers from the same candidate with `UWA_PROTECTION_BACKEND=minimal`. Existing
 native program stop/standby remains an explicit operator operation. Both JTCs
 are configured as pausable plugins; the fallback hold is loaded inactive.
 Then start the single new process from the candidate:
