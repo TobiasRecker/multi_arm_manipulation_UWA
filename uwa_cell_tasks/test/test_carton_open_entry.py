@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
-from run_carton_open_entry import timed_primitive,timed_sequence
+from run_carton_open_entry import reviewed_entry_parts,timed_primitive,timed_sequence
 from prepare_carton_open_entry import shell_boxes
 
 @pytest.mark.parametrize('delta',[.001,.5])
@@ -53,3 +53,26 @@ def test_rpc_lifetime_cannot_interrupt_activation_telemetry():
     assert ApproachClient.service(fake,object,'/manager/list',None)=='ok'
     assert ApproachClient.service(fake,object,'/manager/list',None)=='ok'
     assert len(calls)==1 and len(fake.service_timings)==2
+
+
+def test_reviewed_entry_parts_omits_zero_displacement_align():
+    q0=[0.]*6
+    q_eps=[4e-15]*6
+    q_end=[.2]*6
+    segments=[
+        dict(arm='right_front',name='ALIGN',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[q0,q_eps])),
+        dict(arm='right_front',name='ENTRY',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[q_eps,q_end])),
+        dict(arm='right_rear',name='ALIGN',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[q0,[.02]*6])),
+        dict(arm='right_rear',name='ENTRY',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[[.02]*6,q_end])),
+    ]
+    parts=reviewed_entry_parts(segments,['right_front','right_rear'],.1,.2)
+    assert len(parts['right_front'])==1
+    np.testing.assert_allclose(parts['right_front'][0]['points'][0]['positions'],q0,atol=1e-12)
+    np.testing.assert_allclose(parts['right_front'][0]['points'][-1]['positions'],q_end,atol=1e-12)
+    assert len(parts['right_rear'])==2
+    broken=[
+        dict(arm='right_front',name='ALIGN',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[q0,q_eps])),
+        dict(arm='right_front',name='ENTRY',primitive=dict(kind='JOINT',knots=[0.,1.],positions=[[.01]*6,q_end])),
+    ]
+    with pytest.raises(ValueError,match='junction'):
+        reviewed_entry_parts(broken,['right_front'],.1,.2)

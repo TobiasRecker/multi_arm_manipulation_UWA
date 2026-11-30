@@ -35,6 +35,27 @@ def timed_primitive(segment,actual_start,velocity=.1,acceleration=.2):
     return dict(duration_s=duration,waypoints=values(np.linspace(0,1,257))[0].tolist(),points=[dict(time=float(t),positions=x.tolist(),velocities=y.tolist(),accelerations=z.tolist())for t,x,y,z in zip(times,q,v/duration,a/duration**2)])
 
 
+def reviewed_entry_parts(plan_segments,arms,command_velocity,acceleration_limit):
+    """Time reviewed ALIGN/ENTRY primitives, omitting zero-displacement ALIGN segments."""
+    result={}
+    for arm in arms:
+        segments=[s for s in plan_segments if s['arm']==arm]
+        if [s['name'] for s in segments]!=['ALIGN','ENTRY']:
+            raise ValueError('Reviewed entry requires ALIGN and ENTRY for each arm')
+        align,entry=segments
+        align_pos=np.asarray(align['primitive']['positions'],float)
+        align_start=align_pos[0]
+        if align_pos.shape[0]>=2 and float(np.max(np.abs(align_pos-align_start)))<=1e-9:
+            if not np.allclose(align_start,entry['primitive']['positions'][0],atol=1e-9,rtol=0):
+                raise ValueError('Entry primitive junction changed')
+            result[arm]=[timed_primitive(entry['primitive'],align_start,command_velocity,acceleration_limit)]
+        else:
+            result[arm]=[timed_primitive(s['primitive'],s['primitive']['positions'][0],
+                                         command_velocity,acceleration_limit)
+                         for s in segments]
+    return result
+
+
 def timed_sequence(segments,actual_start):
     """Deliver the checked ALIGN/ENTRY primitives as one action per arm.
 
@@ -135,15 +156,7 @@ def main():
             raise ValueError('Reviewed entry supports the open approach to the stationary carton')
         arms=['right_front','right_rear']
         def parts():
-            result={}
-            for arm in arms:
-                segments=[s for s in plan['segments'] if s['arm']==arm]
-                if [s['name'] for s in segments]!=['ALIGN','ENTRY']:
-                    raise ValueError('Reviewed entry requires ALIGN and ENTRY for each arm')
-                result[arm]=[timed_primitive(s['primitive'],s['primitive']['positions'][0],
-                                             args.command_velocity,p.cfg['acceleration_limit_rad_s2'])
-                             for s in segments]
-            return result
+            return reviewed_entry_parts(plan['segments'],arms,args.command_velocity,p.cfg['acceleration_limit_rad_s2'])
         return reviewed_command(args,'entry',p,args.plan,plan['segments'][0]['request']['start'],plan['final_positions'],arms,
                                 parts,out,report,binding,scene,'BOTH_OPEN_AT_WALL_HELD_NO_CLOSE',ForceObserver,model)
     # Recheck every complete segment before explicit program startup/activation.

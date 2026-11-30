@@ -1,5 +1,90 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Hardwaregeometrie als Quelle für Simulation und Offlineplanung, 30.11.2026
+
+Nutzer stellt klar: Simulation und Offlineplanung dienen ausschließlich
+als Vorbereitung für die echte Zelle. Die räumliche Lage der Teile ist
+aus der physischen Anordnung abzuleiten. Die 1,350 m stammen aus den
+nominalen rechten Mounts −0,675 und +0,675 m in `cell_layout.yaml`.
+`cell_layout_calibrated.yaml` erbt diese. Der Profillader setzt Kinematik
+und Optik und hängt eingemessene Boardframes an, ersetzt aber die Mounts
+im Grundmodell nicht. Deshalb wurden sichtbare Kalibrierung und physische
+Basisrelation im Aufgabenmodell bisher unterschiedlich verwendet.
+
+Offline-Audit aus den zwei gespeicherten nativen Bildern nach der rechten
+Neubefestigung: beide Boards in beiden Kameras mit je35 Markern und
+Prüf-RMS unter2px erkannt. Die daraus abgeleiteten relativen Boardposen
+unterscheiden sich um22,78mm und0,430°. Beide vollständigen Vierarm-
+Transformketten im rechten Boardbezug sind als Kandidaten dokumentiert.
+Tischkanten, Auflage und weitere feste Geometrie sind darin noch nicht
+bestätigt. Standardgeometrie und N100-Schutzstand dadurch nicht umgestellt.
+[Frame-Audit](../../setup/tasks/physical-cell-model-20261130/board-graph-candidate.json)
+
+Lokale Übergabe für Gemini: Kartonraster an der inneren Seite des rechten
+Tisches erweitern, vor allem +V im eingemessenen PRO-Board-Bezug. Aktueller
+Kartonmittelpunkt U192/V648mm. Voriges Raster endet ungefähr bei V469mm.
+Erste Stichprobe U140/190/240 und V590/650/710mm, tatsächliche Auflage und
+gemeinsame Modellbindung vor der Qualifikation prüfen. Bestehender Katalog
+und laufende Antigravity-Arbeiten bleiben unberührt.
+[Gemini-Übergabe](work/carton-grid-extension-gemini-20261130.md)
+
+## Neuer Karton-Kandidatenkatalog gegen aktuellen Start geprüft, 30.11.2026
+
+Beim 49-mm-Befund misst die eingemessene Relation der rechten Basen entlang
+der Hauptachse rund 1,400 m. Das nominale Aufgabenmodell verwendet 1,350 m.
+Setzt man die bereits akzeptierte gemessene Relation ein, schließen Front-
+und Rear-Darstellung desselben Kartons algebraisch. Dies belegt den
+Koordinatenfehler, keine geprüfte neue Gesamtzelle oder Einfahrt.
+
+Der getrennte Antigravity-Kandidatenkatalog enthält zum Prüfzeitpunkt 15
+parallele Anfahrten und 15 Einfahrten für den Wiegegriff ab Vierarm-UR-Home.
+Kein Start passt auf 0,0005 rad zu den zuletzt gespeicherten Istgelenken;
+der nächstliegende gespeicherte Kartonmittelpunkt ist 212,8 mm entfernt.
+Als IK- oder Planungsreferenz einsetzbar; direkte 1:1-Ausführung für diese
+Szene nicht belegt. Kandidatenkatalog und Hardware unverändert.
+[Vergleich](../../setup/tasks/carton-pro-frame-correction-20261130/shared-frame-and-catalog-check.json)
+
+## Karton-Trajektorien-Datenbank für 1:1-Wiederverwendung (Offline-Hardwareformat), 30.11.2026
+
+- Auf Nutzerwunsch [carton_trajectory_catalog.py](tools/carton_trajectory_catalog.py) auf
+  `MAX_VARIANTS = 50` (konfigurierbar) erweitert und [run_carton_reuse_plan.py](tools/run_carton_reuse_plan.py)
+  um räumliche Nächster-Nachbar-Auswahl (maximaler Greifwand-Mittelpunktversatz) sowie
+  automatische `reusable_high`-Sweep-Zertifizierung (`certify_fresh_approach`) bei
+  Neuplanungen ergänzt. 16/16 gezielte Offline-Tests bestanden
+  (`test_carton_trajectory_catalog.py`, `test_carton_approach_reuse.py`,
+  `test_carton_library_reuse.py`).
+- Neues Offline-Batch-Werkzeug [build_carton_trajectory_db.py](tools/build_carton_trajectory_db.py)
+  erzeugt und FCL-prüft Hardware-Trajektorien (`0,1 rad/s`, `83,33 mm/s` TCP,
+  `model_signature 151dfe08…`) ab gemeinsamer UR-Home-Pose
+  (`[0, -π/2, 0, -π/2, 0, 0]`) über ein 22-Posen-Raster auf dem rechten Tisch
+  (`X ∈ {0,30; 0,42; 0,54} m` plus `0,22 m`, `Y ∈ {-0,12; 0; +0,12} m`,
+  `Yaw ∈ {45°, 60°, 90°, 120°, 135°}`).
+- Ergebnis für `carton-supported-weigh-v1` im separaten Kandidatenkatalog
+  `setup/tasks/carton-trajectory-db-20261130/trajectory-catalog/` (produktiver Katalog
+  während laufender PRO-Board-Arbeit unverändert):
+  - **22/22** Rasterposen offline FCL-geprüft bestanden; **15/22** mit simultaner
+    paralleler Anfahrt (`10/10` bei `90°`, `4/5` bei `120°`, `1/1` bei `135°`,
+    Fahrzeit `40,6–49,8 s`) in den Kandidatenkatalog aufgenommen; **7/22** (`60°`,
+    `45°`, `(0,54; 0; 120°)`) fielen bei direkter Planung auf serielle Anfahrt
+    (`83,5–106,2 s`) zurück und wurden getrennt protokolliert.
+  - **Benchmark an 6 ungesehenen verschobenen Posen** (40–75 mm, 8–15° Versatz):
+    **6/6** sofort `REUSED 1:1`, **57,7–74,8 %** Fahrzeit übernommen, Offline-Planung
+    von **18,8–37,7 s** auf **11,3–12,6 s** (**1,54×–3,10×** schneller). Bei den
+    schrägen Testposen (`52°`, `70°`) wandelte die Datenbank zuvor serielle Läufe
+    (`87,5–89,4 s` Fahrzeit) in vollständig parallele Läufe (`57,7–58,5 s`, ~30 s
+    kürzere Ausführungsdauer) um.
+  - **Exakter Posentreffer** `(0,42; 0,00; 90°)`: **100 % `REUSED 1:1`** (`high` +
+    `entry`, `42,254 s`) in **3,84 s**.
+- **Offener Befund zu `carton-supported-simulation-v1`:** `weigh-v1` (Ellenbogen RF
+  `-1`, 20 mm höher) und `simulation-v1` (Ellenbogen RF `+1`, exakte `object_to_tool0`
+  aus Gazebo-Lauf 05, `entry_inward_shift_m = 0.0`) teilen nicht denselben Anfang.
+  Bei `simulation-v1` bestehen `plan_high`, `prepare_high` und `plan_entry`, aber
+  `run_carton_open_entry.py` (Bestandteil von `checker_identity`, N100-gebunden)
+  lehnt das 0-s-`ALIGN`-Segment mit `Zero entry primitive; omit instead of adding a wait`
+  ab; Datei bewusst nicht eigenmächtig geändert.
+- Reine Offline-Arbeit; keine Hardware-, Kamera-, N100- oder Schutzänderungen.
+  [Auswertung](../../setup/tasks/carton-trajectory-db-20261130/summary.json) · [Arbeitsprotokoll](work/carton-trajectory-database-20261130.md).
+
 ## Korrektur zur Kartonvorposition und PRO-Board-Anbindung, 30.11.2026
 
 Nutzer beanstandet die 1,327 m aus dem vorigen Lauf. Der Wert war eine

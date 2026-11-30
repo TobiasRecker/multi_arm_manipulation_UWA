@@ -1,5 +1,17 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Hardwarebezogene Modelle und Simulation, Nutzerentscheidung 30.11.2026
+
+- Simulation und Offlineplanung dienen dazu, Aufgaben für die echte Zelle
+  vorzubereiten. Roboterbasen, Tische, Kameras und Aufgabenhindernisse nach
+  der realen Anordnung in einen gemeinsamen Bezugsrahmen bringen. Bereits
+  eingemessene und übernommene Beziehungen gegenüber den nominalen
+  Layoutwerten verwenden. Ungeklärte Geometrie als offen kennzeichnen.
+- Einen gemeinsamen, versionsgebundenen Geometriestand für neue Simulationen
+  und Bahnnachweise führen. Gespeicherte Bahnen bei geänderter Geometrie
+  auf Eignung und aktuellen Nachweis prüfen. Für die Übernahme in den aktiven
+  N100-Schutz gelten dessen getrennte Genehmigung und Betriebsprüfung.
+
 ## Planungsstart aus ruhender Szene, Nutzerkorrektur 30.11.2026
 
 - Für reine Offlineplanung dürfen gespeicherte ROS-/Istgelenkdaten verwendet
