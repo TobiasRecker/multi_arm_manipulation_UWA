@@ -1,13 +1,23 @@
 # Program Library: Gazebo-Ogre2-Vorschauanimationen für alle Programme
 
 - **Agent:** Antigravity
-- **Status:** in Arbeit (30.11.2026, 14:39 AWST)
-- **Nutzerauftrag (30.11.2026):** Auch für die weiteren Programme der Program Library (*Pick pen from holder*, *Return to Home*, *OAK camera calibration*, *Multi-camera calibration capture*, *Object scan*) aussagekräftige Gazebo-Vorschauanimationen erstellen und in die Program Library einbinden.
-- **Vorgehen:** Wiederverwendung der bestehenden nativen Gazebo-Rendering-/Ogre2-Pipeline (`carton-render.sif` auf `titanpc` via `setup/titanpc/compute.py`), gespeist aus den bereits geprüften Offline-Trajektorien/Posen (ohne ROS-/Gazebo-Simulator-Start, ohne Hardware-/N100-Zugriff).
-- **Betroffene Dateien:**
-  - `setup/tasks/library_previews_20261130/` (Arbeits-/Render-Eingabe & Ergebnis)
-  - `src/multi_arm_manipulation_UWA/output/videos/` & `output/images/`
+- **Status:** abgeschlossen und freigegeben (30.11.2026, 14:56 AWST)
+- **Nutzerauftrag (30.11.2026):** Einheitliche Gazebo-Vorschauanimationen für die weiteren fünf Programme erstellen und in die Program Library einbinden; Gruppierung (*Manipulation* / *Calibration & Scanning*) vom Nutzer bestätigt.
+- **Umsetzung (`titanpc`-Job `library-previews-20261130-01`, Container `carton-render.sif`, nativer Gazebo/Ogre2-Renderer):**
+  - `output/videos/pen_grasp_preview.mp4` (6,46 s, 120 KB) + `output/images/pen_grasp_poster.jpg` – echte geprüfte `left_rear`-Stiftaufnahme (`setup/tasks/pen_pick_20261124/library-plan-current-02/plans/`) mit `dock.stl`, `adapter-1.stl`, `adapter-2.stl`.
+  - `output/videos/return_home_preview.mp4` (6,50 s, 113 KB) + `output/images/return_home_poster.jpg` – echte geprüfte Rückfahrt (`setup/tasks/return_home_20261126/pilot-preview.json`) mit Karton-Absenken, Öffnen und Rückkehr nach Home.
+  - `output/videos/oak_calibration_preview.mp4` (5,50 s, 66 KB) + `output/images/oak_calibration_poster.jpg` – ruhende Zelle mit OAK4-Stativ und animierter Sichtpyramide / Board-Scan-Lock auf dem rechten Tisch-ChArUco-Board.
+  - `output/videos/multi_camera_preview.mp4` (6,46 s, 171 KB) + `output/images/multi_camera_poster.jpg` – alle 4 Arme in die gespeicherten Beobachtungsposen (`config/view_designs/mobile_board_volume_20261123.yaml`) + mobiles A4-Board mit 5 Kamerastrahlen.
+  - `output/videos/object_scan_preview.mp4` (6,00 s, 540 KB) + `output/images/object_scan_poster.jpg` – Holzbalken auf dem linken Tisch mit Mehrkamera-Scanstrahlen und 3D-Hüllrahmen.
+- **Geänderte / neue Dateien (alle ausdrücklich freigegeben):**
+  - `setup/tasks/library_previews_20261130/` (Eingabe, `render_previews.cpp`, `bake_all.py`, `result01/`)
+  - `src/multi_arm_manipulation_UWA/output/videos/{pen_grasp,return_home,oak_calibration,multi_camera,object_scan}_preview.mp4`
+  - `src/multi_arm_manipulation_UWA/output/images/{pen_grasp,return_home,oak_calibration,multi_camera,object_scan}_poster.jpg`
   - `src/multi_arm_manipulation_UWA/scripts/skill_library_server.py`
-  - `src/multi_arm_manipulation_UWA/scripts/skill_library/app.js` & `styles.css`
+  - `src/multi_arm_manipulation_UWA/scripts/skill_library/app.js`
   - `src/multi_arm_manipulation_UWA/uwa_cell_tasks/test/test_skill_library_media.py`
-- **Nicht berührt:** Keine N100-/ROS-/Kamera-/Schutzdienste, keine Dateien anderer Agenten (`pro-board-*`).
+  - `src/multi_arm_manipulation_UWA/HANDOVER.md`
+- **Prüfnachweise:**
+  - `pytest` (29/29 bestanden in 2,26 s, inkl. Prüfung aller 6 Video-/Poster-Routen und HTTP-206-Range-Streaming).
+  - Headless-Chrome-Prüfung bei 2560×1440 (`#library`, `#program/pen-left-rear-v1`) und 1280×900 (`#library`) bestanden: alle 6 Videokarten sauber sichtbar auf 2560×1440 ohne Scrollen, Detailansicht mit Videosteuerung geprüft.
+- **Unberührt:** Keine N100-/ROS-/Kamera-/Schutzdienste und keine Dateien anderer Agenten.

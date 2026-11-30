@@ -1,6 +1,6 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
-## Program Library: Desktop-Layout (2560×1440), Sidebar-Untermenüs & Karton-Videovorschau, 30.11.2026
+## Program Library: Desktop-Layout (2560×1440), Sidebar-Untermenüs & Gazebo-Videovorschauen für alle 6 Programme, 30.11.2026
 
 - Auf Nutzerwunsch die Web-Oberfläche der Program Library überarbeitet
   (`scripts/skill_library/index.html`, `styles.css`, `app.js`, `object-scan.js`,
@@ -13,30 +13,42 @@
   Titel oder Pfeil lässt sich die Liste jederzeit ein-/ausklappen. Redundante
   Asset-Karte am unteren Ende der Hauptübersicht entfernt.
 - **Kompaktes Desktop-Raster für 2560×1440:** Inhaltsbreite auf `128rem` erhöht,
-  kompakte Typografie/Abstände, 3-Spalten-Raster in zwei Gruppen (*Manipulation*
-  und *Calibration & Scanning*). Alle 6 Kacheln passen auf 2560×1440 ohne Scrollen
-  auf einen Bildschirm; Textkacheln zeigen die ersten Programmschritte direkt als
-  Vorschau. Detailansicht und Asset Library nutzen die breitere Fläche ebenfalls.
-- **Videovorschau statt statischem Kartonbild:** Aus dem vorhandenen Gazebo-Video
-  `setup/tasks/carton_video_20261124/uwa-carton-gazebo-2x.mp4` zwei kompakte
-  H.264-Loops mit Posterbild erzeugt (`output/videos/carton_grasp_preview.mp4`,
-  7,75 s / ~100 KB; `output/videos/carton_air_trial_preview.mp4`, 14,04 s /
-  ~178 KB; Poster unter `output/images/carton_*_poster.jpg`). In
-  `scripts/skill_library_server.py` HTTP-Byte-Range-Auslieferung (`206` / `416`,
-  `Accept-Ranges: bytes`) ergänzt und modusabhängige `preview`-Metadaten im
-  Katalog hinterlegt. Auf der Übersichtskarte läuft der Loop stumm mit
-  `Pause`/`Play`-Knopf (respektiert `prefers-reduced-motion`, Rückfall auf
-  `carton.png` bei Altserver), in der Detailansicht mit Videosteuerung.
-- **Prüfnachweise:** 29 Offline-Pytests bestanden (`test_skill_library_media.py`,
-  `test_camera_library_program.py`, `test_multi_camera_library_program.py`,
-  `test_object_scan_library.py`, `test_carton_library_reuse.py`). Isolierte
-  Headless-Chrome-Prüfung bei 2560×1440 und 1280×900 bestanden (DOM-Prüfung und
-  Screenshots für `#library`, `#program/carton-supported-v1`, `#assets`; laufende
-  Videowiedergabe im Browser bestätigt). Keine ROS-/N100-/Kamera-/Schutzdienste
-  verändert. Hinweis: Falls **UWA Robot Power** bereits einen älteren
-  Library-Server offen hält, greifen neue Server-Videorouten nach erneutem Öffnen
-  der Library (Frontend-Dateien greifen per Browser-Reload).
-  [Aufgabenprotokoll](work/program-library-layout-20261130.md).
+  kompakte Typografie/Abstände, 3-Spalten-Raster in zwei bestätigten Gruppen
+  (*Manipulation* und *Calibration & Scanning*). Alle 6 Videokacheln passen auf
+  2560×1440 ohne Scrollen gleichzeitig auf einen Bildschirm. Detailansicht und
+  Asset Library nutzen die breitere Fläche ebenfalls.
+- **Einheitliche Gazebo/Ogre2-Videovorschauen für alle 6 Programme:**
+  - *Supported carton grasp* / *Air trial*: aus `setup/tasks/carton_video_20261124/uwa-carton-gazebo-2x.mp4`
+    erzeugt (`output/videos/carton_grasp_preview.mp4`, 7,75 s / ~101 KB;
+    `output/videos/carton_air_trial_preview.mp4`, 14,04 s / ~179 KB).
+  - Weitere 5 Programme im nativen Gazebo-Rendering-/Ogre2-Container `carton-render.sif`
+    auf `titanpc` (`library-previews-20261130-01`, `setup/tasks/library_previews_20261130/`)
+    aus realen geprüften Offline-Trajektorien/Posen und CAD-Meshes gerendert
+    (800×450 @ 24 fps H.264 `yuv420p` `-movflags +faststart` + JPEG-Poster):
+    - `pen_grasp_preview.mp4` (6,46 s / 120 KB): geprüfte `left_rear`-Stiftaufnahme
+      mit `dock.stl`, `adapter-1.stl`, `adapter-2.stl`.
+    - `return_home_preview.mp4` (6,50 s / 113 KB): geprüfter Ablauf
+      *Lower together → Withdraw → Return to Home* mit Avocado-Karton.
+    - `oak_calibration_preview.mp4` (5,50 s / 66 KB): ruhende Zelle, OAK4-Stativ
+      und animierte Sichtpyramide / Scan-Lock auf dem rechten Tisch-ChArUco-Board.
+    - `multi_camera_preview.mp4` (6,46 s / 171 KB): alle 4 Arme fahren in die
+      gespeicherten Beobachtungsposen (`mobile_board_volume_20261123.yaml`), mobiles
+      A4-Board kippt durch 3 Ansichten mit 5 Kamerastrahlen.
+    - `object_scan_preview.mp4` (6,00 s / 540 KB): Holzbalken auf dem linken Tisch
+      mit Mehrkamera-Scanstrahlen (OAK4 + linke Wrist-Kameras) und 3D-Hüllrahmen.
+  - In `scripts/skill_library_server.py` HTTP-Byte-Range-Auslieferung (`206` / `416`,
+    `Accept-Ranges: bytes`) ergänzt und `preview`-Metadaten für alle 6 Katalogeinträge
+    hinterlegt. Auf den Übersichtskarten laufen die Clips stumm mit `Pause`/`Play`-Knopf
+    (respektiert `prefers-reduced-motion`), auf den Detailseiten mit voller Videosteuerung.
+- **Prüfnachweise:** 29/29 Offline-Pytests bestanden (`test_skill_library_media.py`
+  prüft alle 6 Video-/Poster-Routen sowie HTTP-206-Range-Requests, plus bestehende
+  Library-Suites). Isolierte Headless-Chrome-Prüfung bei 2560×1440 und 1280×900
+  bestanden (`#library` mit allen 6 Videokarten ohne Scrollen, `#program/pen-left-rear-v1`,
+  `#program/carton-supported-v1`, `#assets`). Keine ROS-/N100-/Kamera-/Schutzdienste
+  verändert. Hinweis: Falls **UWA Robot Power** bereits einen älteren Library-Server
+  offen hält, greifen neue Video-Routen nach erneutem Öffnen der Library.
+  [Layout-Protokoll](work/program-library-layout-20261130.md),
+  [Vorschau-Protokoll](work/program-library-previews-20261130.md).
 
 ## PRO-Boardmessungen abgeschlossen, geprüfter Kandidat, 30.11.2026
 

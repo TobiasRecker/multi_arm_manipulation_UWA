@@ -1,10 +1,208 @@
 {
   "schema_version": 1,
-  "status": "pending_reference_transfer",
+  "status": "registered",
   "board_generation": "uwa_charuco_professional_v1",
+  "board_definition_sha256": "a23b80986feb8f0991895d77d76c285a48008796d24aca4a86528128765908e9",
+  "adopted_physical_base_reference": "/home/rosmatch/UWA_ws/src/multi_arm_manipulation_UWA/uwa_cell_description/config/calibration/hardware_20261118_base_fixed_v1/base_bindings.json",
+  "adopted_reference_sha256": "a327ad498ec8c42c80e583012cbf089d9ca8c1d1b6b5d2ee89ad40168bf9fae6",
+  "robots": {
+    "left_front": {
+      "board_id": "left_table_board",
+      "parent_frame": "left_front_base_link",
+      "T_base_board": [
+        [
+          0.0011428873850641641,
+          0.9999977629723887,
+          0.0017798479269339486,
+          -0.18356970227270075
+        ],
+        [
+          0.9999980314861829,
+          -0.0011399971827559374,
+          -0.0016240166814531383,
+          0.4751421344800679
+        ],
+        [
+          -0.0016219840268605421,
+          0.0017817004914570792,
+          -0.9999970973513749,
+          0.003127073556591074
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "left_rear": {
+      "board_id": "left_table_board",
+      "parent_frame": "left_rear_base_link",
+      "T_base_board": [
+        [
+          -0.01460967505372912,
+          -0.9998932700169948,
+          -7.726283157533932e-05,
+          0.18995431850636332
+        ],
+        [
+          -0.9998932699598662,
+          0.014609680993346029,
+          -7.687807297903828e-05,
+          0.9369305759764824
+        ],
+        [
+          7.799865310557396e-05,
+          7.613142164524395e-05,
+          -0.9999999940601081,
+          0.003387614583618113
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "right_front": {
+      "board_id": "right_table_board",
+      "parent_frame": "right_front_base_link",
+      "T_base_board": [
+        [
+          0.9999532893801022,
+          -0.007347771565793007,
+          -0.006279276306213369,
+          -0.9787176584950288
+        ],
+        [
+          -0.007311475842972707,
+          -0.9999565441698121,
+          0.005783778433182329,
+          0.19213375243447434
+        ],
+        [
+          -0.006321501317762688,
+          -0.005737597492282137,
+          -0.999963558634066,
+          0.006404548748254822
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "right_rear": {
+      "board_id": "right_table_board",
+      "parent_frame": "right_rear_base_link",
+      "T_base_board": [
+        [
+          -0.9999197270390582,
+          0.009956655627610656,
+          0.007836101508270576,
+          -0.42201059433210647
+        ],
+        [
+          0.009933465720795467,
+          0.9999461834166247,
+          -0.0029927461134258205,
+          -0.19443131196152222
+        ],
+        [
+          -0.007865477538492673,
+          -0.002914666231116871,
+          -0.9999648188730702,
+          0.005924348877389446
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    }
+  },
+  "source_results_sha256": {
+    "left": "6995b28d4fabc3820be9b0deb398b3207725a2409468baa5ed8c1a2d0b5e69a0",
+    "right": "f53d5bf4fde4efa6ea06ad52f0f272a392f6fa4b8d8fa4e9d73af180bb65bc65"
+  },
+  "wrist_optics_candidates": {
+    "right_rear": {
+      "intrinsics_passed": true,
+      "handeye_passed": true,
+      "held_out_roles_preserved": true,
+      "intrinsics_file": "/home/rosmatch/UWA_ws/setup/calibration/pro_boards_20261130/right-recalibrated-optics-v1/intrinsics.json",
+      "intrinsics_sha256": "51889569391be6f7c7f898a33f129315b5c8e4727fed5ec7ca4d078e115aacc3",
+      "handeye_file": "/home/rosmatch/UWA_ws/setup/calibration/pro_boards_20261130/right-recalibrated-optics-v1/handeye_result.json",
+      "handeye_sha256": "9c1a57f5b936fcac5065459a1d53b93e47260c1d124d3845ebfd328e7e02893d",
+      "source_session": "/home/rosmatch/UWA_ws/setup/calibration/pro_boards_20261130/right-session",
+      "fit_sample_ids": [
+        "sample_000",
+        "sample_001",
+        "sample_002",
+        "sample_004",
+        "sample_005",
+        "sample_006",
+        "sample_007",
+        "sample_008",
+        "sample_010",
+        "sample_011",
+        "sample_012",
+        "sample_013",
+        "sample_015",
+        "sample_016",
+        "sample_018",
+        "sample_020",
+        "sample_021",
+        "sample_022",
+        "sample_023",
+        "sample_024",
+        "sample_025",
+        "sample_026",
+        "sample_027",
+        "sample_028",
+        "sample_029",
+        "sample_030",
+        "sample_031",
+        "sample_032",
+        "sample_034",
+        "sample_035",
+        "sample_036",
+        "sample_038",
+        "sample_039"
+      ],
+      "validation_sample_ids": [
+        "sample_003",
+        "sample_009",
+        "sample_014",
+        "sample_017",
+        "sample_019",
+        "sample_033",
+        "sample_037",
+        "sample_040"
+      ],
+      "global_wrist_profile_modified": false,
+      "physical_cause_of_prior_mismatch_established": false
+    }
+  },
+  "physical_base_bindings_changed": false,
+  "external_camera_used": false,
+  "activated": true,
+  "wrist_profile_promotion_required": [
+    "right_rear"
+  ],
   "printed_surface_above_table_m": 0.003,
-  "height_source": "operator_measurement_2026-11-30",
-  "adopted_physical_base_reference": "../hardware_20261118_base_fixed_v1/base_bindings.json",
-  "reason": "New board origins and axes must be transferred to the adopted cell reference. Old transforms are preserved, not relabelled.",
-  "robots": {}
+  "registered_at": "2026-11-30T06:56:46.170042+00:00",
+  "activation_scope": "PRO board origins for camera registration; shared optics profile staged separately",
+  "wrist_profile_candidate": "src/multi_arm_manipulation_UWA/uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/profile.json",
+  "authorization": "User 2026-11-30: okay super, dann lass uns weitermachen; continuation after reviewed candidate"
 }
