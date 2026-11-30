@@ -124,6 +124,12 @@ ros2 run uwa_cell_control handeye_hardware assemble-board-reference \
   --output NEUER_KANDIDAT.json
 ```
 
+Aktueller Stand30.11.2026: Beide automatischen Reihen abgeschlossen und
+neue Boardbindungen registriert. Rechte Wrist-Optik separat neu qualifiziert
+und nach konkreter Freigabe auf ROSmini/N100 gemeinsam aktiviert; Schutzdienst
+am15:13AWST neu geladen, keine Roboterfahrt. USB-OAK-Referenz gültig,
+OAK4-Rechtsfit noch über2px. [Aktivierung und Belege](../HANDOVER.md).
+
 Der Kandidat enthält vier neue Board-zu-Basis-Transformationen. Die
 Front-Anbindung entsteht durch Übertragung über die unveränderten übernommenen
 Front/Rear-Basisrelationen. Das Ergebnis ist `candidate_not_activated` und

@@ -18,7 +18,7 @@ from tempfile import NamedTemporaryFile
 
 
 STATUSES = frozenset(('real_executed', 'offline_qualified', 'simulated'))
-MAX_VARIANTS = 3
+MAX_VARIANTS = 50
 POSITION_DIVERSITY_M = .020
 ORIENTATION_DIVERSITY_DEG = 3.
 JOINT_DIVERSITY_RAD = .05
@@ -179,10 +179,13 @@ def _write_atomic(path, data):
 class TrajectoryCatalog:
     """Bounded active references backed by content-addressed controller groups."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, max_variants=MAX_VARIANTS):
+        if type(max_variants) is not int or max_variants < 1:
+            raise ValueError('max_variants must be a positive integer')
         self.root = Path(path)
         self.index = self.root/'index.json'
         self.controllers = self.root/'controllers'
+        self.max_variants = max_variants
 
     @contextmanager
     def _locked(self, mode):
@@ -267,7 +270,7 @@ class TrajectoryCatalog:
                     references.remove(existing)
             references.append(entry)
             references.sort(key=_recency, reverse=True)
-            references = references[:MAX_VARIANTS]
+            references = references[:self.max_variants]
             if entry not in references:
                 return None
             phases[phase] = [{key: value for key, value in ref.items() if key != 'groups'} for ref in references]

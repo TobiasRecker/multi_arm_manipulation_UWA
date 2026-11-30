@@ -1,5 +1,6 @@
 """Replacement-board geometry and reference identity, no camera/robot I/O."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -23,14 +24,16 @@ def detector_module():
     return module
 
 
-def test_regular_frozen_search_matches_print_master_and_has_no_old_base_transforms():
+def test_regular_frozen_search_matches_print_master_and_registered_new_frames():
     search = detector_module()
     frozen = search.freeze_config(REPO.parents[1])
     master = json.loads((REPO / 'config/print_designs/charuco_professional_v1.json').read_text())
     assert frozen['boards']['dictionary'] == master['dictionary']
     assert frozen['boards']['printed_surface_above_table_m'] == .003
-    assert frozen['base_bindings']['status'] == 'pending_reference_transfer'
-    assert frozen['base_bindings']['robots'] == {}
+    bindings = frozen['base_bindings']
+    assert bindings['status'] == 'registered'
+    assert bindings['board_definition_sha256'] == hashlib.sha256(hardware.LAYOUT.read_bytes()).hexdigest()
+    assert set(bindings['robots']) == {'left_front', 'left_rear', 'right_front', 'right_rear'}
     from uwa_cell_control.board_capture import reference_board
     captured = reference_board({'charuco': frozen['boards']}, 'right')
     assert captured['board_id'] == 'uwa_table_right_pro_v1'
@@ -54,6 +57,32 @@ def test_existing_nominal_and_historical_base_reference_preserved():
     nominal = yaml.safe_load((REPO / 'uwa_cell_description/config/cell_layout.yaml').read_text())
     assert nominal['charuco']['dictionary'] == 'DICT_4X4_100'
     assert nominal['charuco']['square_length'] == .04
+    current = hardware.require_current_bindings()
+    original = REPO / 'uwa_cell_description/config/calibration/hardware_20261118_base_fixed_v1/base_bindings.json'
+    assert hashlib.sha256(original.read_bytes()).hexdigest() == current['adopted_reference_sha256']
+    adopted = json.loads(original.read_text())
+    for side in ('left', 'right'):
+        front, rear = side + '_front', side + '_rear'
+        def pair(bindings):
+            a = np.asarray(bindings['robots'][front]['T_base_board'])
+            b = np.asarray(bindings['robots'][rear]['T_base_board'])
+            return a @ np.linalg.inv(b)
+        np.testing.assert_allclose(pair(current), pair(adopted), atol=1e-12, rtol=0)
+        assert not np.allclose(current['robots'][rear]['T_base_board'], adopted['robots'][rear]['T_base_board'])
+
+
+@pytest.mark.parametrize('invalid', ['pending', 'wrong_definition', 'missing_arm'])
+def test_unregistered_or_mismatched_reference_blocks_publication(monkeypatch, tmp_path, invalid):
+    bindings = hardware.require_current_bindings()
+    if invalid == 'pending':
+        bindings.update(status='pending_reference_transfer', robots={})
+    elif invalid == 'wrong_definition':
+        bindings['board_definition_sha256'] = '0' * 64
+    else:
+        del bindings['robots']['left_front']
+    path = tmp_path / 'base_bindings.json'
+    path.write_text(json.dumps(bindings))
+    monkeypatch.setattr(hardware, 'BASE_BINDINGS', path)
     with pytest.raises(ValueError, match='transfer the new board origins'):
         hardware.require_current_bindings()
     # Publication must fail before interpreting any capture as robot-bound.

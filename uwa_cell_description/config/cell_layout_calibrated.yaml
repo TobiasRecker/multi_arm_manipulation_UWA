@@ -1,6 +1,6 @@
 # Shared measured model; nominal geometry remains in cell_layout.yaml.
 base_layout: cell_layout.yaml
-calibration_profile: calibration/hardware_20261118_base_fixed_v1/profile.json
+calibration_profile: calibration/hardware_20261130_pro_optics_v1/profile.json
 
 # Optical calibrations for simulation and display, relative to the printed right pattern.
 external_camera_pair:

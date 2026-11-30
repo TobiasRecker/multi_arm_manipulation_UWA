@@ -24,6 +24,23 @@ def test_longer_reference_keeps_its_earlier_stop_when_a_later_group_is_blocked()
     assert safe == [approach]
 
 
+def test_saved_prefixes_prefers_spatially_closest_carton_pose():
+    def pose(x, y, yaw_deg=0.):
+        c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
+        return [[c, -s, 0., x], [s, c, 0., y], [0., 0., 1., .9], [0., 0., 0., 1.]]
+
+    far = dict(run_id='far', poses=[pose(.50, .30, 0.)])
+    near = dict(run_id='near', poses=[pose(.32, -.12, 5.)])
+    rotated = dict(run_id='rotated', poses=[pose(.30, -.10, 90.)])
+    long_far = [dict(id='far-1', duration_s=40.), dict(id='far-2', duration_s=10.)]
+    short_near = [dict(id='near-1', duration_s=15.), dict(id='near-2', duration_s=5.)]
+    rot_group = [dict(id='rot-1', duration_s=30.)]
+    candidates = [(far, {}, long_far, {}), (rotated, {}, rot_group, {}), (near, {}, short_near, {})]
+    attempts = reuse.saved_prefixes(candidates, target_pose=pose(.30, -.10, 0.))
+    assert [(ref['run_id'], duration) for duration, ref, _, _ in attempts] == [
+        ('near', 20.), ('near', 15.), ('rotated', 30.), ('far', 50.), ('far', 40.)]
+
+
 def test_sweep_requires_every_arm_box_to_clear_the_current_carton():
     members = ['left_front', 'right_front']
     carton = np.array([[.5, .5, .5], [.7, .7, .7]])

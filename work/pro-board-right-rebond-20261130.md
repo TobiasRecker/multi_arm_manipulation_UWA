@@ -1,0 +1,27 @@
+# Rechtes PRO-Board nach vollflächigem Verkleben erneut einmessen
+
+- Agent: Codex /root, 30.11.2026; Status abgeschlossen und Ressourcen freigegeben.
+- Nutzer hat rechtes Board abgelöst und vollflächig neu befestigt; mögliche vorherige Durchbiegung ist Nutzerhypothese, kein nachgewiesener Fehlergrund.
+- Auftrag: rechte Boardkalibrierung wiederholen, anschließend zugehörige externe Kamerareferenzen erneuern. Linke Boardmessung und feste physische Basisrelationen erhalten; aktuelle rechte Wrist-Optik zunächst unverändert nutzen.
+- Ressourcen: rechte Wrist-Kamera, rechte Rear-Armfahrt nach vollständiger Offlineprüfung/Motion Review; übrige drei Arme als unveränderte Hindernisse. OAK4/USB danach nur freie bestehende Aufnahme-Leases. Dateien im neuen Task-/Ergebnisordner und PRO-Bindungen/Dokumentation. Keine Schutzlogikänderung oder erneuter Dienstneustart vorgesehen.
+- Hardware/Dateien anderer Arbeiten laut vorhandenen Worklogs freigegeben. Eigene Ressourcen bis Abschluss beansprucht.
+- Rechte alte Kamerareferenzen wegen physischer Boardänderung widerrufen; alte Ergebnisse als historische Nachweise erhalten. Arbeitsraumfreigabe nach Umbau neu angefragt, bis dahin keine Fahrt.
+- Reale Grenzen0,1rad/s und0,2rad/s² sowie vorhandene TCP-Grenze unverändert; keine eigenmächtige Verlangsamung, keine automatische Rückfahrt/Greifer-/Power-/Brake-/Play-Aktion.
+
+## Durchführung
+
+- Arbeitsbereich durch Nutzer ausdrücklich erneut frei gegeben. Neue Review-Arbeitsraumsitzung regulär gesetzt. Vorige rechte Referenzen auf ROSmini und beiden N100-Datenablagen widerrufen.
+- Aktuelle rechte Ausgangssicht41Ecken bei640x480/Fokus404, natives `PLAYING ros.urp`. Neue geometrisch geprüfte Stichprobenfolge zunächst auf titanpc berechnet. Drei Offline-Paketversuche endeten vor der Planung (fehlende Pakete, fehlendes file://-URI); korrigierter vierter Lauf erfolgreich. Alle acht Checkerquellen zum N100 hashgleich.
+- Neu gesampelte Folge mit40Übergängen vollständig auf Kollision und Controller-/TCP-Grenzen geprüft. Nach erster6,424987s-Fahrt Aufnahmeabbruch: Arm verdeckt großen Boardteil,8Marker/0ChArUco-Ecken. Sichtverdeckung war in der geometrischen FOV-Planung nicht ausreichend berücksichtigt. Kein Schutzstopp: vollständige Daten, RUNNING, keine Warnungen/Kollisionen; alle4ohne aktive Ziele. Tatsächliche größte Gelenkänderung0,342665rad, Endabweichung zum ersten Ziel0,0000351rad. Fehlerdaten unter `right-v1` erhalten, nicht in Kalibrierfit übernehmen.
+- Auf zuvor erfolgreich aufgenommene Stellungen gewechselt: alle40Controllertrajektorien einschließlich Sollwerten/Ableitungen/Zeiten/Bildrollen exakt wiederverwendet. Neuer Anschluss aus tatsächlicher Abbruch-Endstellung15,058549s; gesamte reine Fahrzeit222,947402s. Vollständige neue Vierarm-/Öffnungshüllen-/Ständerprüfung bestanden, kleinster Armsphärenabstand0,400831m, kontinuierliche Ständer-Abstandsschranke0,253589m, maxTCP-Stichprobe0,082054m/s, Controllergrenzratio1,0. Keine Temporeduktion.
+- Neue konkrete Review `c5cf6851ba074d51bc694b91465bff86`, SHA `b74be40c9036c92c78f8bba5925556f31f9055906f39b6a441ce7718f15a8f6b`, unter aktuellem Nutzerauftrag und erneuter Arbeitsraumfreigabe ausgeführt. Privater N100-Task `right-v2` erhält alten Fehlversuch. Anschluss erfolgreich, erste reguläre Aufnahme54Ecken, auch folgende Bilder54Ecken. Folge läuft; kein nativer Programm-/Greifer-/Treiber- oder Schutzeingriff.
+- Frisches OAK4-Bild in der ruhenden Ausgangsszene nach Verkleben:35Marker, bisheriges Fokus107-Profil2,080956px. Noch über2px, keine Referenz veröffentlicht; nach neuer Boardregistrierung regulären Kameralauf nutzen.
+
+## Abgeschlossen
+
+- `right-v2` vollständig erfolgreich: neue erste Aufnahme plus40Folgebilder,33Fit/8Prüfung;41–54Ecken pro Bild. Neue Boardlage mit unveränderter aktiver rechter Optik besteht:0,245410px Prüfmedian,1,636718mm Positions-RMS,0,211256° Winkel-RMS. Alle83Eingabedatei-Hashes gebunden/geprüft; keine nachträgliche Bildauswahl.
+- Neue rechte Rear-/Front-Zuordnung auf ROSmini und beiden N100-Datenablagen registriert. Linke Matrix bis1e-12 unverändert, physische Basisreferenzen und Wrist-Optik erhalten. Kein Schutzmodellwechsel oder Dienstneustart erforderlich.
+- OAK4: reguläre Suche mit passendem Fokus107 liefert1,88224px/35Marker. Ein erster Publikationslauf fror noch die widerrufene Basisdatei ein und wurde korrekt abgewiesen. Nach finaler Boardregistrierung Pose aus denselben frischen nativen Markerpixeln erneut berechnet und mit aktuellen Quellenhashes regulär validiert; Originalaufnahmezeiten und Rohdaten erhalten. Keine alten Basis-Poseableitungen weiterverwendet oder Bildfehlergrenze geändert. Endgültige Referenz gültig30.11.15:50:08–01.12.03:50:08AWST.
+- USB-OAK frisch aufgenommen und registriert:35Marker/0,785702px; gültig30.11.15:52:46–01.12.03:52:46AWST. Beide gemeinsamen Sitzungen mit regulärem Validator erfolgreich geprüft. Endgültiger Library-Lauf `pro-boards-right-rebond-oak-20261130-02`.
+- 24gezielte Offline-Tests bestanden. Belege/Originalsitzung unter `setup/calibration/pro_board_right_rebond_20261130/`; frühere Sitzungen/Fehlversuch unverändert erhalten.
+- **Freigabe:** Alle eigenen Fahr-/Kameraprozesse und Rechenjobs beendet. Kameras geschlossen, OAK4-Transaktionslease frei und USB-Leasefreigabe bestätigt. Eigene Ansprüche auf Hardware, Dateien und Kalibrier-/Ausführungsworkflows ausdrücklich wieder freigegeben. Keine automatische Rückfahrt; rechter Arm in der letzten Messstellung.

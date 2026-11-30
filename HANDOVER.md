@@ -1,5 +1,158 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Rechtes Board neu befestigt: erneute Einmessung abgeschlossen, 30.11.2026
+
+Nutzer berichtet, das rechte Board zunächst mit zwei Streifen steifen
+doppelseitigen Klebebands befestigt zu haben; eine mögliche mittige
+Durchbiegung bleibt seine Hypothese. Board abgelöst und vollflächig neu
+verklebt. Rechte Kalibrierung auf ausdrücklichen Auftrag wiederholt;
+Arbeitsbereich ausdrücklich erneut frei gegeben. Alte rechte Boardlage
+und zugehörige Kamera-Sitzungen vorab widerrufen, Nachweise erhalten.
+
+Neue41-Bild-Reihe erfolgreich mit33Fit-/8unabhängigen Prüfbildern beendet.
+Aktuelle qualifizierte rechte Wrist-Optik unverändert:640x480/Fokus404.
+Reine Boardlagenmessung besteht: mediane Prüf-Reprojektion0,245410px,
+Positions-RMS1,636718mm, Winkel-RMS0,211256°. Dies beschreibt interne
+Konsistenz, keine unabhängig nachgewiesene absolute Genauigkeit.
+Alle41Originalbilder und Metadaten perSHA256 gebunden; keine Fitbilder
+nachträglich ausgeschlossen. Neue rechte Rear-/Front-Boardzuordnung auf
+ROSmini sowie N100-Runtime/Underlay übernommen. Linke Boardmatrix bleibt
+bis1e-12 gleich, physische Basisrelationen und Wrist-Optik unverändert.
+Schutzmodell/Dienst unverändert; kein Power/Brake/Play/Greiferkommando.
+
+Ein erster neu gesampelter Pfad hatte nach einer erfolgreichen6,425s-Fahrt
+zu einer durch den Arm verdeckten Ansicht geführt:8Marker/0ChArUco-Ecken.
+Fehlende Sichtverdeckungsprüfung erkannt, weitere Fahrt beendet. Schutz
+RUNNING, keine Warnung/Kollision, alle vier ohne Ziele; tatsächliche größte
+Gelenkänderung0,342665rad, Zielabweichung0,0000351rad. Fehlversuch `right-v1`
+bleibt erhalten und ist nicht Teil der neuen Kalibrierung.
+
+Danach alle40zuvor bildlich erfolgreichen Controllertrajektorien samt
+Ableitungen/Zeiten/Bildrollen exakt wiederverwendet. Neuer Anschluss aus
+tatsächlicher Stellung15,058549s; Gesamtfahrzeit222,947402s. Komplette aktuelle
+Vierarm-/Öffnungshüllen-/Ständerprüfung auf titanpc bestanden: minArmsphäre
+0,400831m, Ständer-Abstandsschranke0,253589m, maxTCP-Stichprobe0,082054m/s,
+Controllergrenzratio1,0.0,1rad/s und0,2rad/s² unverändert. Konkrete Review
+`c5cf6851ba074d51bc694b91465bff86`, SHA
+`b74be40c9036c92c78f8bba5925556f31f9055906f39b6a441ce7718f15a8f6b`,
+erfolgreich abgeschlossen. Endgültige Sitzung im privaten N100-Task `right-v2`.
+
+Beide externen Referenzen frisch für das neue rechte Board veröffentlicht:
+OAK4:35Marker/1,882241px, gültig30.11.15:50:08 bis01.12.03:50:08AWST.
+USB-OAK:35Marker/0,785702px, gültig30.11.15:52:46 bis01.12.03:52:46AWST.
+Bestehende2px-Grenze und passende native ID/Fokus/K/D unverändert.
+OAK4-Standardbild zunächst2,080956px, reguläre Fokus-/Belichtungssuche
+liefert bestandenen107-Fit. Ein früher gestarteter Registrierungslauf
+wurde wegen inzwischen geänderter Basisdatei korrekt verworfen. Dessen
+frische Kamera-zu-Board-Messung wurde nach Übernahme der neuen Boardlage
+regulär aus den ursprünglichen nativen Markerecken neu berechnet, mit
+aktuellen Quellenhashes validiert und veröffentlicht. Ursprüngliche
+Bilder/Metadaten unverändert, keine alten Kamera-in-Basis-Matrizen benutzt.
+Originale Aufnahmezeiten bestimmen die12h-Frist; keine Verlängerung durch
+Nachverarbeitung. USB anschließend frisch aufgenommen. Beide Sitzungen
+vom regulären Verbraucher erfolgreich erneut geprüft.
+
+24gezielte Tests bestanden. Kamera-Leases nachweislich freigegeben,
+alle eigenen Hardware-/Datei-/Workflowansprüche ausdrücklich beendet.
+Ergebnisse `setup/calibration/pro_board_right_rebond_20261130/`:
+`registration-report.json`, `final-validation.json`, `session/`,
+`completion-status.json`, `final-protection-status.json`.
+Lokal `setup/tasks/pro-board-right-rebond-20261130/`, N100
+`~/uwa-ur-runtime/tasks/pro-board-right-rebond-20261130/right-v2/`.
+Endgültiger Library-Lauf `pro-boards-right-rebond-oak-20261130-02`.
+[Arbeitsnachweis](work/pro-board-right-rebond-20261130.md).
+
+## Historisch vor Neubefestigung: PRO-Bindungen und Profilübernahme, 30.11.2026
+
+Die rechte Boardzuordnung und Kamera-Sitzungen dieses Abschnitts wurden
+durch die oben dokumentierte Neubefestigung/Neumessung ersetzt.
+
+Fortsetzung auf Nutzerauftrag nach Sichtung des geprüften Kandidaten.
+Die neuen Boardursprünge sind nun unter
+`uwa_cell_description/config/calibration/pro_boards_20261130/base_bindings.json`
+als `registered` übernommen. Originale Ergebnisse und kanonische Ergebnis-
+Hashes erneut geprüft; Übertragung auf Frontarme erhält die am18.11.
+übernommenen Basisrelationen. Bedruckte Fläche laut Nutzer3mm über Tisch.
+
+Separates Wrist-Profil `hardware_20261130_pro_optics_v1/profile.json`
+erzeugt und mit dem regulären Loader erfolgreich validiert. Ausschließlich
+right_rear-Intrinsics/Hand-Auge und CameraInfo erneuert. Die alten Hand-Auge-
+Dateien sind zugleich Quellen der akzeptierten Basisbindungen und bleiben
+deshalb unter ihren bisherigen Namen bytegleich erhalten; neue Optikdateien
+haben eigene Namen. Physische Basisbindungen und Werkskinematik unverändert.
+Das gemeinsame Standardlayout ist nach konkreter Nutzerfreigabe nun auf
+ROSmini und N100 auf dieses Profil umgeschaltet.
+
+Vollständige Offline-Schutzmodelle mit bisherigen/neuen Optiken exportiert:
+identische Kollisionskörper, SRDF-Ausnahmen, sämtliche Hüllkugeln einschließlich
+vollständiger Greiferöffnung sowie alle Schutzparameter. Einziger geänderter
+Joint: `right_rear_wrist_camera_optical_joint`; dadurch neue Modellsignatur.
+Gemeinsame Aktivierung nach ausdrücklicher Nutzerantwort „ja, du darfst das
+Profil neu laden“ ausgeführt. N100-Profildateien in aktiver Runtime und
+installierter Underlay-Quelle übernommen, neu gebundenes Modell exportiert
+und im bestehenden Schutzdienst bei vier Armen ohne aktive Ziele geladen.
+Schutzlogik, ROS-RTDE-Quellenkonfiguration, Grenzwerte und Treiberdienste
+unverändert; kein Power/Brake/Play oder Roboterziel gesendet.
+Konkrete Vorbereitung/Prüfung und SHA-Manifest lokal unter
+`setup/calibration/pro_boards_20261130/runtime-promotion-review.json`,
+`runtime-promotion-manifest.json`, `pending-protection/` und
+`cell_layout_calibrated.pending.yaml`. N100-Exportpfade vor Übernahme regulär
+auf dessen Runtime gebunden; lokale Exportpfade nicht direkt deployt.
+
+Dienststart30.11.15:13:24 AWST, Invocation
+`efad200ea0a743deb8fd3a1e8f3d1e0d`. Geladene N100-Modellsignatur
+`c7dddcf7d7e2fbd386526b1445e012b9c8a3376eda062107a64e0bb397a86b33`.
+Frischer Export über das nun aktive N100-Standardprofil hat exakt dieselbe
+Signatur. Pfadunabhängiger Kollisionshash auf ROSmini und N100 identisch:
+`93417088329e344b0c7e00cccefea9c5d20cffd8276fc4d8b1075ddd76390f47`.
+Profil-SHA und unveränderte historische Basisdatei auf allen drei
+Quellablagen identisch. Abschließender Schutzstatus RUNNING, vollständige
+Kollisionsdaten, keine Warnungen/Kollisionen, alle vier `action_active=false`.
+Belege `runtime-n100-verification.json`, `runtime-rosmini-verification.json`,
+`n100-prepared-review.json`, `promotion-live-status-after.json` im Ergebnisordner.
+N100-Backups und geprüfter neuer Export unter
+`tasks/pro-optics-promotion-20261130/` der aktiven Runtime erhalten.
+Eine erste vorbereitende ROS-Statusabfrage erhielt innerhalb3s keine
+Discovery-Antwort; Dienst/Journald bestätigten unveränderten laufenden Stand,
+nachfolgende Statusabfragen erfolgreich. Keine Wiederholung eines Fahrbefehls.
+
+USB-OAK neu aufgenommen, richtige physische ID/Fokus112/native4056x3040,
+35Marker, unabhängiger Marker-Prüf-RMS0,885387px. Bestehendes Library-
+Kalibrierverfahren veröffentlicht `setup/skill_library/carton-usb-camera-session.json`.
+Gültig30.11.14:58:31 bis01.12.02:58:31 AWST; reguläre Quellen-/Fristprüfung
+bestanden. Lauf `setup/tasks/uwa_program_library/pro-boards-usb-20261130-01/`.
+
+OAK4-Einmessung aktuell **fehlgeschlagen**, keine gültige Sitzung veröffentlicht:
+neues Standardfoto Fokus107/8000x6000 mit35Markern ergibt2,738623px;
+reguläre Fokus-/Belichtungssuche liefert im passenden107-Profil2,271838px.
+Ein gezieltes kürzer belichtetes ISO400-Vergleichsbild ergibt2,298977px.
+Alle über der unveränderten2px-Grenze. Linker Suchfit1,261211px besteht,
+ersetzt jedoch nicht die benötigte rechte Referenz. Lauf
+`setup/tasks/uwa_program_library/pro-boards-oak-20261130-01/`, zusätzlich
+`oak4-iso400-fit/` im Kalibrierordner. Fehlender rechter Poseexport führt im
+bisherigen Runner zu `FileNotFoundError`; eigentlicher Befund ist der
+nicht bestandene Bildfit, kein fehlendes Rohbild.
+
+Diagnostik ohne Aktivierung: innere ChArUco-Ecken liegen etwa1,48–1,50px,
+Marker-Homographieprüfungen etwa1,43–1,94px; größere lokale Subpixelnachführung
+allein behebt die bestehende Marker-PnP-Prüfung nicht. Weder Grenzwert,
+Markergröße, Intrinsics noch Detektor produktiv verändert. Ursache nicht
+eindeutig; das bisherige OAK-Fokus107-Profil behält Factory-Verzeichnung,
+Hauptpunkt und Seitenverhältnis als damalige Hypothese. Vor einer neuen
+metrischen OAK4-Referenz diese Optik-/Bildmodellfrage gezielt klären, bei
+Bedarf neue räumlich verteilte mobile-Board-Aufnahmen. Kein Anlass allein
+aus diesem Befund, befestigte Boards umzusetzen oder Basisanker zu ändern.
+
+24gezielte Nachlauftests bestanden. Die bisherigen Tests der absichtlich
+leeren Vorregistrierung auf registrierte Frames umgestellt; Erhalt der
+physischen Basisrelationen und frühe Publikationssperre bei pending,
+abweichendem Definitionshash oder fehlendem Arm weiterhin explizit geprüft.
+
+Kameraaufnahmen geschlossen, sämtliche eigenen Dateien/Workflows und Hardware
+wieder freigegeben. Keine Roboterbewegungen oder Power/Brake/Play; ausschließlich
+der ausdrücklich genehmigte Schutzdienstneustart mit geprüftem Optikmodell.
+[Arbeitsstand](work/pro-board-promotion-oak-20261130.md).
+
 ## Program Library: Desktop-Layout (2560×1440), Sidebar-Untermenüs & Gazebo-Videovorschauen für alle 6 Programme, 30.11.2026
 
 - Auf Nutzerwunsch die Web-Oberfläche der Program Library überarbeitet

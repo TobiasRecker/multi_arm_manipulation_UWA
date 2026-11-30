@@ -66,8 +66,8 @@ def test_exact_and_near_duplicates_prefer_comparable_clearance_or_newer_timestam
     assert len(list(catalog.controllers.glob('*.json'))) == 1
 
 
-def test_distinct_variants_use_pose_and_interpolated_joint_coverage(store):
-    catalog, register, _ = store
+def test_distinct_variants_use_pose_and_interpolated_joint_coverage(store, tmp_path):
+    catalog, register, receipt = store
     register(1, poses=[pose()])
     register(2, poses=[pose(.021)], groups=[group(.501)])
     register(3, poses=[pose(.021, 3.1)], groups=[group(.502)])
@@ -76,8 +76,17 @@ def test_distinct_variants_use_pose_and_interpolated_joint_coverage(store):
         time=.5, positions=[.45], velocities=[0.], accelerations=[0.]))
     register(4, poses=[pose(.021, 3.1)], groups=[bent])
     candidates = catalog.candidates('carton', 'high')
-    assert [row['run_id'] for row in candidates] == ['run-4', 'run-3', 'run-2']
-    assert len(list(catalog.controllers.glob('*.json'))) == 3
+    assert [row['run_id'] for row in candidates] == ['run-4', 'run-3', 'run-2', 'run-1']
+    assert len(list(catalog.controllers.glob('*.json'))) == 4
+    bounded = TrajectoryCatalog(tmp_path/'bounded', max_variants=3)
+    source = source_file(receipt)
+    for number, p, g in ((1, pose(), group()), (2, pose(.021), group(.501)),
+                         (3, pose(.021, 3.1), group(.502)), (4, pose(.021, 3.1), bent)):
+        bounded.record('carton', 'high', groups=[g], source=source,
+                       completed_at=f'2026-11-30T{number:02}:00:00+08:00',
+                       run_id=f'run-{number}', status='real_executed', poses=[p])
+    assert [row['run_id'] for row in bounded.candidates('carton', 'high')] == ['run-4', 'run-3', 'run-2']
+    assert len(list(bounded.controllers.glob('*.json'))) == 3
 
 
 def test_near_replacement_keeps_active_variants_different_from_each_other(store):
@@ -114,12 +123,26 @@ def test_catalog_detects_modified_payload_and_source(store):
         register(3)
 
 
-def test_concurrent_distinct_publications_keep_the_three_newest(store):
-    catalog, register, _ = store
+def test_concurrent_distinct_publications_respect_capacity(store, tmp_path):
+    catalog, register, receipt = store
 
     def publish(number):
         register(number, groups=[group(number/5)])
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(publish, (8, 2, 3, 6, 7, 1, 5, 4)))
-    assert [row['run_id'] for row in catalog.candidates('carton', 'high')] == ['run-8', 'run-7', 'run-6']
+    assert catalog.max_variants == 50
+    assert [row['run_id'] for row in catalog.candidates('carton', 'high')] == [
+        f'run-{n}' for n in range(8, 0, -1)]
+
+    bounded = TrajectoryCatalog(tmp_path/'bounded-concurrent', max_variants=3)
+    source = source_file(receipt)
+
+    def publish_bounded(number):
+        bounded.record('carton', 'high', groups=[group(number/5)], source=source,
+                       completed_at=f'2026-11-30T{number:02}:00:00+08:00',
+                       run_id=f'run-{number}', status='real_executed')
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(publish_bounded, (8, 2, 3, 6, 7, 1, 5, 4)))
+    assert [row['run_id'] for row in bounded.candidates('carton', 'high')] == ['run-8', 'run-7', 'run-6']

@@ -21,7 +21,9 @@ verwenden dieselbe Geometrie. Die Definition des mobilen A4-Altboards ist
 weiterhin separat; diese Umstellung betrifft die beiden festen Tischboards.
 Neue PRO-Basiszuordnung:
 `uwa_cell_description/config/calibration/pro_boards_20261130/base_bindings.json`.
-Bis zur Übertragung enthält sie keine erfundenen Transformationsmatrizen.
+Seit30.11.2026 nach abgeschlossener automatischer Wrist-Reihe als `registered`
+übernommen. Sie enthält die neuen Boardframes bei unveränderten übernommenen
+physischen Basisrelationen. [Messung und aktuelle Aktivierung](../HANDOVER.md).
 
 Bilddetektion und Kamera-zu-Board-Fit sind ausführbar. Das Veröffentlichen
 oder Verwenden einer neuen12h-Robotikreferenz verlangt eine zum neuen Board-
@@ -58,6 +60,20 @@ Armbasisbindungen, native UR-Kinematik, Wrist-Montagen und Stereo-Werksdaten
 werden durch den Boardwechsel allein nicht neu geschätzt.
 
 ## Bisherige Prüfung
+
+Aktueller Nachlauf30.11. nach Ablösen und vollflächigem Neuverkleben rechts:
+rechte41-Bild-Reihe wiederholt, neue Boardlage mit festen Wrist-Werten
+bestanden (0,245410px/1,636718mm/0,211256° interne Prüfstreuung) und auf
+ROSmini/N100 übernommen. Linke Messung und physische Basisrelationen erhalten.
+OAK4 jetzt1,88224px/35Marker, gültig bis01.12.03:50:08AWST; USB-OAK
+0,785702px/35Marker bis03:52:46AWST. Beide12h-Referenzen frisch für die
+neue rechte Boardlage validiert; unveränderte2px-Grenze. Frühere rechte
+Sitzungen ausdrücklich widerrufen. Ein neues rechtes Wrist-Profil bestand
+bereits vor der Neubefestigung seine Qualitätsprüfung; dessen gemeinsame
+ROSmini-/N100-Aktivierung ist nach konkreter Freigabe um15:13AWST erfolgt:
+gleiches neues Profil und übereinstimmende kanonische Kollisionsmodelle,
+Schutzstatus RUNNING mit vollständigen Daten und ohne aktive Fahrziele.24gezielte
+Nachlauftests bestanden; Quellen-/Fristprüfung der USB-Sitzung erfolgreich.
 
 52 gezielte Offline-Tests für neue Definition, Referenzpublikation,
 Zeitfenster, Capture und Quellenbindung bestanden. Weitere58Tests zu

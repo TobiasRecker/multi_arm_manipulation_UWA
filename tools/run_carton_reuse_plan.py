@@ -271,15 +271,38 @@ def group_row(group, kind, ref=None):
                 **({'reference_run': ref['run_id'], 'reference_status': ref['status']} if ref else {}))
 
 
-def saved_prefixes(candidates):
-    """Try the longest saved controller time first, retaining earlier stops."""
+def _pose_distance(ref, target_pose):
+    """Equivalent grasp-wall displacement (m) between a saved carton pose and target_pose."""
+    if not isinstance(ref, dict):
+        return float('inf')
+    poses = ref.get('poses') or ()
+    if not poses:
+        return float('inf')
+    try:
+        saved = rigid(poses[0])
+        target = rigid(target_pose)
+    except (KeyError, TypeError, ValueError):
+        return float('inf')
+    translation_m = float(np.linalg.norm(saved[:3, 3] - target[:3, 3]))
+    rotation_rad = float(Rotation.from_matrix(saved[:3, :3].T @ target[:3, :3]).magnitude())
+    # Carton half-length is ~0.20 m, so 1 rad rotation shifts the end walls by ~0.20 m.
+    return translation_m + 0.20 * rotation_rad
+
+
+def saved_prefixes(candidates, target_pose=None):
+    """Order saved prefixes: spatially closest carton pose first (if given), then longest prefix."""
     prefixes = []
     for ref, nominal, groups, _ in candidates:
+        distance = _pose_distance(ref, target_pose) if target_pose is not None else 0.
         duration = 0.
         for count, group in enumerate(groups, start=1):
             duration += group['duration_s']
-            prefixes.append((duration, ref, nominal, groups[:count]))
-    return sorted(prefixes, key=lambda item: item[0], reverse=True)
+            prefixes.append((distance, duration, ref, nominal, groups[:count]))
+    if target_pose is None:
+        prefixes.sort(key=lambda item: item[1], reverse=True)
+    else:
+        prefixes.sort(key=lambda item: (round(item[0], 9), -item[1]))
+    return [(duration, ref, nominal, groups) for _, duration, ref, nominal, groups in prefixes]
 
 
 def freeze_high(flow, groups, problem, evidence, joint, tcp):
@@ -342,7 +365,8 @@ def prepare_reused_high(flow, args, recipe, pregrasp, refs, joint, tcp, rejected
     envelope = speed_envelope(problem, ARMS, joint, tcp)
     validate_operating_point(problem, 'hardware', envelope)
     qualified_groups = {}
-    for _, ref, nominal, archive in saved_prefixes(candidates):
+    target_pose = rigid(binding['T_world_object_candidate'])
+    for _, ref, nominal, archive in saved_prefixes(candidates, target_pose=target_pose):
         try:
             junction = nominal
             prefix, rows, stops = [], [], [nominal]
@@ -435,6 +459,52 @@ def prepare_weigh(flow, args):
         flow.report['weighing_requested'] = True
 
 
+def certify_fresh_approach(flow, args, recipe, joint, tcp):
+    """Attach reusable_high sweep certificates and entry scope to a newly planned approach."""
+    high_bundle_path = flow.out / 'review-high.json'
+    entry_bundle_path = flow.out / 'review-entry.json'
+    evidence_path = flow.out / 'high-plan/evidence.json'
+    high_bundle = read(high_bundle_path)
+    evidence = read(evidence_path)
+    inputs = {name: fingerprint(path) for name, path in dict(
+        observations=args.observations, object_pose=args.object_pose,
+        contact_design=recipe / 'contacts.json', contact_scene=recipe / 'scene.json',
+        config=args.config, inventory=INVENTORY).items()}
+    binding, scene = (bound_read(inputs[k]) for k in ('object_pose', 'contact_scene'))
+    cert_dir = flow.out / 'high-plan/reuse-cert'
+    cert_dir.mkdir(exist_ok=True)
+    problem = HardwareProblem(cert_dir / 'model', config(args.config), INVENTORY)
+    actual = snapshot(problem, bound_read(inputs['observations']))
+    _, open_meshes, model = high_scene(cert_dir, problem, binding, scene,
+        bool(evidence.get('open_right_grippers_required')), actual)
+    if (model != evidence.get('model_signature')
+            or open_meshes != evidence.get('open_gripper_mesh_sha256')):
+        return
+    checker = checker_identity(REPO / 'tools')
+    scope = scene_scope(problem, binding, scene, inputs, checker, joint, tcp, open_meshes)
+    updated_groups = []
+    for group in high_bundle['groups']:
+        if set(group['arms']) == set(ARMS):
+            proof = dict(group['proof'])
+            proof['reusable_high'] = dict(
+                command_sha256=trajectory_sha256([group]), scope=scope,
+                sweep=sweep_boxes(problem, group, open_meshes is not None))
+            updated_groups.append(dict(group, proof=proof))
+        else:
+            updated_groups.append(group)
+    atomic_json(high_bundle_path, dict(high_bundle, groups=updated_groups))
+    high_res = flow.out / 'prepared-high/result.json'
+    if high_res.is_file():
+        atomic_json(high_res, dict(read(high_res), reviewed_bundle=str(high_bundle_path),
+                                   reviewed_sha256=file_hash(high_bundle_path)))
+    entry_bundle = read(entry_bundle_path)
+    atomic_json(entry_bundle_path, dict(entry_bundle, trajectory_reuse_scope=scope))
+    entry_res = flow.out / 'prepared-entry/result.json'
+    if entry_res.is_file():
+        atomic_json(entry_res, dict(read(entry_res), reviewed_bundle=str(entry_bundle_path),
+                                    reviewed_sha256=file_hash(entry_bundle_path)))
+
+
 def plan(flow, args):
     speed = START_PERCENT if args.speed_percent is None else percent(args.speed_percent)
     joint, tcp = caps(speed)
@@ -473,6 +543,7 @@ def plan(flow, args):
             if artifact.exists():
                 artifact.rename(artifact.with_name('attempted-' + name))
         prepare_approach(flow, args, joint, tcp, recipe, args.observations, args.object_pose, pregrasp)
+        certify_fresh_approach(flow, args, recipe, joint, tcp)
         prepare_weigh(flow, args)
         high, entry = ([group_row(group, 'new') for group in read(flow.out / f'review-{phase}.json')['groups']]
                        for phase in ('high', 'entry'))
