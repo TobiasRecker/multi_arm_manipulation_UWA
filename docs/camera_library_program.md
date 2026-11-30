@@ -1,5 +1,12 @@
 # OAK4-Kamerapose als Library-Programm
 
+**PRO-Boardwechsel30.11.2026:** Die neuen befestigten Boards sind im
+regulären Bild-/Suchpfad hinterlegt. Vor Veröffentlichung einer neuen
+kamerabezogenen Robotikreferenz muss die Lage der neuen Musterframes zu den
+übernommenen Basen übertragen werden. Eine vollständige Marker-Erkennung
+allein genügt dafür nicht. Die bisherige12h-Sitzung ist für die neuen
+Boardframes nicht verwendbar. [Einmessablauf](pro_board_commissioning.md).
+
 Stand 24.11.2026. **OAK4 camera calibration** (`oak4-camera-calibration-v1`)
 bestimmt die Kamerapose relativ zum festen rechten Tischboard und veröffentlicht
 die gemeinsame Referenz für zwölf Stunden ab Aufnahme.

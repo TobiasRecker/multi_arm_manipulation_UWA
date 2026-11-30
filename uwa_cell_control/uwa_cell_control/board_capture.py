@@ -104,14 +104,17 @@ def restore_session_focus(camera, original):
 
 
 def reference_board(layout, name):
-    """Keep table-board identity/scale separate from the mobile A4 reference."""
+    """Keep physical table-board identity and scale in the saved capture."""
     if name not in ('left', 'right'):
         raise ValueError('Expected left or right table board')
     config = layout['charuco']
     first = config['boards'][name]['marker_start']
     return {key: config[key] for key in ('dictionary', 'squares_x', 'squares_y',
-            'square_length', 'marker_length')} | dict(board_id=name + '_table_board',
-            marker_ids=list(range(first, first + config['squares_x'] * config['squares_y'] // 2)))
+            'square_length', 'marker_length')} | dict(
+            board_id=config['boards'][name].get('board_id', name + '_table_board'),
+            marker_ids=list(range(first, first + config['squares_x'] * config['squares_y'] // 2))) | {
+            key: config[key] for key in ('generation_id', 'legacy_pattern', 'marker_border_bits',
+                                         'printed_surface_above_table_m') if key in config}
 
 
 def utc():
@@ -255,6 +258,10 @@ class CaptureRig:
         self.audit_stationarity = set(self.wrist_cameras) == set(FIVE_CAMERAS[:-1])
         from uwa_cell_description.configuration import load_layout
         layout = load_layout()
+        # Physical fixed boards are independent of the nominal simulation layout.
+        if board != 'mobile':
+            layout['charuco'] = yaml.safe_load((repo /
+                'uwa_cell_description/config/hardware_charuco_pro_v1.yaml').read_text())['charuco']
         self.board_config = (yaml.safe_load((repo / 'uwa_cell_description/config/mobile_charuco_a4.yaml').read_text())
                              if board == 'mobile' else reference_board(layout, 'right' if board == 'both' else board))
         if board == 'both':

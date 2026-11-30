@@ -7,11 +7,10 @@ import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import yaml
+from hardware_board_reference import LAYOUT, BASE_BINDINGS, marker_ids, require_current_bindings
 
 
 REPO = Path(__file__).resolve().parents[1]
-LAYOUT = REPO / 'uwa_cell_description/config/cell_layout.yaml'
-BASE_BINDINGS = LAYOUT.parent / 'calibration/hardware_20261118_base_fixed_v1/base_bindings.json'
 LIFETIME = timedelta(hours=12)
 
 
@@ -47,7 +46,7 @@ def right_board_fit_ok(fit):
     check = set(fit.get('check_marker_ids', ()))
     return (fit['status'] == 'POSE_CANDIDATE' and fit.get('image_check_passed') is True
             and 0 <= fit['held_out_rms_px'] < 2.0 and len(markers | check) >= 12
-            and bool(check) and not markers & check and (markers | check) <= set(range(50, 67)))
+            and bool(check) and not markers & check and (markers | check) <= marker_ids('right'))
 
 
 def measure_fixed_reference(capture, intrinsics, workspace, output):
@@ -101,6 +100,7 @@ def measure_fixed_reference(capture, intrinsics, workspace, output):
 
 
 def create_session(capture, intrinsics, *, requested_at):
+    require_current_bindings()
     search = read_json(capture / 'metadata.json')
     folder = capture / 'right/pose'
     packet = read_json(folder / 'pose.json')
@@ -142,6 +142,7 @@ def validate_session(session, intrinsics, *, now=None, photo=None):
     end = timestamp(session['valid_until'])
     if end - start != LIFETIME or not start <= now < end:
         raise ValueError('The OAK4 camera calibration is outside its 12-hour window. Recalibrate the camera.')
+    require_current_bindings()
     camera = optics(read_json(intrinsics))
     if session['optics'] != camera or session['sources_sha256'] != validation_sources():
         raise ValueError('The camera optics, table definition or base bindings changed. Recalibrate the camera.')

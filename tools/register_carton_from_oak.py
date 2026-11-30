@@ -12,6 +12,7 @@ import cv2,numpy as np,yaml
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 from carton_camera_session import validate_session
+from hardware_board_reference import board_config, require_current_bindings
 REPO=Path(__file__).resolve().parents[1];sys.path.insert(0,str(REPO/'uwa_cell_tasks'))
 from uwa_cell_tracking.core import TexturePose,estimate,PoseResult
 from uwa_cell_gazebo.charuco import make_board
@@ -142,8 +143,7 @@ def track_photo_points(old,image,points,pixels,roi,width,K,D,window):
 
 
 def right_board_observation(image):
-    layout = yaml.safe_load((REPO/'uwa_cell_description/config/cell_layout.yaml').read_text())
-    board = make_board(layout['charuco'], 'right')
+    board = make_board(board_config(), 'right')
     known = {int(i): points for i, points in zip(board.getIds().ravel(), board.getObjPoints())}
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
@@ -155,6 +155,7 @@ def right_board_observation(image):
 
 
 def register(a):
+    require_current_bindings()
     out=a.output.resolve();out.mkdir(parents=True,exist_ok=False);photo=json.loads(a.metadata.read_text());intr=json.loads(a.intrinsics.read_text());intr=intr.get('intrinsics',intr);K=np.array(intr['K']);D=np.array(intr['D']);image=cv2.imread(str(a.image));focus=photo['standard']['lens_position']
     if image is None:raise ValueError('Native image unavailable')
     if not photo.get('success') or photo.get('mode')!='standard' or focus!=intr['focus'] or list(image.shape[1::-1])!=intr['image_size']:raise ValueError('Native photo/calibration mode, focus or dimensions differ')

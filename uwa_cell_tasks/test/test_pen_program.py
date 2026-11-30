@@ -279,16 +279,16 @@ def test_symmetric_grasp_candidates_compare_short_rotation_before_path_search():
 def test_left_board_reference_uses_current_image_without_changing_right_session(tmp_path):
     import prepare_pen_grasp as compiler
     import yaml
-    cfg=yaml.safe_load((REPO/'uwa_cell_description/config/cell_layout.yaml').read_text())['charuco']
-    board=cv2.aruco.CharucoBoard((7,5),.04,.028,cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_100),np.arange(17,dtype=np.int32))
+    cfg=yaml.safe_load((REPO/'uwa_cell_description/config/hardware_charuco_pro_v1.yaml').read_text())['charuco']
+    board=cv2.aruco.CharucoBoard((10,7),.05,.036,cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_250),np.arange(35,dtype=np.int32))
     board.setLegacyPattern(cfg.get('legacy_pattern',False))
     optics=dict(image_size=[4056,3040],K=[[3000,0,2028],[0,3000,1520],[0,0,1]],D=[0]*5)
     tc=np.eye(4);tc[:3,:3]=Rotation.from_euler('xyz',[.1,.2,.05]).as_matrix();tc[:3,3]=[-.14,-.1,1.3]
-    corners=np.array([[0,0,0],[.28,0,0],[.28,.2,0],[0,.2,0]],float)
+    corners=np.array([[0,0,0],[.50,0,0],[.50,.35,0],[0,.35,0]],float)
     uv=cv2.projectPoints(corners,cv2.Rodrigues(tc[:3,:3])[0],tc[:3,3],np.array(optics['K'],float),np.zeros(5))[0].reshape(-1,2)
-    warp=cv2.getPerspectiveTransform(np.array([[0,0],[1399,0],[1399,999],[0,999]],np.float32),uv.astype(np.float32))
+    warp=cv2.getPerspectiveTransform(np.array([[0,0],[1999,0],[1999,1399],[0,1399]],np.float32),uv.astype(np.float32))
     image=tmp_path/'pen.png'
-    cv2.imwrite(str(image),cv2.warpPerspective(board.generateImage((1400,1000)),warp,(4056,3040),borderValue=255))
+    cv2.imwrite(str(image),cv2.warpPerspective(board.generateImage((2000,1400)),warp,(4056,3040),borderValue=255))
     xml='<robot name="fixture"><link name="world"/>'
     for side,x in [('left',-.9),('right',0.)]:
         xml+=f'<link name="{side}_charuco"/><joint name="{side}" type="fixed"><parent link="world"/><child link="{side}_charuco"/><origin xyz="{x} 0 .9"/></joint>'

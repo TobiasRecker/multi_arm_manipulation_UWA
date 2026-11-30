@@ -1636,6 +1636,13 @@ angezeigten Arme und die Revision gebunden.
   CAD-Wechsel erhalten; CAD-zu-Optik-Anker und Stativ bleiben visuelle Näherungen.
   Nur Übersichtsentität neu laden, keine Zelle/Armzustände dafür zurücksetzen.
 - ChArUco-Boards zentral je Tisch und Kameras initial darauf ausrichten.
+  Seit Nutzerbestätigung30.11.2026 sind beide festen PRO-v1-Boards befestigt;
+  bedruckte Oberfläche laut Nutzer3mm über Tischplatte. Reguläre feste
+  Hardware-Boarddefinition `uwa_cell_description/config/hardware_charuco_pro_v1.yaml`:
+  DICT_5X5_250,10x7Felder50mm/Marker36mm, links IDs0–34/rechts50–84.
+  Alte physische Basisreferenzen erhalten, neue Boardframe-Übertragung getrennt
+  nachweisen; alte T_base_board nicht dem neuen Musterursprung zuordnen.
+  Nominale Simulation und historische Boardprofile bleiben eigene Quellen.
   Nutzerauftrag24.11.2026: professionellen Neudruck ohne Bindung an DIN-A-
   Formate einschließlich größerer Platten beurteilen. Außenmaß, aktive
   Musterfläche und Feld-/Markermaß getrennt angeben. Größenempfehlungen
@@ -1647,7 +1654,7 @@ angezeigten Arme und die Revision gebunden.
   Separates mobiles UR-Board seit2026-11-11: A4-Holzträger mit plan aufgeklebtem
   Papier, Definition `uwa_cell_description/config/mobile_charuco_a4.yaml`.
   7×5 Felder38mm/Marker28mm, DICT_4X4_100 IDs75–91. Nicht mit den40mm-
-  Tischboards/IDs0–16 bzw.50–66 verwechseln; diese bleiben unverändert.
+  historischen Tischboards/IDs0–16 bzw.50–66 verwechseln; Altprofile erhalten.
   Werkzeug-zu-Board-Montage ist unbekannt, Druckvorlage ist keine Kalibrierung.
   Präzisiertes Nutzerziel (2026-11-09): einen Tisch absichtlich bewegen und
   relative Tischpose/Bewegung messen und kompensieren. Boards bleiben starr

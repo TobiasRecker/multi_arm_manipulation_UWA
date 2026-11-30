@@ -63,6 +63,45 @@ zusammen liefen in diesem Test in 38,4 s. Der vordere Wrist-Prüfpunkt lag
 außerhalb des Bilds, hinten war die gelbe Kante messbar. Die Wrist-Auswertung
 fordert deshalb eine Sichtprüfung an. [Webtest und Ergebnis](../../../setup/tasks/uwa_program_library_check_20261119/verified.json)
 
+### Gespeicherte Bahnen im Offline-Pilot
+
+**Run offline demo** sucht im Bahnkatalog nach passenden Controllergruppen.
+Der Laufstatus **Trajectory reuse** zeigt die Referenz und die Abschnitte der
+aktuellen Revision. **REUSED 1:1** kennzeichnet unveränderte Controllerdaten
+mit weiterverwendetem Beleg. **SAME COMMANDS · RECHECKED** kennzeichnet
+unveränderte Controllerdaten mit neuer Prüfung. Neue Anschlüsse und frische
+Planung erscheinen als **NEWLY PLANNED**. Die Prozentzahl bezieht sich auf die
+nominelle Fahrzeit. Die daneben gemeldete Offline-Prüfzeit ist gemessene Zeit.
+
+**Replay drawing reuse** verwendet die qualifizierte Archivszene für die
+Dreh- und Zeichenfolge. Die Archivkennung und der historische Offline-Beleg
+sind in der Anzeige erkennbar. Neu qualifizierte Anschlüsse erreichen die
+gespeicherten Gelenkzustände aller vier Arme.
+
+Im Katalog unter `setup/tasks/uwa_program_library/trajectory-catalog/`
+stehen pro Programmvariante und Phase bis zu drei Referenzen. Er nimmt
+erfolgreiche Library-Läufe nach Prüfung der Abschlussbelege automatisch auf.
+Für die Auswahl gelten 20 mm, 3° oder 0,05 rad als Mindestunterschiede.
+Identische Controllerdaten werden einmal gespeichert. Vergleichbare
+Kollisionsreserve entscheidet zwischen ähnlichen Varianten, sonst die
+Abschlusszeit. Laufprotokolle bleiben in ihren ursprünglichen Verzeichnissen.
+
+Für eine vollständige Offline-Planung aus gespeicherter Vierarmaufnahme und
+lokalisierter Kartonpose dient dieser Aufruf aus dem Workspace. Er versucht
+die erprobte Griffkonfiguration zuerst und prüft die gesamte Folge vor der
+Auswahl. Die längere Folgenprüfung läuft im vorhandenen titanpc-Container.
+
+```bash
+python3 src/multi_arm_manipulation_UWA/tools/run_carton_program.py \
+    --mode drawing_plan --program carton-supported-v1 \
+    --observations /path/to/observations.json --object-pose /path/to/object-pose.json \
+    --trajectory-catalog setup/tasks/uwa_program_library/trajectory-catalog \
+    --output setup/tasks/carton-drawing-plan
+```
+
+Der reale Luftversuch setzt bestätigte Kartonmaße und die Motion Review der
+konkreten Fahrt voraus. Die Archivwiedergabe ist eine Offline-Qualifikation.
+
 ### Ablauf an der realen Zelle
 
 Seit Nutzerfreigabe24.11.2026 akzeptiert das aktive Kartonprofil gemessene

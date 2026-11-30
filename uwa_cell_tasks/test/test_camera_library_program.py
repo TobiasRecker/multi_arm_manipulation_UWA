@@ -55,7 +55,9 @@ def test_camera_program_dispatches_calibration_only(tmp_path, monkeypatch):
     assert result['program'] == runner.CAMERA_PROGRAM and result['state'] == 'running'
 
 
-def test_reference_expires_exactly_twelve_hours_without_renewal(tmp_path):
+def test_reference_expires_exactly_twelve_hours_without_renewal(tmp_path, monkeypatch):
+    # This test isolates the clock policy; real PRO bindings are deliberately pending.
+    monkeypatch.setattr(camera, 'require_current_bindings', lambda: {})
     profile = dict(device_id='1479883285', focus=107, image_size=[8000, 6000], K=np.eye(3).tolist(), D=[0]*5)
     intrinsics = tmp_path/'intrinsics.json'; intrinsics.write_text(json.dumps(profile))
     start = datetime(2026, 11, 20, 10, tzinfo=timezone.utc)

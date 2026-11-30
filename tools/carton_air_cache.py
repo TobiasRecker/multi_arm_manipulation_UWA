@@ -76,7 +76,12 @@ def seal(root,bundle,output):
         raise ValueError('A complete successful air-demo qualification is required')
     paths=[root/'qualified/proof.json',root/'draft/result.json',bundle/'input.json',
            bundle/'hardware.urdf',bundle/'hardware.srdf',bundle/'original.urdf',bundle/'reference.urdf']
-    paths += [root/'qualified'/(p['id']+'.json')for p in proof['phases']]
+    for phase in proof['phases']:
+        identifier=phase['id']
+        path=root/'qualified'/(identifier+'.json')
+        if sha(path)!=proof['controller_files'].get(identifier):
+            raise ValueError('The sealed controller file differs from its qualification: '+identifier)
+        paths.append(path)
     paths += sorted((bundle/'assets').glob('*'))
     # Portable manifests sit above the two trees they bind.
     relative = lambda path: str(path.relative_to(output.parent))
@@ -140,14 +145,17 @@ class Cache:
         if jaws!=self.draft['nominal_jaws']:raise ValueError('Cached nominal contact geometry differs')
 
     def record(self, identifier):
-        return read(self.archive.controller(identifier))
+        path=self.archive.controller(identifier)
+        if self.manifest['version']==2 and sha(path)!=self.proof['controller_files'].get(identifier):
+            raise ValueError('Cached controller file differs from its qualification: '+identifier)
+        return read(path)
 
     def coarse(self,identifier,state,bounds):
         if identifier in CHANGED or identifier=='align_worker_reference':return None
         result=copy.deepcopy(self.phases[identifier]);first=result['samples'][0]['positions']
         if getattr(self,'exact',False):
             path=self.archive.controller(identifier)
-            record=read(path)
+            record=self.record(identifier)
             if not same_joint_state(state,record['start']):
                 raise ValueError(identifier+': cached controller requires its exact four-arm start')
             result['reuse_qualified']=dict(manifest_sha256=sha(self.path),manifest=str(self.path),

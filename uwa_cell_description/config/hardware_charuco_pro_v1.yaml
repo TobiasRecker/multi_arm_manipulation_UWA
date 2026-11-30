@@ -1,0 +1,30 @@
+schema_version: 1
+generation_id: uwa_charuco_professional_v1
+installation:
+  fixed_by_operator: true
+  date: '2026-11-30'
+  printed_surface_above_table_m: 0.003
+  height_source: operator_measurement
+  reference_transfer_status: pending
+charuco:
+  enabled: true
+  generation_id: uwa_charuco_professional_v1
+  dictionary: DICT_5X5_250
+  squares_x: 10
+  squares_y: 7
+  square_length: 0.05
+  marker_length: 0.036
+  marker_border_bits: 1
+  legacy_pattern: false
+  margin: 0.025
+  thickness: 0.003
+  printed_surface_above_table_m: 0.003
+  pixels_per_square: 350
+  min_corners: 12
+  boards:
+    left:
+      board_id: uwa_table_left_pro_v1
+      marker_start: 0
+    right:
+      board_id: uwa_table_right_pro_v1
+      marker_start: 50

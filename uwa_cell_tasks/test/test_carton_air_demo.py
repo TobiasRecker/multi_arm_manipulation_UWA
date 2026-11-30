@@ -192,6 +192,47 @@ def test_cached_controller_turn_shift_preserves_velocity_acceleration_and_checks
         controller_record(phase,{'j':.1-2*np.pi},{'j':(-2*np.pi,2*np.pi)})
 
 
+def test_literal_controller_record_keeps_signed_zero_and_requires_complete_start(tmp_path):
+    import json
+    from carton_air_cache import controller_record, sha
+
+    archive=tmp_path/'result/qualified';archive.mkdir(parents=True)
+    record=dict(id='draw',start={'j':-0.,'idle':.7},end={'j':.2,'idle':.7},duration_s=1.,
+        trajectories={'right_front':dict(joint_names=['j'],points=[
+            dict(time=0.,positions=[-0.],velocities=[-0.],accelerations=[0.]),
+            dict(time=1.,positions=[.2],velocities=[0.],accelerations=[-0.])])})
+    path=archive/'draw.json';path.write_text(json.dumps(record))
+    manifest=tmp_path/'reference.json'
+    manifest.write_text(json.dumps(dict(version=2,root='result',files={str(path.relative_to(tmp_path)):sha(path)})))
+    phase=dict(id='draw',reuse_qualified=dict(manifest=str(manifest),manifest_sha256=sha(manifest),
+        record_sha256=sha(path),exact=True))
+    reused=controller_record(phase,{'j':0.,'idle':.7},{'j':(-7.,7.)})
+    assert json.dumps({k:reused[k] for k in record})==json.dumps(record)
+    for start in ({'j':2*np.pi,'idle':.7},{'j':0.,'idle':.7001},{'j':0.}):
+        with pytest.raises(ValueError,match='exact four-arm start'):
+            controller_record(phase,start,{'j':(-7.,7.)})
+
+
+def test_current_checker_mismatch_rejects_sealed_air_evidence(tmp_path,monkeypatch):
+    import json
+    import carton_air_cache as cache
+
+    files={}
+    for name in ('input/input.json','result/draft/result.json','result/qualified/proof.json'):
+        path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('{}')
+        files[name]=cache.sha(path)
+    proof=tmp_path/'result/qualified/proof.json'
+    proof.write_text(json.dumps(dict(checker='old',sources={},source_binding=dict(
+        input_sha256=files['input/input.json'],draft_sha256=files['result/draft/result.json']))))
+    files['result/qualified/proof.json']=cache.sha(proof)
+    manifest=tmp_path/'air-reference.json'
+    manifest.write_text(json.dumps(dict(version=2,root='result',bundle='input',files=files)))
+    monkeypatch.setattr(cache,'qualification_identity',lambda:'new')
+    with pytest.raises(ValueError,match='checker or controller interpolation changed'):
+        cache.Cache(manifest,{},tmp_path/'input',exact=True)
+
+
 def test_air_handoff_consumes_only_own_successful_controller_completion():
     from execute_carton_air_demo import completion_ack
     state=dict(arms=dict(right_front=dict(action_active=True),left_front=dict(action_active=True)))

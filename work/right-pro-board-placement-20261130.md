@@ -31,3 +31,29 @@ gezielt einmessen; tatsächliches Kleben nicht behauptet.
 Messwerte und Bilder:
 `setup/tasks/right-pro-board-placement-20261130/verification.json`,
 `oak4-overview.jpg`, `usb-upright.jpg`, `metadata.json`.
+
+## Einordnung des nötigen Kalibrierumfangs
+
+Auf Rückfrage des Nutzers30.11.: Boardaustausch erfordert neue metrische
+Boarddefinitionen und Übertragung der neuen Musterursprünge/-achsen und
+Oberflächenhöhen auf den bestehenden Zell-/Roboterbezug. Übernommene
+physische Armbasisbindungen erhalten, alte T_base_board-Zahlen jedoch nicht
+unverändert einem verschobenen/gedrehten neuen Musterframe zuordnen.
+Danach beide externen Kameras zu den neuen Referenzen registrieren und die
+jeweiligen zwölfstündigen Library-Sitzungen erneuern; räumlichen Gegencheck
+mit unabhängigen Aufnahmen durchführen. Aus Druck-/Klebekontrollen Maßstab
+und Oberflächenhöhe festhalten.
+
+Unveränderte individuelle Kamera-Intrinsics (passende ID/Fokus/Auflösung),
+Wrist-Hand-Auge-Montagen, native UR-Kinematik und OAK-Stereowerkskalibrierung
+werden durch Boardaustausch allein nicht neu kalibriert. Bewegte Kameramontage
+bzw. geänderte Optik gesondert beurteilen. Keine pauschale komplette
+Vierarm-Hand-Auge-Messreihe aus dem Boardwechsel ableiten.
+
+Gelesener Stand: regulärer Fotokalibrierpfad verweist in
+`src/oak_camera_calibration/config/oak4_charuco_search.json` noch auf
+`cell_layout.yaml` mit DICT_4X4_100/7x5/40/28mm. Neue PRO-v1-Definition
+bislang eigene Druckdefinition und lokale Sichtauswertung. Vor neuer
+Library-Kalibrierung die neuen Maße/IDs und passende Referenztransformationen
+im Verbraucher übernehmen. Diese Rückfrage hat keine Implementierung oder
+Kalibrieraktivierung ausgelöst.

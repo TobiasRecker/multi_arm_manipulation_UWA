@@ -1,5 +1,47 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## 1:1-Bahnwiederverwendung im Kartonpiloten, 30.11.2026
+
+**Run offline demo** und **Replay drawing reuse** zeigen Referenz, unveränderte
+Controllergruppen, erneut geprüfte Gruppen und neue Anschlüsse in der
+Program Library. Der lokale Katalog übernimmt erfolgreiche Läufe aus
+gebundenen Abschlussbelegen, bis zu drei verschiedene Referenzen je Rezept
+und Phase. Die beiden belegten realen Wiegegriffe `7d124f9a…` und `7004b3c7…`
+sind im Standardkatalog erfasst. Das Programm bevorzugt parallele Anfahrt.
+
+Offline-Replay bei synthetischem 50-mm-Kartonversatz. 35,218 von 46,013 s
+nomineller Fahrzeit (76,5 %) mit identischen Sollwerten und weiter gültigem
+Nachweis für den übernommenen Abschnitt. Der neue Anschluss und die Einfahrt
+wurden geprüft. Planung und Prüfung 9,48 s gegenüber 16,01 s für vollständige
+Neuplanung. Das gewöhnliche Staging und die anschließenden Bundle- und
+Anschlussprüfungen haben die neue Revision samt unveränderten Daten akzeptiert.
+Ein versetzter Karton im gespeicherten Bewegungskorridor führte in der
+aktuellen FCL-Prüfung zur Ablehnung des alten Abschnitts.
+[Geprüfte Anfahrt](../../setup/tasks/carton-trajectory-reuse.U7grQKmE/shifted-reuse/workflow.json) · [Stagingvergleich](../../setup/tasks/carton-trajectory-reuse.U7grQKmE/stage-verification.json)
+
+Die aufgezeichnete Dreh- und Zeichenfolge übernimmt 57 von 62 Abschnitten
+exakt (83,7 % der nominellen Fahrzeit). Fünf Anschlüsse offline neu geprüft.
+Alle 57 Controllerpakete samt Anfangs- und Endzuständen stimmen mit dem
+Archiv überein. Der historische Prüferstand erlaubt diesen Offline-Replay.
+Für neu zusammengesetzte Realrevisionen ist ein aktueller, gebundener
+Folgenachweis erforderlich. Die reale Luftprobe wartet auf bestätigte
+Kartonmaße. Der aktive Server wurde für den Offline-Pilot nicht neu gestartet.
+[Zeichenfolgen-Nachweis](../../setup/tasks/carton-air-trajectory-reuse-20261130/offline-verification.json) · [Bedienung](docs/carton_motion_review.md#gespeicherte-bahnen-im-offline-pilot)
+
+## Kalibrierumfang nach PRO-Boardwechsel, 30.11.2026
+
+Nutzer fragt nach nötiger Neukalibrierung. Erforderlich sind neue Board-
+definitionen im regulären Verbraucher, Übertragung beider neuen Boardframes
+auf bestehende Zell-/Armbasisreferenzen und neue OAK4-/USB-OAK-Registrierungen
+mit erneuerten Library-Sitzungen. Alte T_base_board-Zahlen nicht unverändert
+dem neuen Musterursprung zuordnen. Individuelle Intrinsics, Wrist-Hand-Auge,
+native Kinematik und Stereo-Werkskalibrierung bei unveränderter Optik/Montage
+weiterverwenden. Bestehende physische Basisbindungen als übernommen erhalten.
+Der reguläre Suchpfad verwendet noch die alte4x4-/40mm-Tischdefinition;
+PRO-v1 bisher getrennte Druckdefinition und lokale Sichtauswertung.
+Noch keine operative Definition oder Kalibrierung durch diese Beratung geändert.
+[Einordnung](work/right-pro-board-placement-20261130.md).
+
 ## Zweites PRO-Board passend aufgelegt, 30.11.2026
 
 Frische OAK4- und USB-OAK-Aufnahmen um12:18AWST bestätigen für BEIDE neuen

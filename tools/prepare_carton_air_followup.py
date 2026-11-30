@@ -41,6 +41,20 @@ def stage_reference(path, destination):
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(source,target)
     shutil.copyfile(archive.path,destination/'reference.json')
+    if archive.path.parent.name=='air-followup':
+        write(destination/'reference-source.json',dict(run_id=archive.path.parent.parent.name))
+
+
+def reference_label(path):
+    if path is None or not path.is_file():
+        return None
+    label=dict(path=path.name,sha256=sha(path))
+    source=path.with_name('reference-source.json')
+    if source.is_file():
+        label['run_id']=read(source)['run_id']
+    elif path.parent.name=='air-followup':
+        label['run_id']=path.parent.parent.name
+    return label
 
 
 def prepare(plan,output,*,exact_reuse=False,references=()):
@@ -188,7 +202,7 @@ def receipt(output,bundle,job,*,exact_reuse):
                      duration_s=phase['duration_s'])
             if reuse.get('exact'):
                 row['source_sha256']=reuse['record_sha256']
-                row['proof_source']='historical_offline' if reuse.get('archived_checker') else 'current'
+                row['proof_source']='historical_offline' if reuse.get('archived_checker') else 'current_offline'
             groups.append(row)
         record['trajectory_reuse']=dict(reference=report['reference'],groups=groups,
             reused_groups=sum(group['status']=='reused_exact' for group in groups),total_groups=len(groups),
@@ -198,7 +212,7 @@ def receipt(output,bundle,job,*,exact_reuse):
             rejected_references=report['rejected'],
             archived_checker=proof.get('archived_checker_inherited',False),
             inherited_archival_groups=sum(group.get('proof_source')=='historical_offline' for group in groups),
-            inherited_current_groups=sum(group.get('proof_source')=='current' for group in groups),
+            inherited_current_groups=sum(group.get('proof_source')=='current_offline' for group in groups),
             newly_checked_groups=sum(group['status']=='newly_checked' for group in groups))
         if bundle.is_relative_to(output) and not proof.get('archived_checker_inherited'):
             from carton_air_cache import seal
@@ -206,7 +220,9 @@ def receipt(output,bundle,job,*,exact_reuse):
             manifest=output/'air-reference.json'
             seal(result,bundle,manifest)
             record['reference_manifest']=dict(path=manifest.name,sha256=sha(manifest))
-    write(output/'qualified.json',record)
+    temporary=output/'.qualified.json.tmp'
+    write(temporary,record)
+    temporary.replace(output/'qualified.json')
     return proof
 
 
@@ -228,7 +244,7 @@ def run_sequence(bundle,output,*,reference_paths=(),replay=False):
     rejected=read(staged_rejections) if staged_rejections.is_file() else []
     planning_elapsed=0.
     for index,reference in enumerate([*known,None],1):
-        label=dict(path=reference.name,sha256=sha(reference)) if reference and reference.is_file() else None
+        label=reference_label(reference)
         attempt=output/'attempts'/f'{index:02d}';attempt.mkdir(parents=True)
         draft=attempt/'draft';qualified=attempt/'qualified'
         draft_command=[sys.executable,compiler,'draft','--bundle',bundle,'--output',draft,'--samples','129','--exact-reuse']

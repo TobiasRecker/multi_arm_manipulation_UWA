@@ -77,11 +77,14 @@ def followup_reuse(report):
     label = reference.get("run_id") or (f"drawing archive {reference['sha256'][:12]}" if "sha256" in reference else None)
     groups = [dict(phase=group["id"], duration_s=group["duration_s"],
                    kind="reused" if group["status"] == "reused_exact" else "new",
-                   reference_run=label if group["status"] == "reused_exact" else None)
+                   reference_run=label if group["status"] == "reused_exact" else None,
+                   reference_status=group.get("proof_source"))
               for group in report["groups"]]
-    return dict(phases={"followup": dict(groups=groups)},
+    rejected = [dict(reference_run=(item.get("reference") or {}).get("path"), reason=item["error"])
+                for item in report.get("rejected_references", [])]
+    return dict(phases={"followup": dict(groups=groups, rejected=rejected)},
                 planned_duration_s=report["total_duration_s"], reused_duration_s=report["reused_duration_s"],
-                planning_s=report["planning_elapsed_s"] + report["qualification_elapsed_s"])
+                planning_s=report["total_elapsed_s"])
 
 
 def now():

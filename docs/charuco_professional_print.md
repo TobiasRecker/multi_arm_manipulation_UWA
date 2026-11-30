@@ -3,6 +3,12 @@
 Am 24.11.2026 vom Nutzer beauftragte neue Druckgeneration. Die Dateien sind
 getrennt von den bisherigen A3-/A4-Boards und den aktiven Kalibrierprofilen.
 
+Seit30.11.2026 sind beide festen Boards laut Nutzer befestigt; die bedruckte
+Oberfläche liegt3mm über dem Tisch. Reguläre Hardware-Bildauswertung und
+OAK-Suche verwenden jetzt `uwa_cell_description/config/hardware_charuco_pro_v1.yaml`.
+Die genaue Übertragung auf die übernommenen Roboter-/Zellreferenzen steht
+noch aus. [Einmessablauf](pro_board_commissioning.md).
+
 ## Dateien und Maße
 
 | Board | PDF unter `output/pdf/` | Plattenmaß | Muster | Feld / Marker | IDs |

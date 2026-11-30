@@ -505,7 +505,8 @@ function trajectoryReuse(report) {
   section.append(element("h3", "", "Trajectory reuse"));
   const phases = {high: "High approach", entry: "Open entry", followup: "Turning and drawing"};
   const statuses = {reused: "REUSED 1:1", rechecked: "SAME COMMANDS · RECHECKED", new: "NEWLY PLANNED"};
-  const evidence = {real_executed: "real run", offline_qualified: "offline qualification", simulated: "simulation"};
+  const evidence = {real_executed: "real run", offline_qualified: "offline qualification", simulated: "simulation",
+    historical_offline: "historical offline proof", current: "current offline proof"};
   for (const [part, result] of Object.entries(report)) {
     if (!result) continue;
     const total = result.planned_duration_s;

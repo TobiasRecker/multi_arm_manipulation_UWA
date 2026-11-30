@@ -11,6 +11,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import run_carton_reuse_plan as reuse
 
 
+def test_longer_reference_keeps_its_earlier_stop_when_a_later_group_is_blocked():
+    approach = dict(id='known-safe-approach', duration_s=5.)
+    blocked = dict(id='blocked-extension', duration_s=2.)
+    other = dict(id='other-shorter-approach', duration_s=4.)
+    candidates = [('long-reference', {}, [approach, blocked], {}),
+                  ('other-reference', {}, [other], {})]
+    attempts = reuse.saved_prefixes(candidates)
+    assert [(duration, ref) for duration, ref, _, _ in attempts] == [
+        (7., 'long-reference'), (5., 'long-reference'), (4., 'other-reference')]
+    safe = next(groups for _, _, _, groups in attempts if blocked not in groups)
+    assert safe == [approach]
+
+
 def test_sweep_requires_every_arm_box_to_clear_the_current_carton():
     members = ['left_front', 'right_front']
     carton = np.array([[.5, .5, .5], [.7, .7, .7]])

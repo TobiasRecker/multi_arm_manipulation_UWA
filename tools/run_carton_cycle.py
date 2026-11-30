@@ -316,6 +316,9 @@ def file_sha256(path):
 
 def registration_source_paths(args,binding):
     paths=[args.image,args.metadata,args.intrinsics]
+    paths += [REPO/'tools/hardware_board_reference.py',
+              REPO/'uwa_cell_description/config/hardware_charuco_pro_v1.yaml',
+              REPO/'uwa_cell_description/config/calibration/pro_boards_20261130/base_bindings.json']
     method=binding.get('localization_method','texture')
     if method=='mesh_landmarks':
         if not args.camera_session:

@@ -224,11 +224,11 @@ def camera_frame(description,session,image,optics,definition,directory):
     if board_name!='left':raise ValueError('Pen reference_board must be left or right')
     import cv2
     import importlib.util
-    from uwa_cell_motion.common import load_layout,default_layout_path
     file=REPO.parents[1]/'src/oak_camera_calibration/tools/oak4_charuco.py'
     spec=importlib.util.spec_from_file_location('pen_board_reference',file)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    board=module.Board(load_layout(default_layout_path())['charuco'],'left')
+    from hardware_board_reference import board_config
+    board=module.Board(board_config(),'left')
     raw=cv2.imread(str(image))
     if raw is None or list(raw.shape[1::-1])!=optics['image_size']:
         raise ValueError('Current native pen image required for the left-board reference')
@@ -237,7 +237,7 @@ def camera_frame(description,session,image,optics,definition,directory):
     if (fit.get('status')!='POSE_CANDIDATE' or fit.get('image_check_passed') is not True
             or not 0<=fit.get('held_out_rms_px',float('inf'))<2.
             or len(fit_ids|check_ids)<12 or not check_ids or fit_ids&check_ids
-            or not (fit_ids|check_ids)<=set(range(17))):
+            or not (fit_ids|check_ids)<=set(board.marker_ids)):
         raise ValueError('A current checked left-table board fit with at least 12 markers is required')
     left=Chain(description,'world','left_charuco').forward({})@np.linalg.inv(transform(fit['T_camera_board']))
     audit=dict(board='left_table_board',source='current_pen_image',pose=fit,

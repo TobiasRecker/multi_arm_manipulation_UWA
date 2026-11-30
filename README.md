@@ -1,5 +1,9 @@
 # UWA four-arm laboratory cell
 
+The installed fixed [ChArUco PRO boards](docs/pro_board_commissioning.md) use
+a separate physical-board definition. Their new frame-to-base registration
+is pending; nominal simulation and adopted historical base references remain.
+
 **Program library → [Object scan](docs/object_scan_library.md)** records OAK
 and wrist views, uses Gemini to propose grips and presentation views, and
 publishes photo coverage and rectangular model drafts to the **Asset Library**.

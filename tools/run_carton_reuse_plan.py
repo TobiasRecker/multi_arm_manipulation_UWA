@@ -271,6 +271,17 @@ def group_row(group, kind, ref=None):
                 **({'reference_run': ref['run_id'], 'reference_status': ref['status']} if ref else {}))
 
 
+def saved_prefixes(candidates):
+    """Try the longest saved controller time first, retaining earlier stops."""
+    prefixes = []
+    for ref, nominal, groups, _ in candidates:
+        duration = 0.
+        for count, group in enumerate(groups, start=1):
+            duration += group['duration_s']
+            prefixes.append((duration, ref, nominal, groups[:count]))
+    return sorted(prefixes, key=lambda item: item[0], reverse=True)
+
+
 def freeze_high(flow, groups, problem, evidence, joint, tcp):
     out = flow.out
     target = out / 'review-high.json'
@@ -330,8 +341,8 @@ def prepare_reused_high(flow, args, recipe, pregrasp, refs, joint, tcp, rejected
     object_box = carton_box(poses, scene)
     envelope = speed_envelope(problem, ARMS, joint, tcp)
     validate_operating_point(problem, 'hardware', envelope)
-    ordered = sorted(candidates, key=lambda c: sum(g['duration_s'] for g in c[2]), reverse=True)
-    for ref, nominal, archive, _ in ordered:
+    qualified_groups = {}
+    for _, ref, nominal, archive in saved_prefixes(candidates):
         try:
             junction = nominal
             prefix, rows, stops = [], [], [nominal]
@@ -339,7 +350,10 @@ def prepare_reused_high(flow, args, recipe, pregrasp, refs, joint, tcp, rejected
                 if group['start'] != junction:
                     raise ValueError('Saved nominal controller junction changed')
                 junction = end_state(group)
-                qualified, kind = qualify_prefix(problem, group, scope, object_box, joint)
+                key = id(group)
+                if key not in qualified_groups:
+                    qualified_groups[key] = qualify_prefix(problem, group, scope, object_box, joint)
+                qualified, kind = qualified_groups[key]
                 prefix.append(qualified)
                 rows.append(group_row(group, kind, ref))
                 stops.append(junction)
@@ -351,7 +365,7 @@ def prepare_reused_high(flow, args, recipe, pregrasp, refs, joint, tcp, rejected
                 for arm, trajectory in group['trajectories'].items():
                     envelope.check_trajectory(arm, trajectory['points'])
         except (KeyError, OSError, TypeError, ValueError) as error:
-            rejected.append(dict(reference_run=ref['run_id'], reason=str(error)))
+            rejected.append(dict(reference_run=ref['run_id'], groups=len(archive), reason=str(error)))
             continue
         names = [j for arm in ARMS for j in joint_names(arm)]
         waypoints = [[state[j] for j in names] for state in (*stops, end)]

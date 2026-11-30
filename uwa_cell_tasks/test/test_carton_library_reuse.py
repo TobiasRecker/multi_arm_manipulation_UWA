@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from carton_library_reuse import record_completed
 from carton_trajectory_catalog import TrajectoryCatalog, source_file
+import run_carton_program as worker
 
 
 PROGRAM = "carton-supported-weigh-v1"
@@ -80,3 +82,29 @@ def test_incomplete_or_different_real_motion_does_not_enter_catalog(tmp_path, co
     with pytest.raises(ValueError, match="completed controller groups differ"):
         record_completed(path, root, status="real_executed", completed_at=STAMP)
     assert TrajectoryCatalog(path).candidates(PROGRAM, "high") == []
+
+
+def test_drawing_plan_can_fall_back_only_after_complete_sequence_rejected(tmp_path, monkeypatch):
+    inputs = [tmp_path / name for name in ("observations.json", "pose.json")]
+    for path in inputs:
+        path.write_text("{}")
+    args = SimpleNamespace(observations=inputs[0], object_pose=inputs[1],
+                           trajectory_catalog=tmp_path / "catalog", local_replay=True)
+    calls = []
+
+    def command(args, log, timeout):
+        tool, *options = args
+        out = Path(options[options.index("--output") + 1])
+        calls.append((tool, out.parent.name))
+        if tool == "prepare_carton_air_followup.py":
+            if out.parent.name == "carton-supported-simulation-v1":
+                raise ValueError("Cannot connect to the known working posture")
+            write(out, "qualified.json", dict(success=True, executable=False, phases=62))
+
+    monkeypatch.setattr(worker, "offline_tool", lambda *args: args)
+    monkeypatch.setattr(worker, "logged_command", command)
+    result = worker.run_drawing_plan(worker.Progress(tmp_path), args)
+    assert result["grasp"] == PROGRAM
+    assert [tool for tool, _ in calls] == ["run_carton_reuse_plan.py", "prepare_carton_air_followup.py"] * 2
+    assert result["rejected_grasps"] == [dict(grasp="carton-supported-simulation-v1",
+                                             reason="Cannot connect to the known working posture")]
