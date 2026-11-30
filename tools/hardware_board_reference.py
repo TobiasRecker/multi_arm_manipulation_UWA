@@ -30,3 +30,19 @@ def require_current_bindings():
         raise ValueError('PRO boards detected: transfer the new board origins to the adopted robot/cell '
                          'reference before publishing or using a camera calibration.')
     return bindings
+
+
+def right_board_camera_by_arm(camera_board):
+    """Compose the current physical right-board reference for each right arm."""
+    import numpy as np
+    from match_cooperative_handling.rigid_object import rigid
+
+    bindings = require_current_bindings()['robots']
+    board_camera = np.linalg.inv(rigid(camera_board))
+    cameras = {}
+    for arm in ('right_front', 'right_rear'):
+        binding = bindings[arm]
+        if binding['board_id'] != 'right_table_board' or binding['parent_frame'] != arm + '_base_link':
+            raise ValueError(f'{arm}: the registered board does not belong to the right table and arm base')
+        cameras[arm] = rigid(binding['T_base_board']) @ board_camera
+    return cameras

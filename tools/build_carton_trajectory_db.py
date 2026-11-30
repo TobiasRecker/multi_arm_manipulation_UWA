@@ -59,6 +59,10 @@ DEFAULT_GRID = (
     (0.42, 0.00, 120.0),
     (0.42, 0.12, 120.0),
     (0.54, 0.00, 120.0),
+    # Extended inner edge & wider yaw coverage (+/-45 deg from 90 deg)
+    (0.22, 0.00, 90.0),
+    (0.42, 0.00, 45.0),
+    (0.42, 0.00, 135.0),
 )
 
 DEFAULT_BENCHMARK_POSES = (

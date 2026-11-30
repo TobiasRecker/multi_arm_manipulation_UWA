@@ -272,7 +272,7 @@ def group_row(group, kind, ref=None):
 
 
 def _pose_distance(ref, target_pose):
-    """Equivalent grasp-wall displacement (m) between a saved carton pose and target_pose."""
+    """Maximum grasp-wall midpoint displacement (m) between saved and target carton poses."""
     if not isinstance(ref, dict):
         return float('inf')
     poses = ref.get('poses') or ()
@@ -283,10 +283,13 @@ def _pose_distance(ref, target_pose):
         target = rigid(target_pose)
     except (KeyError, TypeError, ValueError):
         return float('inf')
-    translation_m = float(np.linalg.norm(saved[:3, 3] - target[:3, 3]))
+    # Measure displacement at both end-wall grasp midpoints (origin is bottom corner).
+    walls = np.array([[0.0, 0.171, 0.0], [0.404, 0.171, 0.0]], dtype=float)
+    saved_walls = walls @ saved[:3, :3].T + saved[:3, 3]
+    target_walls = walls @ target[:3, :3].T + target[:3, 3]
+    wall_shift_m = float(np.max(np.linalg.norm(saved_walls - target_walls, axis=1)))
     rotation_rad = float(Rotation.from_matrix(saved[:3, :3].T @ target[:3, :3]).magnitude())
-    # Carton half-length is ~0.20 m, so 1 rad rotation shifts the end walls by ~0.20 m.
-    return translation_m + 0.20 * rotation_rad
+    return wall_shift_m + 0.05 * rotation_rad
 
 
 def saved_prefixes(candidates, target_pose=None):

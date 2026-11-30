@@ -13,6 +13,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO/'uwa_cell_tasks'))
 from carton_camera_session import validate_session
+import hardware_board_reference as board_reference
 from carton_geometry import mesh_landmarks, evaluate, overlay
 from carton_geometry_agent import observe, PROMPT
 
@@ -37,14 +38,15 @@ def context_for(image, metadata, intrinsics, session_path, description):
             or photo.get('success') is not True or photo.get('mode') != 'standard'):
         raise ValueError('A current native Standard photo matching the camera session is required')
     model = Path(description).read_text()
-    Twb = Chain(model, 'world', 'right_charuco').forward({})
     Twt = Chain(model, 'world', 'right_table_top').forward({})
-    Twc = Twb @ np.linalg.inv(np.asarray(session['T_camera_board']))
+    base_cameras = board_reference.right_board_camera_by_arm(session['T_camera_board'])
+    Twc = Chain(model, 'world', 'right_front_base_link').forward({}) @ base_cameras['right_front']
     size = optics['image_size']
     window = (775, 1750, 5350, 5260) if size == [8000, 6000] else (0, 0, *size)
     return dict(K=optics['K'], D=optics['D'], image_size=size, image_window=list(window),
                 T_camera_table=(np.linalg.inv(Twc) @ Twt).tolist(), T_world_table=Twt.tolist(),
                 T_camera_board=session['T_camera_board'],
+                T_base_camera_by_arm={arm: transform.tolist() for arm, transform in base_cameras.items()},
                 model_corners_m=mesh_landmarks(ASSET).tolist(), device_id=optics['device_id'],
                 focus=optics['focus'], floor_z_m=read(ASSET)['quality']['wall_thickness_m'])
 
@@ -82,19 +84,17 @@ def register(args):
         Tct = np.asarray(context['T_camera_table'])
         Tco = Tct @ np.asarray(result['T_table_object'])
         Twt = np.asarray(context['T_world_table'])
-        Twc = Twt @ np.linalg.inv(Tct)
         description = args.description.read_text()
-        from uwa_cell_gazebo.charuco_views import Chain
         registration = dict(transforms={arm: dict(parent_frame=arm+'_base_link',
-            child_frame='oak4_rgb_optical_frame', T_parent_child=(np.linalg.inv(
-                Chain(description, 'world', arm+'_base_link').forward({})) @ Twc).tolist())
-            for arm in ['right_front', 'right_rear']})
+            child_frame='oak4_rgb_optical_frame', T_parent_child=transform)
+            for arm, transform in context['T_base_camera_by_arm'].items()})
         binding = per_arm_camera_binding(description, registration, Tco)
         import carton_geometry, carton_geometry_agent, carton_hydrogen
         sources = [args.image, args.metadata, args.intrinsics, args.camera_session, args.description,
                    ASSET, ASSET.parent/read(ASSET)['visual_mesh'], Path(__file__),
                    Path(carton_geometry.__file__), Path(carton_geometry_agent.__file__), PROMPT,
                    Path(carton_hydrogen.__file__),
+                   Path(board_reference.__file__), board_reference.LAYOUT, board_reference.BASE_BINDINGS,
                    output/'geometry-context.json', output/'geometry-result.json']
         if args.rgbd_directory:
             import carton_depth_geometry

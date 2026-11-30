@@ -14,3 +14,4 @@
 - Abgrenzung zu parallelen Arbeiten:
   - `work/pro-board-right-rebond-20261130.md` (Codex) ist aktiv für das rechte PRO-Board auf Hardware. Keine Änderungen an PRO-Board-Dateien, Kalibrierungen, Kameras, N100-Diensten oder produktivem `setup/tasks/uwa_program_library/trajectory-catalog/`.
 - Geplante Dienstneustarts: keine (reine Offline-Planung + isolierte Gazebo-Prüfung Domain 64).
+

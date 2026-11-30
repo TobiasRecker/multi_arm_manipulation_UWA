@@ -96,3 +96,13 @@ def test_reference_accepts_full_new_right_id_range_and_rejects_foreign_ids():
     assert session.right_board_fit_ok(fit)
     fit['check_marker_ids'] = [84, 100]
     assert not session.right_board_fit_ok(fit)
+
+
+def test_carton_camera_transform_uses_each_registered_pro_board_binding():
+    current = hardware.require_current_bindings()['robots']
+    camera_board = np.array([[0., -1., 0., .31], [1., 0., 0., .22],
+                             [0., 0., 1., 1.4], [0., 0., 0., 1.]])
+    cameras = hardware.right_board_camera_by_arm(camera_board)
+    assert set(cameras) == {'right_front', 'right_rear'}
+    for arm, base_camera in cameras.items():
+        np.testing.assert_allclose(base_camera @ camera_board, current[arm]['T_base_board'], atol=1e-12)

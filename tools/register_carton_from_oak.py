@@ -12,6 +12,7 @@ import cv2,numpy as np,yaml
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 from carton_camera_session import validate_session
+import hardware_board_reference as board_reference
 from hardware_board_reference import board_config, require_current_bindings
 REPO=Path(__file__).resolve().parents[1];sys.path.insert(0,str(REPO/'uwa_cell_tasks'))
 from uwa_cell_tracking.core import TexturePose,estimate,PoseResult
@@ -163,9 +164,13 @@ def register(a):
     board_mode='current_full_board_fit';reference_check={}
     session_path = getattr(a, 'camera_session', None)
     session = None
+    base_cameras = None
     if session_path:
         session = validate_session(json.loads(session_path.read_text()), a.intrinsics, photo=photo)
-        Twc = Twb @ np.linalg.inv(np.asarray(session['T_camera_board']))
+        camera_board = np.asarray(session['T_camera_board'])
+        base_cameras = board_reference.right_board_camera_by_arm(camera_board)
+        Twc = Chain(description, 'world', 'right_front_base_link').forward({}) @ base_cameras['right_front']
+        Twb = Twc @ camera_board
         board_mode = 'stored_charuco_session'
         board_corners, brms = None, None
         reference_check = {key: session[key] for key in ('valid_from', 'valid_until', 'held_out_rms_px')}
@@ -292,10 +297,17 @@ def register(a):
         T=fits[0];spread=max(np.linalg.norm(t[:3,3]-T[:3,3])for t in fits);angular=max(np.rad2deg(Rotation.from_matrix(t[:3,:3]@T[:3,:3].T).magnitude())for t in fits);report.update(position_spread_m=float(spread),angle_spread_deg=float(angular))
         if spread>=.01 or angular>=2.:report['error']='Supported image hypotheses disagree'
         else:
-            registration=dict(transforms={arm:dict(parent_frame=arm+'_base_link',child_frame='oak4_rgb_optical_frame',T_parent_child=(np.linalg.inv(Chain(description,'world',arm+'_base_link').forward({}))@Twc).tolist())for arm in ['right_front','right_rear']})
+            if base_cameras is None:
+                base_cameras = {arm: np.linalg.inv(Chain(description, 'world', arm+'_base_link').forward({})) @ Twc
+                                for arm in ('right_front', 'right_rear')}
+            registration = dict(transforms={arm: dict(parent_frame=arm+'_base_link',
+                child_frame='oak4_rgb_optical_frame', T_parent_child=matrix.tolist())
+                for arm, matrix in base_cameras.items()})
             binding = per_arm_camera_binding(description, registration, Tcw @ T)
             validate_per_arm_binding(description, binding)
             sources = [a.image, a.metadata, a.intrinsics, a.description, a.reference, Path(__file__), *camera_sources]
+            if session:
+                sources.extend((Path(board_reference.__file__), board_reference.LAYOUT, board_reference.BASE_BINDINGS))
             if front_quad:
                 sources.append(asset)
             if verification_path:

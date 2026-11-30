@@ -25,18 +25,23 @@ def test_longer_reference_keeps_its_earlier_stop_when_a_later_group_is_blocked()
 
 
 def test_saved_prefixes_prefers_spatially_closest_carton_pose():
-    def pose(x, y, yaw_deg=0.):
+    def pose(cx, cy, yaw_deg=90.):
         c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
-        return [[c, -s, 0., x], [s, c, 0., y], [0., 0., 1., .9], [0., 0., 0., 1.]]
+        rot = np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
+        origin = np.array([cx, cy, .9]) - rot @ np.array([.202, .171, 0.])
+        mat = np.eye(4)
+        mat[:3, :3] = rot
+        mat[:3, 3] = origin
+        return mat.tolist()
 
-    far = dict(run_id='far', poses=[pose(.50, .30, 0.)])
-    near = dict(run_id='near', poses=[pose(.32, -.12, 5.)])
-    rotated = dict(run_id='rotated', poses=[pose(.30, -.10, 90.)])
+    far = dict(run_id='far', poses=[pose(.22, .00, 90.)])
+    near = dict(run_id='near', poses=[pose(.42, .00, 90.)])
+    rotated = dict(run_id='rotated', poses=[pose(.42, .00, 120.)])
     long_far = [dict(id='far-1', duration_s=40.), dict(id='far-2', duration_s=10.)]
     short_near = [dict(id='near-1', duration_s=15.), dict(id='near-2', duration_s=5.)]
     rot_group = [dict(id='rot-1', duration_s=30.)]
     candidates = [(far, {}, long_far, {}), (rotated, {}, rot_group, {}), (near, {}, short_near, {})]
-    attempts = reuse.saved_prefixes(candidates, target_pose=pose(.30, -.10, 0.))
+    attempts = reuse.saved_prefixes(candidates, target_pose=pose(.41, .01, 52.))
     assert [(ref['run_id'], duration) for duration, ref, _, _ in attempts] == [
         ('near', 20.), ('near', 15.), ('rotated', 30.), ('far', 50.), ('far', 40.)]
 

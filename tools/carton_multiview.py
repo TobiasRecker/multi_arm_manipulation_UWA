@@ -122,12 +122,13 @@ def accepted_binding(path, description):
 def projected_verification(view, world_pose, description, output):
     import cv2
     from uwa_cell_gazebo.charuco_views import Chain
+    from hardware_board_reference import right_board_camera_by_arm
 
     session = validate_session(read_json(Path(view['session'])), Path(view['intrinsics']),
                                photo=read_json(Path(view['metadata'])))
     optics = session['optics']
-    world_camera = Chain(description, 'world', 'right_charuco').forward({}) @ np.linalg.inv(
-        transform(session['T_camera_board']))
+    base_camera = right_board_camera_by_arm(session['T_camera_board'])['right_front']
+    world_camera = Chain(description, 'world', 'right_front_base_link').forward({}) @ base_camera
     camera_object = np.linalg.inv(world_camera) @ transform(world_pose)
     dimensions = read_json(Path(__file__).resolve().parents[1]/'uwa_cell_description/assets/carton_avocado_v1/asset.json')['dimensions_m']
     length, width, height = dimensions

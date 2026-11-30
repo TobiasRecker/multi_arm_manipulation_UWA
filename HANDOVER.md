@@ -1,5 +1,47 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Korrektur zur Kartonvorposition und PRO-Board-Anbindung, 30.11.2026
+
+Nutzer beanstandet die 1,327 m aus dem vorigen Lauf. Der Wert war eine
+berechnete Distanz von der rechten hinteren Basis zu Tool0 an der
+Vorposition und beruhte auf der nominalen `right_charuco`-Pose, obwohl
+die Kamerasitzung das eingemessene PRO-Board verwendete. Die Empfehlung
+zum Umstellen aufgrund dieses Werts ist zurückgenommen. Kartonmessung
+und Gegenkamera-Projektion verwenden lokal die eingemessene PRO-Beziehung
+je rechter Basis. Der aktive N100-Stand wurde nicht geändert.
+
+Neuauswertung derselben gespeicherten Bilder: USB-OAK besteht mit 1,179 mm,
+OAK4-Vorschlag liegt mit 10,888 mm weiter über der 10-mm-Grenze. Für rechts
+hinten liegt die Kartonmitte rechnerisch bei 0,760 m Basisabstand. Die
+passende 180°-Zuordnung der Stirnwände bei unveränderter physischer Lage
+ergibt 0,613 m zum Kontakt und 0,736 m zur Vorposition. Mit dem gespeicherten
+Vierarmstart ergibt sich eine im Modell geometrisch geprüfte simultane
+Hochanfahrt. Einfahrt abgelehnt: Die je Basis eingemessenen Kartonlagen
+fallen bei den nominalen Basispositionen im gemeinsamen Planungsmodell um
+rund 49 mm auseinander. Dadurch gibt es noch keine vollständig geprüfte
+Bahn oder Motion Review. Keine Hardware- oder Dienstzugriffe.
+[Distanzberechnung](../../setup/tasks/carton-pro-frame-correction-20261130/pregrasp-distance-comparison.json) · [Offline-Prüfung](../../setup/tasks/carton-pro-frame-correction-20261130/half-turn-plan/workflow.json)
+
+## Karton nach neuer PRO-Referenz vor der Bewegung geprüft, 30.11.2026
+
+Nutzerauftrag: Fortsetzung bis vor der ersten Bewegung. Beide PRO-
+Kamerasitzungen gültig. Aktuelle OAK4/USB-Nativbilder aufgenommen. Erster
+HQ-RGB-D-Versuch brach an der Stereo-Zeitzuordnung ab, Wiederholung
+bestand. OAK4-Kartonfit 11,020 mm Eckrest bei 10 mm Grenze. USB-OAK-
+Einzelfit 0,351 mm und OAK4-Bildbestätigung ergaben `single_confirmed`.
+Vollständige Belege unter `setup/tasks/carton-pre-motion-continuation-20261130/`.
+
+Rein lesender N100-Start unmittelbar vor der Offline-Neuplanung. Beide
+gespeicherten Karton-Anfahrten beginnen aus anderen Armstellungen.
+Rechts hinten keine kartesische IK-Lösung an der aktuellen Vorposition
+(1,327 m vom Sockel, null Lösungen in 24 Versuchen). Die fehlende
+`evidence.json` im Workflow ist der irreführende Folgefehler; Ursache in
+`plan/high-plan/failure.json`. Der reguläre Live-Vorabgleich meldet zudem
+eine abweichende Version von `tools/run_carton_cycle.py` auf N100.
+Offline-Vorbereitung ohne GUI-Zugriff, Ausführungsticket oder
+Arm-/Greiferbefehle. Eigene Ressourcen und Leases freigegeben.
+[Arbeitsnachweis](work/carton-pre-motion-continuation-20261130.md).
+
 ## Rechtes Board neu befestigt: erneute Einmessung abgeschlossen, 30.11.2026
 
 Nutzer berichtet, das rechte Board zunächst mit zwei Streifen steifen
@@ -54,6 +96,14 @@ vom regulären Verbraucher erfolgreich erneut geprüft.
 
 24gezielte Tests bestanden. Kamera-Leases nachweislich freigegeben,
 alle eigenen Hardware-/Datei-/Workflowansprüche ausdrücklich beendet.
+Abschließender Schutzstatus RUNNING mit vollständigen Kollisionsdaten,
+keinen Warnungen/Kollisionen und viermal `action_active=false`.
+Dienst-Invocation unverändert `efad200ea0a743deb8fd3a1e8f3d1e0d`, Modell
+unverändert `c7dddcf7d7e2fbd386526b1445e012b9c8a3376eda062107a64e0bb397a86b33`.
+Geöffnete Library-Instanz auf40523 erkennt neue Referenz als valid; ältere
+Parallelansicht auf43169 zeigt noch required. Keine fremden Fenster/Dienste
+dafür beendet. Gemeinsame Sitzungsdateien und reguläre aktuelle Verbraucher
+sind gültig.
 Ergebnisse `setup/calibration/pro_board_right_rebond_20261130/`:
 `registration-report.json`, `final-validation.json`, `session/`,
 `completion-status.json`, `final-protection-status.json`.
