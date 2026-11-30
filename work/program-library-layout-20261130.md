@@ -1,18 +1,21 @@
 # Program Library: Layout-Überarbeitung, Sidebar-Untermenüs & Karton-Videovorschau
 
 - **Agent:** Antigravity
-- **Status:** in Arbeit (30.11.2026, 13:54 AWST)
+- **Status:** abgeschlossen und freigegeben (30.11.2026, 14:35 AWST)
 - **Nutzerauftrag (30.11.2026):**
-  - Aufklappbare Untermenüs in der linken Navigationsleiste unter `Program library` (Programmliste) und `Asset Library` (Assetliste) für direkten Sprung ohne Rückweg.
-  - Platzsparenderes, übersichtlicheres Desktop-Layout für 2560×1440 (3-Spalten-Raster mit Gruppierung *Manipulation* / *Calibration & Scanning*, kompaktere Typografie/Abstände, Entfernung der doppelten Asset-Karte unten, entzerrte Detail- und Asset-Ansicht).
-  - Aussagekräftige kurze Endlos-Videovorschau statt statischem Bild bei `Supported carton grasp` (aus vorhandenem Gazebo-Video `setup/tasks/carton_video_20261124/uwa-carton-gazebo-2x.mp4`, modusabhängig Greif-Clip / Greif+Zeichnen-Clip, plus HTTP-Range-Auslieferung).
-- **Betroffene Dateien:**
+  - Aufklappbare Untermenüs in der linken Navigationsleiste unter `Program library` (Programmliste) und `Asset Library` (Assetliste + `+ New object scan`).
+  - Platzsparenderes Desktop-Layout für 2560×1440 (3-Spalten-Raster mit Gruppierung *Manipulation* / *Calibration & Scanning*, kompaktere Typografie/Abstände, Schrittvorschau in Textkarten, Entfernung der doppelten Asset-Karte unten, entzerrte Detail- und Asset-Ansicht).
+  - Kurze, lautlose Endlos-Videovorschau für `Supported carton grasp` / `Carton grasp and drawing air trial` aus `setup/tasks/carton_video_20261124/uwa-carton-gazebo-2x.mp4`, inkl. Posterbild, Pause/Play-Schalter, Detail-Controls und HTTP-Byte-Range-Unterstützung (`206`/`416`).
+- **Geänderte / ergänzte Dateien (alle wieder freigegeben):**
   - `scripts/skill_library/index.html`
   - `scripts/skill_library/styles.css`
   - `scripts/skill_library/app.js`
   - `scripts/skill_library/object-scan.js`
   - `scripts/skill_library_server.py`
-  - Neue statische Medien unter `output/videos/` (und ggf. Posterbild unter `output/images/`)
-  - Tests unter `uwa_cell_tasks/test/`
-- **Nicht berührt:** Keine N100-/ROS-/Gazebo-/Kamera-/Schutzdienste, keine laufenden `pro-board-*`-Dateien anderer Agenten.
-- **Geplante Prüfungen:** Bestehende Library-Pytests + neuer Range-/Static-Test, JS-Prüfung, visuelle Browserprüfung gegen isolierte lokale `skill_library_server.py`-Instanz bei 2560×1440 und schmalerer Breite.
+  - `output/videos/carton_grasp_preview.mp4` (7,75 s, 100 KB), `output/images/carton_grasp_poster.jpg`
+  - `output/videos/carton_air_trial_preview.mp4` (14,04 s, 178 KB), `output/images/carton_air_trial_poster.jpg`
+  - `uwa_cell_tasks/test/test_skill_library_media.py`
+- **Prüfnachweise:**
+  - `pytest` (29 Tests bestanden in 1,98 s: `test_skill_library_media.py`, `test_camera_library_program.py`, `test_multi_camera_library_program.py`, `test_object_scan_library.py`, `test_carton_library_reuse.py`).
+  - Visuelle Prüfung gegen isolierten lokalen `skill_library_server.py` per headless Google Chrome bei 2560×1440 (`#library`, `#program/carton-supported-v1`, `#assets`) und 1280×900 (`#library`): alle 6 Karten auf 2560×1440 ohne Scrollen sichtbar, Sidebar-Untermenüs und Statuspunkte aktiv, Video-Loop lädt und spielt ab (`0:00 / 0:07`), keine versteckte Banner-Lücke.
+- **Unberührt:** Keine N100-/ROS-/Gazebo-/Kamera-/Schutzdienste oder fremde `pro-board-*`-Dateien verändert. Hinweis: Ein bereits vor der Änderung geöffnetes `UWA Robot Power`-Browserfenster lädt das neue Layout per Reload (`F5`) bzw. beim nächsten Öffnen der Program Library (neue Videorouten greifen nach Neustart des lokalen Library-Servers).

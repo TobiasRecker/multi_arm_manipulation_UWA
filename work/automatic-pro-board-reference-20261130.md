@@ -1,7 +1,9 @@
 # Automatische Messreihe für die befestigten PRO-Boards
 
 - Status: Softwareanpassung und Offlineprüfung abgeschlossen,30.11.2026, Codex.
-  Konkrete reale Anfahrten und N100-Staging noch ausstehend.
+  Reale Folgearbeit inzwischen unter `work/pro-board-series-20261130.md`
+  abgeschlossen: beide41-Bild-Reihen und geprüftes Kandidatenpaket vorhanden.
+  Software-/Taskquellen und Hardware ausdrücklich wieder freigegeben.
 - Nutzer präzisiert: Arme fahren automatisch um die festen Tischboards;
   nicht die manuelle mobile Sechskamera-Aufnahme. OAK-Registrierung danach.
 - Nutzerhinweis: OAK4 könnte sich übers Wochenende gesetzt haben, thermische

@@ -1,9 +1,14 @@
 # Automatische PRO-Boardmessreihe
 
-- Status: linke Messreihe und Auswertung bestanden. Rechte vollständige
-  Folge vorbereitet/geprüft, erster Übergang wegen nativem STOPPED nicht
-  angefahren; spezifisches Ziel storniert. Warten auf separate Play-Freigabe,
-  30.11.2026,14:22 AWST, Codex. Auftrag: alles vorbereiten
+- Status: abgeschlossen für Aufnahme, Auswertung und geprüftes Kandidatenpaket.
+  Rechte Auswertung mit alten Optikwerten nicht bestanden; neue rechte
+  Optik aus derselben Messreihe separat qualifiziert.
+  30.11.2026, Codex. Hardware, Wrist-/OAK-Kameras, N100-Ausführungsworkflow
+  und Vierarmstellungen ausdrücklich wieder freigegeben. Kein aktives Ziel.
+  Eigene Quell-/Dokumentationsdateien, private Taskmodule, Kalibrierworkflow
+  und Hardware ausdrücklich freigegeben. Sitzungen/Kandidaten als benötigte
+  Ergebnisse erhalten; keine laufenden eigenen Rechenjobs oder Aufnahmen.
+  Auftrag: alles vorbereiten
   und nach nachgewiesenem Abschluss der parallelen N100-Schutzarbeiten
   beginnen. Keine weiteren Armbewegungen während dieser Arbeiten.
 - Start: erfolgreiche erste Sicht links hinten; Fokus406 fest,54Ecken.
@@ -15,6 +20,11 @@
   laut HANDOVER. Dienst allein als `active` reicht nicht als Fertigmeldung.
   Vor Start positiven Abschluss der Betriebsabnahme und tatsächlich aktive
   Runtime feststellen; neue Taskbindung daran erneut prüfen.
+
+Aktueller Parallelstand: N100-Abnahme erfolgreich abgeschlossen; Program-
+Library-Agent hat seine Dateien am30.11. um14:34 ausdrücklich freigegeben.
+Keine fremden Dateien, Dienste oder Hardware-Leases für die Fortsetzung
+übernommen. Eigene Quellen ausschließlich im bekannten Kalibriertask.
 - Nutzerfreigabe zum Start nach Abschluss gilt weiter. Keine erneute
   pauschale Rückfrage allein wegen Wartens; konkrete Pfade offline prüfen
   und normale aufgabenbezogene Review-/Startbindung erhalten.
@@ -125,3 +135,57 @@
   keine Stop-/Power-/Brake-/Load-Befehle. Vorher kein Ziel aktiv. Nach Play
   regulärer Iststartvergleich und erneute segmentweise Reviewbindung.
   Auswertung der rechten Reihe anschließend lokal aufROSmini vorgesehen.
+
+## Play ausdrücklich freigegeben und rechte Folge fortgesetzt
+
+- Nutzer bestätigt „ja bitte“ und nach der Unterbrechung erneut „bitte
+  weitermachen“. Dies gilt für den konkret angefragten Play-Schritt rechts
+  hinten und die unverändert geprüfte rechte Messreihe.
+- Vor Fortsetzung aktuelle vier Stellungen erneut gelesen. Größte Abweichung
+  zum geprüften Start0,00007296rad, alle vier ohne aktive Ziele; keine
+  globale Pause oder Kollisionsmeldung. Gebundene Review/SHA unverändert.
+- Nur `ros.urp` rechts hinten über vorhandenes `ur_bringup --review-*`
+  perPlay gestartet. Kein Stop, Power, Brake, Load oder Dienstneustart.
+  Reguläre Aufnahme erfolgreich angelaufen; erste Folgeaufnahmen54Ecken.
+- Aktive Revision `4a9c181e3870447cb3ee7741d4378985`, Ausführungskonsole auf
+  N100 `.../right-v1/restart-v3-console.log`. Vollständige Auswertung und
+  lokale Sicherung folgen nach Ende der Aufnahme. Bis dahin keine fremden
+  Armbewegungen in diesen geprüften Vierarmzustand hinein auslösen.
+
+## Abschluss und eigenständige rechte Optikqualifizierung
+
+- Rechte Folge nach dem einzigen freigegebenenPlay vollständig beendet:
+  erste Aufnahme plus40Folgeansichten,33Fit/8Prüfung,39–54Ecken pro Bild.
+  Ausführungsreview `4a9c181e3870447cb3ee7741d4378985` ist `done`.
+  Alle vier Controller ohne aktive Ziele, Kollisionsdaten verfügbar,
+  keine Konflikte oder Warnungen. Hardware und Kameras freigegeben.
+- `right-session/board_reference_result.json` ist der unveränderte Fehlfit
+  mit alten Optikwerten:0,858178px/10,179mm/0,617125°. Kein Ergebnis durch
+  Lockerung der1px/5mm/0,5°-Grenzen oder Bildausschluss passend gemacht.
+- Containerdiagnose `pro-board-optics-diagnostic-20261130-01` auf titanpc:
+  nur gespeicherte Eck-/Gelenkdaten, getrennte fit-/validation-Rollen.
+  Neue Intrinsics mit altem Hand-Auge-Wert:fehlgeschlagen. Alte Intrinsics
+  mit neuem Hand-Auge-Wert:bestanden,0,529951px/2,334618mm/0,095896°.
+  Neue Intrinsics plus neue Hand-Auge-Werte:bestanden,
+  0,280068px/1,534655mm/0,229958°. Alle33Fitbilder beibehalten, acht
+  unabhängige Prüfbilder nicht für Parameterschätzung verwendet.
+- Neue rechte Intrinsics: unabhängige Bildfehler0,112–0,214px. Hand-Auge-
+  Änderung relativ zum bisherigen Profil5,656mm und2,980°. Das ist ein
+  Parametervergleich; eine tatsächliche mechanische Bewegung der Kamera
+  oder eine Ursache der älteren Modellabweichung ist nicht nachgewiesen.
+- Geprüfter Kandidat `setup/calibration/pro_boards_20261130/right-recalibrated-optics-v1/`
+  enthält getrennte Intrinsics-, Hand-Auge- und Boardreferenzdateien.
+  Alle Originalbilder/-metadaten gegen die gespeicherten SHA256 geprüft;
+  alle41rechten Beobachtungen erhalten. Alte aktive Profile unverändert.
+- Vierarmige Boardzuordnung als `base_bindings_candidate_v1.json`,
+  Paketmanifest `reviewed_calibration_bundle_v1.json` im Kalibrierwurzelordner.
+  Bestehender Transfer über unveränderte adoptierte Basispaare verwendet.
+  Neuer Ergebnistyp `wrist_recalibrated_board_reference` verlangt getrennt
+  bestandene Optikprüfung und dokumentierte unabhängige Rollen; aktiviert
+  keine Profile.33gezielte Offline-Tests bestanden.
+- Eigene Dateien, Workflow, Kamera-/Roboterzugriff ausdrücklich freigegeben.
+  Keine eigenen laufenden Rechenjobs. Relevante Ergebnisse lokal und auf
+  N100 erhalten. Weitere Arbeit: rechtes geprüftes Wrist-Profil und beide
+  Boardzuordnungen übernehmen, anschließend neue OAK-Registrierung.
+  Dies ist ein separater Übernahmeschritt; aktuelles Paket bleibt
+  `validated_candidate_not_activated`, aktive PRO-Datei weiterhin pending.

@@ -111,11 +111,20 @@ function heading(title, description, back = null, headerActions = []) {
 
 function programPreviewMeta(program) {
   if (program.preview?.video) return program.preview;
-  if (program.id !== "carton-supported-v1") return null;
-  const isAir = /air trial/i.test(program.title || "");
-  return isAir
-    ? { video: "/assets/carton-air-trial.mp4", poster: "/assets/carton-air-trial-poster.jpg", caption: "Simulation · Grasp, turn & draw" }
-    : { video: "/assets/carton-grasp.mp4", poster: "/assets/carton-grasp-poster.jpg", caption: "Simulation · Two-arm grasp & lift" };
+  if (program.id === "carton-supported-v1") {
+    const isAir = /air trial/i.test(program.title || "");
+    return isAir
+      ? { video: "/assets/carton-air-trial.mp4", poster: "/assets/carton-air-trial-poster.jpg", caption: "Simulation · Grasp, turn & draw" }
+      : { video: "/assets/carton-grasp.mp4", poster: "/assets/carton-grasp-poster.jpg", caption: "Simulation · Two-arm grasp & lift" };
+  }
+  const byKind = {
+    return_to_home: { video: "/assets/return-home.mp4", poster: "/assets/return-home-poster.jpg", caption: "Simulation · Set down & return home" },
+    pen_grasp: { video: "/assets/pen-grasp.mp4", poster: "/assets/pen-grasp-poster.jpg", caption: "Simulation · Left-rear pen pickup" },
+    camera_calibration: { video: "/assets/oak-calibration.mp4", poster: "/assets/oak-calibration-poster.jpg", caption: "Simulation · Board pose reference" },
+    multi_camera_capture: { video: "/assets/multi-camera.mp4", poster: "/assets/multi-camera-poster.jpg", caption: "Simulation · 4-arm observation & board" },
+    object_scan: { video: "/assets/object-scan.mp4", poster: "/assets/object-scan-poster.jpg", caption: "Simulation · Multi-camera object scan" },
+  };
+  return byKind[program.kind] || null;
 }
 
 function cartonMedia(program, detailed = false) {
@@ -135,10 +144,14 @@ function cartonMedia(program, detailed = false) {
 
   const fallbackImage = () => {
     if (!figure.isConnected && !video.parentNode) return;
-    const img = element("img");
-    img.src = "/assets/carton.png";
-    img.alt = "Avocado carton on the worktable in the UWA cell model";
-    figure.replaceChildren(img, element("figcaption", "", "Cell model"));
+    if (program.id === "carton-supported-v1") {
+      const img = element("img");
+      img.src = "/assets/carton.png";
+      img.alt = "Avocado carton on the worktable in the UWA cell model";
+      figure.replaceChildren(img, element("figcaption", "", "Cell model"));
+    } else {
+      figure.remove();
+    }
   };
   video.addEventListener("error", fallbackImage, { once: true });
 
@@ -218,8 +231,8 @@ function programCardStatus(program) {
 }
 
 function groupedPrograms(programs) {
-  const manipulationOrder = ["carton-supported-v1", "pen-grasp-v1", "return-to-home-v1"];
-  const calibrationOrder = [cameraProgramId, "multi-camera-capture-v1", "object-scan-v1"];
+  const manipulationOrder = ["carton-supported-v1", "pen-left-rear-v1", "return-to-home-v1"];
+  const calibrationOrder = [cameraProgramId, "multi-camera-calibration-capture-v1", "object-scan-v1"];
   const rank = (order, id) => {
     const index = order.indexOf(id);
     return index === -1 ? 99 : index;

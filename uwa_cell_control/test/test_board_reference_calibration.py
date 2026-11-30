@@ -113,14 +113,21 @@ def test_fixed_optics_rejects_changed_focus(change):
     with pytest.raises(ValueError,match='fixed focus'):reference.fit_reference(metadata,records)
 
 
-def test_candidate_preserves_adopted_base_pair_and_is_never_automatically_active():
+@pytest.mark.parametrize('recalibrated_wrist',[False,True])
+def test_candidate_preserves_adopted_base_pair_and_is_never_automatically_active(recalibrated_wrist):
     metadata,records,_=synthetic_records()
     right=reference.fit_reference(metadata,records)
     left=deepcopy(right)
     left['robots']['left_rear']=left['robots'].pop('right_rear')
     adopted=REPO/'uwa_cell_description/config/calibration/hardware_20261118_base_fixed_v1/base_bindings.json'
+    if recalibrated_wrist:
+        right.update(purpose='wrist_recalibrated_board_reference',intrinsics_modified=True,handeye_modified=True)
+        with pytest.raises(ValueError,match='separately passed optics'):
+            reference.binding_candidate({'left':left,'right':right},adopted,DEFINITION)
+        right['wrist_recalibration']=dict(intrinsics_passed=True,handeye_passed=True,held_out_roles_preserved=True)
     candidate=reference.binding_candidate({'left':left,'right':right},adopted,DEFINITION)
     assert candidate['status']=='candidate_not_activated' and not candidate['activated']
+    assert ('right_rear' in candidate['wrist_optics_candidates']) is recalibrated_wrist
     import json
     old=json.loads(adopted.read_text())['robots']
     for side in ('left','right'):

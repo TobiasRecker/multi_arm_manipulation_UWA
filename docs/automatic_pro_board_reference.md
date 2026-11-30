@@ -64,12 +64,15 @@ ausgeführt; Board vollständig sichtbar,54Ecken bei640x480, Profilfokus406
 fest bestätigt. Diese Sichtbilder sind noch keine gelenkzugeordneten
 Fitbeobachtungen. Details in `work/pro-board-first-approach-20261130.md`.
 
-Fortschreibung: linke automatische41-Bild-Reihe samt unabhängigen Prüfungen
-bestanden, Sitzung `setup/calibration/pro_boards_20261130/left-session/`.
-Rechte Anfahrt und gesamte Folge geprüft; Start der Folge wartet nach
-nativem Programmende auf separat angefragtes DashboardPlay. Kein Ziel mehr
-aktiv. Aktueller Stand in `work/pro-board-series-20261130.md`; keine
-automatische Profilaktivierung oder OAK-Registrierung daraus ableiten.
+Fortschreibung: beide automatischen41-Bild-Reihen abgeschlossen. Links
+besteht die reine Boardlagenmessung mit den beibehaltenen Optikwerten.
+Rechts besteht dieser Ansatz nicht; eine separat geprüfte Neuberechnung
+der Intrinsics und Hand-Auge-Werte aus denselben33Fit-/8Prüfbildern besteht.
+Der alte Fehlfit bleibt erhalten. Geprüftes Paket:
+`setup/calibration/pro_boards_20261130/reviewed_calibration_bundle_v1.json`.
+Keine automatische Profilaktivierung oder OAK-Registrierung. Keine aktiven
+Fahrziele; Hardware/Kameras und Taskquellen ausdrücklich freigegeben.
+Aktueller Stand in `work/pro-board-series-20261130.md`.
 
 1. Zunächst links hinten, danach rechts hinten. Aktuelle Gelenke und
    tatsächliche Szene aufnehmen. Alte Fahrwege ersetzen keine neue

@@ -1,6 +1,44 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
-## PRO-Boardmessung nach N100-Abnahme gestartet, 30.11.2026
+## Program Library: Desktop-Layout (2560×1440), Sidebar-Untermenüs & Karton-Videovorschau, 30.11.2026
+
+- Auf Nutzerwunsch die Web-Oberfläche der Program Library überarbeitet
+  (`scripts/skill_library/index.html`, `styles.css`, `app.js`, `object-scan.js`,
+  `scripts/skill_library_server.py`); englische Oberfläche und hoher Kontrast
+  beibehalten.
+- **Linke Navigationsleiste:** Aufklappbare Untermenüs unter `Program library`
+  (alle 6 Programme mit aktivem Highlight und Statuspunkt für laufendes Programm
+  bzw. Kamerareferenz) und `Asset Library` (gespeicherte Asset-Entwürfe plus
+  `+ New object scan`). Der aktive Bereich öffnet automatisch; per Klick auf
+  Titel oder Pfeil lässt sich die Liste jederzeit ein-/ausklappen. Redundante
+  Asset-Karte am unteren Ende der Hauptübersicht entfernt.
+- **Kompaktes Desktop-Raster für 2560×1440:** Inhaltsbreite auf `128rem` erhöht,
+  kompakte Typografie/Abstände, 3-Spalten-Raster in zwei Gruppen (*Manipulation*
+  und *Calibration & Scanning*). Alle 6 Kacheln passen auf 2560×1440 ohne Scrollen
+  auf einen Bildschirm; Textkacheln zeigen die ersten Programmschritte direkt als
+  Vorschau. Detailansicht und Asset Library nutzen die breitere Fläche ebenfalls.
+- **Videovorschau statt statischem Kartonbild:** Aus dem vorhandenen Gazebo-Video
+  `setup/tasks/carton_video_20261124/uwa-carton-gazebo-2x.mp4` zwei kompakte
+  H.264-Loops mit Posterbild erzeugt (`output/videos/carton_grasp_preview.mp4`,
+  7,75 s / ~100 KB; `output/videos/carton_air_trial_preview.mp4`, 14,04 s /
+  ~178 KB; Poster unter `output/images/carton_*_poster.jpg`). In
+  `scripts/skill_library_server.py` HTTP-Byte-Range-Auslieferung (`206` / `416`,
+  `Accept-Ranges: bytes`) ergänzt und modusabhängige `preview`-Metadaten im
+  Katalog hinterlegt. Auf der Übersichtskarte läuft der Loop stumm mit
+  `Pause`/`Play`-Knopf (respektiert `prefers-reduced-motion`, Rückfall auf
+  `carton.png` bei Altserver), in der Detailansicht mit Videosteuerung.
+- **Prüfnachweise:** 29 Offline-Pytests bestanden (`test_skill_library_media.py`,
+  `test_camera_library_program.py`, `test_multi_camera_library_program.py`,
+  `test_object_scan_library.py`, `test_carton_library_reuse.py`). Isolierte
+  Headless-Chrome-Prüfung bei 2560×1440 und 1280×900 bestanden (DOM-Prüfung und
+  Screenshots für `#library`, `#program/carton-supported-v1`, `#assets`; laufende
+  Videowiedergabe im Browser bestätigt). Keine ROS-/N100-/Kamera-/Schutzdienste
+  verändert. Hinweis: Falls **UWA Robot Power** bereits einen älteren
+  Library-Server offen hält, greifen neue Server-Videorouten nach erneutem Öffnen
+  der Library (Frontend-Dateien greifen per Browser-Reload).
+  [Aufgabenprotokoll](work/program-library-layout-20261130.md).
+
+## PRO-Boardmessungen abgeschlossen, geprüfter Kandidat, 30.11.2026
 
 Nutzer beauftragt vollständige Vorbereitung und Start nach Abschluss der
 parallelen N100-Schutzarbeiten. Positive reale Abnahme und aktive Runtime
@@ -29,11 +67,41 @@ oder Warnhinweis des Kollisionsdienstes, Daten vollständig.
 Das noch vorgemerkte Ziel gezielt per UUID storniert und `action_active=false`
 für alle vier Arme bestätigt. Kein DashboardStop/Play oder Dienstwechsel
 durch diese Diagnose. Separate Nutzerfreigabe ausschließlich für Play des
-bereits geladenen `ros.urp` rechts hinten angefragt; noch ausstehend.
-Konkrete Fortsetzungsreview `4a9c181e3870447cb3ee7741d4378985` ist vorbereitet,
-**PRO right board: loaded-program Play and 40 checked views**. Keine aktiven
-Fahrziele. Kein automatischer Rückweg, keine OAK-Pose verwendet, unveränderte
-Basisanbindungen/Intrinsics/Hand-Auge. Linkes Ergebnis vollständig erhalten.
+bereits geladenen `ros.urp` rechts hinten inzwischen ausdrücklich erteilt.
+Konkrete Fortsetzungsreview `4a9c181e3870447cb3ee7741d4378985`,
+**PRO right board: loaded-program Play and 40 checked views**, erfolgreich
+beendet. Ausdrückliche Nutzerfreigabe für Play und Fortsetzung erhalten.
+Nach erneuter Startprüfung rechts nur einmal `play` gesendet; Bericht
+bestätigt ROS READY. Anschließend alle40Folgeansichten aufgenommen,
+insgesamt41akzeptierte Bilder mit33Fit-/8Prüfrollen. Hardware/Kameras und
+N100-Aufnahmeworkflow ausdrücklich freigegeben, alle vier ohne aktive Ziele.
+
+Rechter Boardfit mit bisherigen Wrist-Werten besteht nicht: Prüfmedian
+0,858178px, Positions-RMS10,179mm (>5mm), Winkel-RMS0,617125° (>0,5°).
+Dieser Fehlfit bleibt unverändert erhalten. Offline-Diagnose auf titanpc
+mit allen41Beobachtungen und unveränderten Fit-/Prüfrollen: vollständige
+rechte Intrinsics-/Hand-Auge-Neuberechnung besteht, Prüfmedian0,280068px,
+Positions-RMS1,534655mm, Winkel-RMS0,229958°. Kein Bild ausgeschlossen.
+Reine Hand-Auge-Neuberechnung mit alten Intrinsics besteht ebenfalls,
+jedoch mit höherem Bild-/Positionsfehler. Nur neue Intrinsics bei altem
+Hand-Auge-Wert bestehen nicht. Physische Ursache der Abweichung offen;
+kein Befund gegen die übernommenen Basisanbindungen.
+
+Geprüfter Kandidat unter
+`setup/calibration/pro_boards_20261130/reviewed_calibration_bundle_v1.json`.
+Rechte neue Optik in `right-recalibrated-optics-v1/`, gemeinsame vierarmige
+Boardzuordnung `base_bindings_candidate_v1.json`. Front-Anbindungen über
+unveränderte übernommene Front/Rear-Relationen übertragen. Alle ursprünglichen
+Eingabehashes geprüft. Rechte Hand-Auge-Korrektur gegenüber bisherigem
+Profil:5,656mm/2,980°; Intrinsics ebenfalls neu. Werte sind Kandidaten,
+noch nicht als aktive Wrist-/Boardprofile übernommen. Reguläre PRO-Datei
+bleibt bis zur Übernahme `pending_reference_transfer`; keine OAK-Sitzung
+veröffentlicht. Aktive Schutz-/Treiber-/Basisquellen unverändert.
+
+33gezielte Offline-Tests bestanden, einschließlich Übertragungsinvarianz,
+Pflicht zu getrennt bestandener Optikprüfung und fehlender automatischer
+Aktivierung. Noch offen: Kandidaten in aktive Kameraprofile und PRO-
+Boardzuordnung übernehmen; danach OAK4-/USB-OAK-Registrierung.
 [Aktueller Arbeitsstand](work/pro-board-series-20261130.md).
 
 ## Automatisches Gerüst für PRO-Boardanbindung angepasst, 30.11.2026

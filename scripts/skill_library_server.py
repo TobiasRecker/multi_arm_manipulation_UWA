@@ -41,6 +41,16 @@ STATIC = {
     "/assets/carton-grasp-poster.jpg": (ROOT / "output/images/carton_grasp_poster.jpg", "image/jpeg"),
     "/assets/carton-air-trial.mp4": (ROOT / "output/videos/carton_air_trial_preview.mp4", "video/mp4"),
     "/assets/carton-air-trial-poster.jpg": (ROOT / "output/images/carton_air_trial_poster.jpg", "image/jpeg"),
+    "/assets/return-home.mp4": (ROOT / "output/videos/return_home_preview.mp4", "video/mp4"),
+    "/assets/return-home-poster.jpg": (ROOT / "output/images/return_home_poster.jpg", "image/jpeg"),
+    "/assets/pen-grasp.mp4": (ROOT / "output/videos/pen_grasp_preview.mp4", "video/mp4"),
+    "/assets/pen-grasp-poster.jpg": (ROOT / "output/images/pen_grasp_poster.jpg", "image/jpeg"),
+    "/assets/oak-calibration.mp4": (ROOT / "output/videos/oak_calibration_preview.mp4", "video/mp4"),
+    "/assets/oak-calibration-poster.jpg": (ROOT / "output/images/oak_calibration_poster.jpg", "image/jpeg"),
+    "/assets/multi-camera.mp4": (ROOT / "output/videos/multi_camera_preview.mp4", "video/mp4"),
+    "/assets/multi-camera-poster.jpg": (ROOT / "output/images/multi_camera_poster.jpg", "image/jpeg"),
+    "/assets/object-scan.mp4": (ROOT / "output/videos/object_scan_preview.mp4", "video/mp4"),
+    "/assets/object-scan-poster.jpg": (ROOT / "output/images/object_scan_poster.jpg", "image/jpeg"),
 }
 STAGES = [
     {"id": "snapshot", "title": "Read the robot state", "description": "Read the joints and grippers on the N100 and check readiness on ROSmini."},
@@ -170,6 +180,8 @@ class Runs:
         calibration = dict(id=CAMERA_PROGRAM, kind="camera_calibration", title="OAK camera calibration",
             description="Measure separate OAK4 and configured OAK Pro references from the right table board. Each reference lasts 12 hours from its own capture.",
             object="Right table ChArUco board", arms=[], device="Ethernet OAK4 · N100 OAK Pro", stages=CAMERA_STAGES,
+            preview=dict(video="/assets/oak-calibration.mp4", poster="/assets/oak-calibration-poster.jpg",
+                         caption="Simulation · Board pose reference"),
             demo_available=False, live_available=False, **camera)
         latest = max((path for path in self.directory.glob("*/run.json") if RUN_ID.fullmatch(path.parent.name)),
                      key=lambda path: path.stat().st_mtime, default=None)
@@ -178,6 +190,8 @@ class Runs:
             object='Mobile A4 ChArUco board', arms=['Left front', 'Left rear', 'Right front', 'Right rear'],
             device='Four wrists · Ethernet OAK4 · N100 USB OAK', setup_available=self.live_config is not None,
             gui_available=True, demo_available=False, live_available=False,
+            preview=dict(video='/assets/multi-camera.mp4', poster='/assets/multi-camera-poster.jpg',
+                         caption='Simulation · 4-arm observation & board'),
             stages=[dict(id='snapshot', title='Read the current start', description='Use fresh N100 joint states. Prepare unloaded arms and release the work area in UWA Robot Power first.'),
                 dict(id='planning', title='Plan and check the approach', description='Plan new paths to the saved observation goals on ROSmini. Task command cap: 0.09 rad/s.'),
                 dict(id='positioning', title='Position the four arms', description='Move left front, left rear, right front and right rear in sequence with the existing N100 protection.'),
@@ -186,6 +200,8 @@ class Runs:
             description='Locate the two 30 mm markers with OAK Pro/OpenCV, use Gemini as a fallback, then plan the left rear arm to grasp and lift the pen.',
             object='COS pen and keyed holder', arms=['Left rear'], device='N100 OAK Pro',
             demo_available=False, camera_program=CAMERA_PROGRAM,
+            preview=dict(video='/assets/pen-grasp.mp4', poster='/assets/pen-grasp-poster.jpg',
+                         caption='Simulation · Left-rear pen pickup'),
             stages=[dict(id='snapshot', title='Read the current start', description='Use the current N100 four-arm model and released work area.'),
                 dict(id='capture', title='Capture the pen', description='Acquire a fresh native OAK Pro image; keep the pen fully seated.'),
                 dict(id='registration', title='Locate both markers', description='Measure ID 97 on top and ID 96 on the side. Gemini may suggest a crop; OpenCV determines the metric pose.'),
@@ -193,8 +209,13 @@ class Runs:
                 dict(id='motion_review', title='Review and enter', description='Review the new left-rear motion in UWA Robot Power. Open the gripper at the pregrasp pose, then enter vertically.'),
                 dict(id='contact_review', title='Inspect, grasp and lift', description='Review a fresh open-entry photo, then close the left-rear gripper, lift vertically and hold.')],
             **pen_availability(self.live_config is not None))
-        home = home_catalog(self.directory, self.live_config is not None)
-        return dict(programs=[calibration, multi_camera, program, pen, home, scan_catalog()],
+        home = dict(home_catalog(self.directory, self.live_config is not None),
+                    preview=dict(video='/assets/return-home.mp4', poster='/assets/return-home-poster.jpg',
+                                 caption='Simulation · Set down & return home'))
+        scan = dict(scan_catalog(),
+                    preview=dict(video='/assets/object-scan.mp4', poster='/assets/object-scan-poster.jpg',
+                                 caption='Simulation · Multi-camera object scan'))
+        return dict(programs=[calibration, multi_camera, program, pen, home, scan],
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),

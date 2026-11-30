@@ -173,14 +173,21 @@ def binding_candidate(results, adopted_path, definition):
     adopted=json.loads(adopted_path.read_text())
     if adopted.get('status')!='fixed_user_accepted':
         raise ValueError('The existing physical base pairs must remain adopted')
-    poses={}
+    poses={};optics_updates={}
     for side in ('left','right'):
         rid=side+'_rear';result=results[side]
         validate_result(result)
-        if (result.get('purpose')!='fixed_optics_board_reference'
+        if (result.get('purpose') not in ('fixed_optics_board_reference','wrist_recalibrated_board_reference')
                 or result.get('board_definition_sha256')!=board_hash
                 or set(result['robots'])!={rid}):
             raise ValueError('Each result must match the PRO definition and its own rear arm')
+        if result['purpose']=='wrist_recalibrated_board_reference':
+            evidence=result.get('wrist_recalibration',{})
+            if (evidence.get('intrinsics_passed') is not True or evidence.get('handeye_passed') is not True
+                    or evidence.get('held_out_roles_preserved') is not True
+                    or not result.get('intrinsics_modified') or not result.get('handeye_modified')):
+                raise ValueError('Recalibrated wrist reference needs separately passed optics and held-out evidence')
+            optics_updates[rid]=deepcopy(evidence)
         measured=rigid(result['robots'][rid]['T_base_board'])
         old_rear=rigid(adopted['robots'][rid]['T_base_board'])
         for arm in (side+'_front',rid):
@@ -194,4 +201,5 @@ def binding_candidate(results, adopted_path, definition):
         adopted_reference_sha256=hashlib.sha256(adopted_path.read_bytes()).hexdigest(),
         robots=poses,source_results_sha256={side:hashlib.sha256(json.dumps(result,
             sort_keys=True,separators=(',',':')).encode()).hexdigest() for side,result in results.items()},
-        external_camera_used=False,activated=False)
+        wrist_optics_candidates=optics_updates,
+        physical_base_bindings_changed=False,external_camera_used=False,activated=False)
