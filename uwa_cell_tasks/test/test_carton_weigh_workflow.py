@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
 import run_carton_cycle as cycle
+import carton_weigh_phase as weigh_phase
 
 
 def setup_case(tmp_path,monkeypatch,fail=None):
@@ -41,6 +42,8 @@ def setup_case(tmp_path,monkeypatch,fail=None):
         export=lambda identifier:dict(preview=dict(start={},groups=[],duration_s=0)))
     monkeypatch.setattr(cycle,'entry_photo',lambda *args:dict(original_sha256='photo'))
     monkeypatch.setattr(cycle,'requested_program_starts',lambda *args:[])
+    monkeypatch.setattr(weigh_phase, 'checked_plan', lambda directory, profile: (
+        cycle.read_json(directory/'proof.json'), cycle.read_json(directory/'review.json'), None))
     # New lift must request an explicit high-risk review regardless of old contact trust.
     monkeypatch.setattr(cycle,'assess_library_step',lambda *args,**kw:pytest.fail('New lift inherited old contact risk'))
     args=SimpleNamespace(entry_image=None,entry_metadata=None,start_ros_programs=False,risk=None,
@@ -90,6 +93,26 @@ def test_changed_lift_is_rejected_before_reference_or_grasp(tmp_path,monkeypatch
     (tmp_path/'weigh-plan/review.json').write_text('{}')
     with pytest.raises(ValueError,match='changed since'):cycle.close_after_entry(flow,args,store)
     assert not calls
+
+
+@pytest.mark.parametrize('changed_on', [1, 2])
+def test_stale_weigh_source_blocks_before_any_gripper_command(tmp_path, monkeypatch, changed_on):
+    flow, args, store, calls, approvals = setup_case(tmp_path, monkeypatch)
+    original = weigh_phase.checked_plan
+    checks = 0
+
+    def check(directory, profile):
+        nonlocal checks
+        checks += 1
+        if checks == changed_on:
+            raise ValueError('Weighing source changed: prepare_carton_weigh.py')
+        return original(directory, profile)
+
+    monkeypatch.setattr(weigh_phase, 'checked_plan', check)
+    with pytest.raises(ValueError, match='Weighing source changed'):
+        cycle.close_after_entry(flow, args, store)
+    assert calls == ([] if changed_on == 1 else ['force_reference'])
+    assert len(approvals) == changed_on - 1
 
 
 @pytest.mark.parametrize('offset,thickness,relative_tilt,expected',[

@@ -27,6 +27,7 @@ from execute_calibration_observation_motion import checked_plans,follow_frozen
 
 TASK='pen_holder_grasp'
 ARM='left_rear'
+_DEFAULT_HARDWARE_PROBLEM=HardwareProblem
 
 
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -140,7 +141,11 @@ def run(args):
     if not(np.isclose(joint,sequence['command_velocity_limit_rad_s']) and np.isclose(tcp,sequence['tcp_limit_m_s'])):
         raise ValueError('Active command limits changed since pen planning')
     first=plans[0]
-    problem=HardwareProblem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
+    if minimal_enabled() and HardwareProblem is _DEFAULT_HARDWARE_PROBLEM:
+        from lightweight_hardware_model import lightweight_hardware_problem
+        problem=lightweight_hardware_problem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
+    else:
+        problem=HardwareProblem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
     for plan in plans:
         if (problem.binding!=plan['hardware_binding'] or problem.spheres.geometry.assets!=plan['mesh_sha256']
                 or problem.cfg!=plan['config']):raise ValueError('Active model changed since pen planning')

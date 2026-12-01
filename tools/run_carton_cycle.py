@@ -709,6 +709,16 @@ def approach(flow, args, store):
                        entry_state_sha256=digest((out/"entry/result.json").read_bytes()))
 
 
+def checked_contact_lift(weigh, profile):
+    from carton_weigh_phase import checked_plan
+
+    directory = Path(weigh['path'])
+    if file_sha256(directory/'review.json') != weigh['review_sha256']:
+        raise ValueError('Weigh lift changed since approach review')
+    proof, lift, _ = checked_plan(directory, profile)
+    return directory, proof, lift
+
+
 def close_after_entry(flow, args, store):
     out = flow.out
     state_path = out/"entry/result.json"
@@ -738,11 +748,7 @@ def close_after_entry(flow, args, store):
                 arms=["right_front","right_rear"], requires_area=True)
     weigh = flow.report.get("weigh_plan")
     if weigh:
-        directory = Path(weigh['path'])
-        if file_sha256(directory/'review.json') != weigh['review_sha256']:
-            raise ValueError('Weigh lift changed since approach review')
-        lift = read_json(directory/'review.json')
-        proof = read_json(directory/'proof.json')
+        directory, proof, lift = checked_contact_lift(weigh, args.config)
         actual_start = preview['start']
         if (set(proof['start']) != set(actual_start) or
                 any(abs(proof['start'][j]-q) > .001 for j,q in actual_start.items())):
@@ -770,6 +776,7 @@ def close_after_entry(flow, args, store):
                 if ref_dir.exists():
                     shutil.rmtree(ref_dir)
                 flow.phase('force_reference','carton_weigh_phase.py','reference','--output',ref_dir)
+            checked_contact_lift(weigh, args.config)
         flow.phase("close", "carton_gripper_phase.py", "close", "--state", state_path, "--output", out/"grasp",
                    "--execute", "--visual-confirmed", "--review-id", identifier,
                    "--review-image-sha256", image["original_sha256"],

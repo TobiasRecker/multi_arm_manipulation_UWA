@@ -11,12 +11,20 @@
 
   <link name="world"/>
 
-  <xacro:macro name="box" params="name parent xyz size mass color">
+  <xacro:macro name="box" params="name parent xyz size mass color visual_height:=0 visual_z:=0 right_edge_mount:=false">
     <link name="${name}">
       <visual>
-        <geometry><box size="${size[0]} ${size[1]} ${size[2]}"/></geometry>
+        <xacro:if value="${visual_z != 0}"><origin xyz="0 0 ${visual_z}"/></xacro:if>
+        <geometry><box size="${size[0]} ${size[1]} ${visual_height or size[2]}"/></geometry>
         <material name="${name}_material"><color rgba="${color}"/></material>
       </visual>
+      <xacro:if value="${right_edge_mount}">
+        <visual name="right_table_mount">
+          <!-- CAD origin is at the edge on the tabletop, +X towards the table. -->
+          <origin xyz="${size[0]/2} 0 ${size[2]/2}" rpy="0 0 ${pi}"/>
+          <geometry><mesh filename="package://uwa_cell_description/assets/right_table_mount/assembly.dae"/></geometry>
+        </visual>
+      </xacro:if>
       <collision><geometry><box size="${size[0]} ${size[1]} ${size[2]}"/></geometry></collision>
       <inertial>
         <mass value="${mass}"/>
@@ -32,6 +40,10 @@
   </xacro:macro>
 
   <xacro:macro name="table" params="id t">
+    <xacro:property name="right_edge_mount" value="${id == 'right' and bool(cfg.get('physical_geometry'))}"/>
+    <!-- Show the as-built 35 mm right tabletop while retaining the audited collision plate. -->
+    <xacro:property name="visual_top" value="${0.035 if right_edge_mount else t['top_thickness']}"/>
+    <xacro:property name="visual_delta" value="${t['top_thickness']-visual_top}"/>
     <link name="${id}_table_frame"/>
     <joint name="world_to_${id}_table" type="fixed">
       <parent link="world"/><child link="${id}_table_frame"/>
@@ -45,18 +57,23 @@
     </joint>
     <xacro:box name="${id}_table_plate" parent="${id}_table_top"
       xyz="${[0,0,-t['top_thickness']/2]}"
-      size="${[t['width'],t['length'],t['top_thickness']]}" mass="40" color="0.65 0.69 0.72 1"/>
+      size="${[t['width'],t['length'],t['top_thickness']]}" mass="40" color="0.65 0.69 0.72 1"
+      visual_height="${visual_top}" visual_z="${visual_delta/2}" right_edge_mount="${right_edge_mount}"/>
     <xacro:property name="leg_h" value="${t['height']-t['top_thickness']}"/>
     <xacro:property name="leg_x" value="${(t['width']-t['leg_width'])/2}"/>
     <xacro:property name="leg_y" value="${(t['length']-t['leg_width'])/2}"/>
     <xacro:box name="${id}_leg_fl" parent="${id}_table_frame" xyz="${[-leg_x,-leg_y,leg_h/2]}"
-      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"/>
+      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"
+      visual_height="${leg_h+visual_delta}" visual_z="${visual_delta/2}"/>
     <xacro:box name="${id}_leg_fr" parent="${id}_table_frame" xyz="${[leg_x,-leg_y,leg_h/2]}"
-      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"/>
+      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"
+      visual_height="${leg_h+visual_delta}" visual_z="${visual_delta/2}"/>
     <xacro:box name="${id}_leg_rl" parent="${id}_table_frame" xyz="${[-leg_x,leg_y,leg_h/2]}"
-      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"/>
+      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"
+      visual_height="${leg_h+visual_delta}" visual_z="${visual_delta/2}"/>
     <xacro:box name="${id}_leg_rr" parent="${id}_table_frame" xyz="${[leg_x,leg_y,leg_h/2]}"
-      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"/>
+      size="${[t['leg_width'],t['leg_width'],leg_h]}" mass="5" color="0.22 0.25 0.28 1"
+      visual_height="${leg_h+visual_delta}" visual_z="${visual_delta/2}"/>
   </xacro:macro>
 
   <xacro:macro name="arm" params="id r">

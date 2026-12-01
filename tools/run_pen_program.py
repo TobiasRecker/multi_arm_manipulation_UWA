@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Library program: OAK Pro/OpenCV, Gemini ROI fallback, checked left-rear pen pickup."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,7 +44,9 @@ def capture(camera,out,name):
     folder=out/(name+'-photo');folder.mkdir()
     began=datetime.now(timezone.utc).isoformat()
     image,raw=camera.capture(folder)
-    target=folder/'standard.png';shutil.copyfile(image,target)
+    target=folder/'standard.png'
+    try:os.link(image,target)
+    except OSError:shutil.copyfile(image,target)
     report=dict(success=True,mode='standard',source='fixed_focus_single_capture',camera_kind='oak_usb',
         device_id=raw['device_id'],started_at=began,finished_at=datetime.now(timezone.utc).isoformat(),
         standard=dict(raw['photo'],path='standard.png'),raw_metadata='native/metadata.json')
@@ -72,6 +76,10 @@ def upload(remote,local,log,recursive=False):
     return logged_command(['/usr/bin/scp',*SSH_OPTIONS,*(['-r'] if recursive else []),local,remote_location(remote)],log,100)
 
 
+def upload_files(remote_dir,local_files,log):
+    return logged_command(['/usr/bin/scp',*SSH_OPTIONS,*local_files,remote_location(remote_dir)],log,100)
+
+
 def download(remote,destination,log):
     return logged_command(['/usr/bin/scp',*SSH_OPTIONS,'-r',remote_location(remote),destination],log,100)
 
@@ -79,12 +87,14 @@ def download(remote,destination,log):
 def observe(progress,remote):
     out=progress.output
     helper=REPO/'tools/observe_calibration_start.py'
+    lightweight=REPO/'tools/lightweight_hardware_model.py'
     logged_command(n100('mkdir -p -- "$1"',remote),out/'remote-directory.log',15)
-    upload(remote+'/observe_calibration_start.py',helper,out/'upload-observer.log')
+    upload_files(remote+'/',[helper,lightweight],out/'upload-observer.log')
     command=n100('''test "$(sha256sum "$1/observe_calibration_start.py" | cut -d ' ' -f 1)" = "$2"
+test "$(sha256sum "$1/lightweight_hardware_model.py" | cut -d ' ' -f 1)" = "$3"
 source src/multi_arm_manipulation_UWA/scripts/control_env.bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 "$1/observe_calibration_start.py" --output "$PWD/$1/observation"
-''',remote,hashlib.sha256(helper.read_bytes()).hexdigest())
+''',remote,hashlib.sha256(helper.read_bytes()).hexdigest(),hashlib.sha256(lightweight.read_bytes()).hexdigest())
     logged_command(command,out/'observation.log',60)
     download(remote+'/observation',out,out/'download-observation.log')
     return out/'observation'
@@ -138,25 +148,36 @@ def run(mode,progress):
     (out/'intrinsics.json').write_bytes(camera_config['intrinsics'].read_bytes())
     remote='setup/tasks/pen-grasp/'+out.name
     observation=None
-    if mode!='inspect':
+    obs_pool=ThreadPoolExecutor(max_workers=1) if mode!='inspect' else None
+    obs_future=None
+    if obs_pool is not None:
         progress.update('snapshot','Reading the current four-arm start and the active N100 model; no robot commands.')
-        observation=observe(progress,remote)
-    sys.path.insert(0,str(REPO/'uwa_cell_control'))
+        obs_future=obs_pool.submit(observe,progress,remote)
+    control_path=str(REPO/'uwa_cell_control')
+    if control_path not in sys.path:sys.path.append(control_path)
     from uwa_cell_control.n100_usb_camera import N100UsbCamera
     camera=N100UsbCamera(WORKSPACE,out/'camera-transport',camera_config['focus'])
     try:
-        progress.update('capture','Capturing a fresh native OAK Pro image with the two 30 mm pen markers.')
-        camera.start()
-        wait_camera(camera)
-        photo=capture(camera,out,'initial')
+        try:
+            progress.update('capture','Capturing a fresh native OAK Pro image with the two 30 mm pen markers.')
+            camera.start()
+            wait_camera(camera)
+            photo=capture(camera,out,'initial')
+            if obs_future is not None:
+                observation=obs_future.result()
+        finally:
+            if obs_pool is not None:
+                obs_pool.shutdown(wait=True)
         progress.update('registration','OpenCV measures markers 97 and 96; Gemini may guide a second native ROI measurement.')
         command=offline_tool('prepare_pen_grasp.py','--definition',out/'definition.json',
             '--camera',out/'intrinsics.json','--session',out/'camera-session.json','--image',photo/'standard.png','--output',out/'plans')
         if mode=='inspect':command+=['--inspect-only']
         else:
             snapshot=json.loads((observation/'snapshot.json').read_text())
-            # Shared speed is read from the same review store on the N100.
-            speed=json.loads(logged_command(n100('''source src/multi_arm_manipulation_UWA/scripts/control_env.bash
+            speed=snapshot.get('speed_percent')
+            if speed is None:
+                # Shared speed is read from the same review store on the N100.
+                speed=json.loads(logged_command(n100('''source src/multi_arm_manipulation_UWA/scripts/control_env.bash
 /usr/bin/python3 -c 'import json; from uwa_cell_tasks.motion_review import ReviewStore; print(json.dumps(ReviewStore().status()))'
 '''),out/'review-status.log',20))['settings']['speed_percent']
             command+=['--snapshot',observation/'snapshot.json','--context',observation/'model-context.json','--tcp-cap',.25*speed/100]
@@ -174,11 +195,18 @@ def run(mode,progress):
         sequence_sha=hashlib.sha256((out/'plans/sequence.json').read_bytes()).hexdigest()
         files={'execute_pen_grasp.py':REPO/'tools/execute_pen_grasp.py',
                'execute_calibration_observation_motion.py':REPO/'tools/execute_calibration_observation_motion.py',
+               'lightweight_hardware_model.py':REPO/'tools/lightweight_hardware_model.py',
                'pen_review_store.py':REPO/'uwa_cell_tasks/uwa_cell_tasks/motion_review.py'}
-        for name,path in files.items():upload(remote+'/'+name,path,out/('upload-'+name+'.log'))
         manifest=out/'execution-helpers.json'
         manifest.write_text(json.dumps({name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in files.items()},indent=2)+'\n')
-        upload(remote+'/execution-helpers.json',manifest,out/'upload-helper-binding.log')
+        helper_stage=out/'handoff-helpers';helper_stage.mkdir()
+        staged_files=[manifest]
+        for name,path in files.items():
+            staged=helper_stage/name
+            try:os.link(path,staged)
+            except OSError:shutil.copyfile(path,staged)
+            staged_files.append(staged)
+        upload_files(remote+'/',staged_files,out/'upload-helpers.log')
         handoff=out/'handoff-plans';handoff.mkdir()
         for name in ('sequence.json','approach.json','entry.json','lift.json'):
             shutil.copyfile(out/'plans'/name,handoff/name)

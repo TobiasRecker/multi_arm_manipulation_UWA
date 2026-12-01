@@ -1,5 +1,17 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Versionsbindung für laufende Program-Library-Aufgaben, 01.12.2026
+
+- Aufgabenquellen und Modelle eines laufenden, nach Prüfsumme gebundenen
+  N100-Ablaufs bis zum Abschluss unverändert halten. Das gilt auch während
+  ausstehender Motion Review und zwischen Anfahrt, Kontakt und Hub.
+  Neue Stände parallel in einem getrennten Verzeichnis prüfen und nach
+  Freigabe der laufenden Aufgabe umschalten. Vor einer Übernahme die
+  Program-Library-Workflows und `work/*.md` abgleichen.
+- Beim Karton vollständigen Hubnachweis vor der Kontaktfreigabe und erneut
+  unmittelbar vor dem Schließen prüfen. Nach Versionsabweichung neu
+  nachweisen und die konkrete Fortsetzung separat freigeben.
+
 ## Hardwarebezogene Modelle und Simulation, Nutzerentscheidung 30.11.2026
 
 - Simulation und Offlineplanung dienen dazu, Aufgaben für die echte Zelle
@@ -17,6 +29,10 @@
   unterschiedlich hohe Auflagen geometrisch prüfen. Kamerastangen unterhalb
   der Kameras aus der vorhandenen Montagegeometrie ableiten und im Offline-
   und Simulationsmodell rund 40 mm radial aufschlagen.
+- Die geplante rechte Tischklemme mit Ø19 × 1200 mm Rohr und mobilem
+  ChArUco-Board mittig an der rechten Außenkante des rechten Tisches
+  anzeigen. Ihre Pose aus der Tischreferenz ableiten. Für Montagebild und
+  Vorabansicht ist sie ein rein visuelles Bauteil ohne eigenen Messframe.
 
 ## Gelenkdaten beim Start der URs, Nutzerentscheidung 01.12.2026
 

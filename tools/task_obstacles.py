@@ -3,6 +3,22 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from uwa_cell_tasks.scene import right_table_mount_obstacles
+
+
+def append_right_table_mount_collisions(description, *, clamp_margin_m=0.015,
+                                        tube_radial_margin_m=0.040,
+                                        tube_top_margin_m=0.100):
+    """Add right_table_mount conservative AABBs to a URDF description and return (obstacles, xml)."""
+    obstacles = right_table_mount_obstacles(
+        description,
+        clamp_margin_m=clamp_margin_m,
+        tube_radial_margin_m=tube_radial_margin_m,
+        tube_top_margin_m=tube_top_margin_m,
+    )
+    root = append_boxes(ET.fromstring(description), obstacles)
+    return obstacles, ET.tostring(root, encoding='unicode')
+
 
 def append_boxes(root, obstacles):
     names = {link.get('name') for link in root.findall('link')}

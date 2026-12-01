@@ -40,7 +40,7 @@ def prepare_and_move(progress):
     targets = REPO / definition['targets']
     (out / 'targets.yaml').write_bytes(targets.read_bytes())
     remote = 'setup/tasks/multi_camera_calibration/' + out.name
-    helpers = ['observe_calibration_start.py', 'execute_calibration_observation_motion.py']
+    helpers = ['observe_calibration_start.py', 'execute_calibration_observation_motion.py', 'lightweight_hardware_model.py']
     progress.update('snapshot', 'Reading the current four-arm start and active N100 model. Arms must be unloaded, ready and the work area released.')
     logged_command(n100('mkdir -p -- "$1"', remote), out / 'remote-directory.log', 15)
     bindings = {}
@@ -48,10 +48,11 @@ def prepare_and_move(progress):
         path = REPO / 'tools' / name
         bindings[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         upload(remote + '/' + name, path, out / ('upload-' + name + '.log'))
-    # Only the two run-scoped helpers are staged. No runtime/guard deployment.
+    # Only the run-scoped helpers are staged. No runtime/guard deployment.
     # Explicit positional pairs avoid shell interpolation of local paths.
     verify = '''test "$(sha256sum "$1/observe_calibration_start.py" | cut -d ' ' -f 1)" = "$2"
 test "$(sha256sum "$1/execute_calibration_observation_motion.py" | cut -d ' ' -f 1)" = "$3"
+test "$(sha256sum "$1/lightweight_hardware_model.py" | cut -d ' ' -f 1)" = "$4"
 source src/multi_arm_manipulation_UWA/scripts/control_env.bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 "$1/observe_calibration_start.py" --output "$1/observation"
 '''

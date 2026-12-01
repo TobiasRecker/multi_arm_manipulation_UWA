@@ -190,10 +190,13 @@ def load_profile(obj, problem):
 def recorded_drop_support(problem, obj):
     profile = obj["qualification"]
     plate = f"{obj['table']}_table_plate"
+    recorded_links = set(obj["lift_supports"])
+    allowed_links = set(profile.get("lift_support_links", [plate]))
     if (obj["release"] != "drop" or not obj["original_lift_end"]
             or profile.get("lift_proof_sha256") != obj["lift_proof_sha256"]
-            or set(obj["lift_supports"]) != {plate}):
-        raise ValueError("The in-place drop requires the original lift endpoint and its single recorded support.")
+            or recorded_links != allowed_links or plate not in recorded_links
+            or not recorded_links <= {"left_table_plate", "right_table_plate"}):
+        raise ValueError("The in-place drop requires the original lift endpoint and the profiled table supports.")
     margin = profile["position_error_m"]
     drift = profile["landing_xy_error_m"]
     maximum = profile["max_release_gap_m"]
@@ -236,6 +239,18 @@ def recorded_drop_support(problem, obj):
         shell.extend(vertices[list(face)] for face in BOX_FACES)
     shell_gap = minimum_support_clearance(shell, top, half_size) / top[2, 2]
     shell_contacts = {plate: float(gap - shell_gap)}
+    for link in recorded_links - {plate}:
+        adjacent, adjacent_half = supports[link]
+        offset = held[:3, :2].T @ adjacent[:3, :3]
+        projection = offset[:, :2] - offset[:, 2, None] * (adjacent[2, :2] / adjacent[2, 2])
+        expanded_half = adjacent_half + drift * np.abs(projection).sum(axis=0)
+        secondary_gap = ((minimum_support_clearance(skin, adjacent, expanded_half)
+                          - drift * np.abs(offset[:, 2]).sum()) / adjacent[2, 2])
+        if secondary_gap < gap - 1e-7:
+            raise ValueError("The fall can contact the adjacent table before reaching the recorded support.")
+        adjacent_shell_gap = minimum_support_clearance(shell, adjacent, adjacent_half) / adjacent[2, 2]
+        if adjacent_shell_gap < gap:
+            shell_contacts[link] = float(gap - adjacent_shell_gap)
     marker_link = f"{obj['table']}_charuco_plate"
     if marker_link in supports:
         marker, marker_half = supports[marker_link]
@@ -249,7 +264,8 @@ def recorded_drop_support(problem, obj):
             marker_gap = minimum_support_clearance(shell, marker, marker_half) / marker[2, 2]
             if marker_gap < gap:
                 shell_contacts[marker_link] = float(gap - marker_gap)
-    obj.update(support=landed, tolerance=margin, reported_gap_m=gap, support_sides=[obj["table"]],
+    obj.update(support=landed, tolerance=margin, reported_gap_m=gap,
+               support_sides=[link.removesuffix("_table_plate") for link in sorted(recorded_links)],
                recorded_drop=dict(link=plate, shell_contacts_m=shell_contacts, support_area_m2=float(area),
                                   centre_margin_m=float(cv2.pointPolygonTest(patch, centre, True))))
     return held.copy(), None, gap, drift
@@ -820,7 +836,7 @@ def assemble(args):
                                 position_error_m=obj["tolerance"], commissioning=True,
                                 qualification_sha256=obj["qualification"].get("sha256")))
             continue
-        release_model = scene_model(problem, objects, carried, folder / "release")
+        release_model = model
         for item in carried:
             allow_pads(release_model, item, True)
         for arm in obj["arms"]:

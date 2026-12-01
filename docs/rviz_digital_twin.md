@@ -26,6 +26,10 @@ the calibrated cell. The blue frustum belongs to the Ethernet OAK4, the orange
 one to the USB OAK-D Pro. Toggle **External OAK cameras and viewing frustums**
 in RViz to show or hide the pair. [Frames and simulated RGB views](oak_overview.md).
 
+The calibrated **SIMULATION - UWA cell** model also shows the right table's
+edge clamp, stainless rod and upright mobile ChArUco board.
+[Mount geometry and placement](physical_cell_offline.md#right-table-edge-mount).
+
 ## Open it
 
 Click **UWA Cell Simulation**, or from `~/UWA_ws`:

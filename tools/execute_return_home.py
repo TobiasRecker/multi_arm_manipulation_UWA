@@ -12,6 +12,7 @@ import time
 from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory
 import numpy as np
+from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 
 try:
@@ -33,6 +34,7 @@ from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, check_boundaries, sp
 
 TASK = "return_to_home"
 ARGS = Path("src/multi_arm_manipulation_UWA")
+_DEFAULT_HARDWARE_PROBLEM = HardwareProblem
 
 
 def read(path):
@@ -423,8 +425,16 @@ def run(args):
         status = store.status(TASK)
         if not status["area_released"] or status["session_id"] != args.session or status["settings"]["speed_percent"] != plan["speed_percent"]:
             raise ValueError("Work area or speed changed after planning. Prepare a new revision.")
-        problem = HardwareProblem(args.plan.parent / "model", config(ARGS / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
-                                  ARGS / "config/hardware_inventory.yaml")
+        problem_builder = (
+            lightweight_hardware_problem
+            if HardwareProblem is _DEFAULT_HARDWARE_PROBLEM
+            else HardwareProblem
+        )
+        problem = problem_builder(
+            args.plan.parent / "model",
+            config(ARGS / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
+            ARGS / "config/hardware_inventory.yaml",
+        )
         if problem.signature != plan["model_signature"] or model_identity(problem) != plan["model_identity"]:
             raise ValueError("N100 and ROSmini hardware model bindings changed.")
         kind, item = current["kind"], current["item"]
@@ -511,6 +521,8 @@ def run(args):
         raise
     finally:
         save()
+        if report_path.is_file():
+            print("PHASE_RESULT_JSON " + json.dumps(report, allow_nan=False), flush=True)
     return report
 
 

@@ -1,6 +1,7 @@
 """One asset, convex thin-wall contact shapes, full planning-scene geometry."""
 from copy import deepcopy
 import hashlib
+import json
 from pathlib import Path
 import struct
 import xml.etree.ElementTree as ET
@@ -11,6 +12,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 
 from uwa_cell_description.scene_assets import instances
+from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_gazebo.configuration import render_description
 from uwa_cell_description.configuration import gripper_joint, joint_names
 from .core import ARMS, seal, write_json, verify
@@ -136,7 +138,8 @@ def mass_properties(shapes, mass):
     return com, inertia
 
 
-def dynamic_sdf(instance, shapes, cfg, *, model_name='uwa_grasp_carton'):
+def dynamic_sdf(instance, shapes, cfg, *, model_name='uwa_grasp_carton',
+                visual_scale=None, visual_offset=(0., 0., 0.)):
     root = ET.Element('sdf', version='1.9'); model = ET.SubElement(root, 'model', name=model_name)
     ET.SubElement(model, 'static').text = 'false'
     t = instance['T_world_object']
@@ -159,7 +162,12 @@ def dynamic_sdf(instance, shapes, cfg, *, model_name='uwa_grasp_carton'):
         ode = ET.SubElement(ET.SubElement(ET.SubElement(collision, 'surface'), 'friction'), 'ode')
         ET.SubElement(ode, 'mu').text = str(cfg['friction']); ET.SubElement(ode, 'mu2').text = str(cfg['friction'])
     visual = ET.SubElement(link, 'visual', name='photo_texture')
-    ET.SubElement(ET.SubElement(ET.SubElement(visual, 'geometry'), 'mesh'), 'uri').text = instance['mesh_file'].as_uri()
+    if any(abs(v) > 0 for v in visual_offset):
+        ET.SubElement(visual, 'pose').text = ' '.join(map(str, [*visual_offset, 0, 0, 0]))
+    mesh = ET.SubElement(ET.SubElement(visual, 'geometry'), 'mesh')
+    ET.SubElement(mesh, 'uri').text = instance['mesh_file'].as_uri()
+    if visual_scale is not None:
+        ET.SubElement(mesh, 'scale').text = ' '.join(map(str, visual_scale))
     sensor = ET.SubElement(link, 'sensor', name='carton_contacts', type='contact')
     ET.SubElement(sensor, 'always_on').text = 'true'; ET.SubElement(sensor, 'update_rate').text = '100'
     ET.SubElement(sensor, 'topic').text = '/uwa_grasp/carton_contacts'
@@ -315,14 +323,143 @@ def physics_description(description):
     return ET.tostring(root,encoding='unicode')
 
 
-def add_virtual_marker_visual(description, tool=None):
-    """Show the checked virtual tool in Gazebo without adding contact forces."""
-    length, radius = (tool.length_m, tool.tip_radius_m) if tool else (.30,.003)
-    shaft_end = length-radius if tool else .294
+def _resolve_description_asset(relative_path):
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        candidate = Path(get_package_share_directory('uwa_cell_description')) / relative_path
+        if candidate.exists():
+            return candidate.resolve()
+    except Exception:
+        pass
+    candidate = Path(__file__).resolve().parents[2] / 'uwa_cell_description' / relative_path
+    if candidate.exists():
+        return candidate.resolve()
+    raise FileNotFoundError(f'Missing uwa_cell_description asset: {relative_path}')
+
+
+def right_table_mount_obstacles(description, *, clamp_margin_m=0.015,
+                                tube_radial_margin_m=0.040, tube_top_margin_m=0.100):
+    """Conservative world AABB enclosures for right_table_mount (clamp, board, Ø19x1200mm tube)."""
+    dae_path = _resolve_description_asset('assets/right_table_mount/assembly.dae')
+    root_urdf = ET.fromstring(description)
+    plate = root_urdf.find("link[@name='right_table_plate']")
+    if plate is None:
+        raise ValueError('URDF lacks right_table_plate needed to anchor right_table_mount')
+    box_el = plate.find('collision/geometry/box')
+    if box_el is None:
+        raise ValueError('right_table_plate lacks box collision geometry')
+    plate_size = np.fromstring(box_el.get('size'), sep=' ')
+    T_world_plate = Chain(description, 'world', 'right_table_plate').forward({})
+    T_plate_mount = np.eye(4)
+    T_plate_mount[:3, 3] = [plate_size[0] / 2.0, 0.0, plate_size[2] / 2.0]
+    T_plate_mount[:3, :3] = Rotation.from_euler('xyz', [0.0, 0.0, np.pi]).as_matrix()
+    T_world_mount = T_world_plate @ T_plate_mount
+
+    dae_bytes = dae_path.read_bytes()
+    dae_sha256 = hashlib.sha256(dae_bytes).hexdigest()
+    dae_root = ET.fromstring(dae_bytes)
+    ns = {'c': dae_root.tag.split('}')[0][1:]}
+    clamp_verts, tube_verts = [], []
+    for geom in dae_root.findall('.//c:geometry', ns):
+        fa = geom.find('.//c:source/c:float_array', ns)
+        if fa is None or not fa.text:
+            continue
+        verts = np.fromstring(fa.text, sep=' ').reshape(-1, 3)
+        span = verts.max(axis=0) - verts.min(axis=0)
+        wverts = verts @ T_world_mount[:3, :3].T + T_world_mount[:3, 3]
+        if span[2] > 0.8 and max(span[0], span[1]) < 0.03:
+            tube_verts.append(wverts)
+        else:
+            clamp_verts.append(wverts)
+    if not clamp_verts or not tube_verts:
+        raise ValueError('Could not partition right_table_mount DAE into clamp/board and tube meshes')
+
+    c_pts = np.vstack(clamp_verts)
+    t_pts = np.vstack(tube_verts)
+    c_lo = c_pts.min(axis=0) - float(clamp_margin_m)
+    c_hi = c_pts.max(axis=0) + float(clamp_margin_m)
+    t_lo = t_pts.min(axis=0) - np.array([tube_radial_margin_m, tube_radial_margin_m, 0.0])
+    t_hi = t_pts.max(axis=0) + np.array([tube_radial_margin_m, tube_radial_margin_m, tube_top_margin_m])
+    return [
+        {
+            'name': 'task_obstacle_right_table_clamp_and_board',
+            'lo_m': c_lo.tolist(),
+            'hi_m': c_hi.tolist(),
+            'source': 'uwa_cell_description/assets/right_table_mount/assembly.dae anchored via cell.urdf.xacro',
+            'asset_sha256': dae_sha256,
+            'margins_m': {'uniform': float(clamp_margin_m)},
+            'note': 'Conservative enclosure of edge clamp, lower jaw, screws, rail, guide, and 450x360x3mm mobile ChArUco board.',
+        },
+        {
+            'name': 'task_obstacle_right_table_tube',
+            'lo_m': t_lo.tolist(),
+            'hi_m': t_hi.tolist(),
+            'source': 'uwa_cell_description/assets/right_table_mount/assembly.dae Ø19x1200mm stainless rod',
+            'asset_sha256': dae_sha256,
+            'margins_m': {'radial_xy': float(tube_radial_margin_m), 'top_z': float(tube_top_margin_m)},
+            'note': 'Conservative enclosure of Ø19x1200mm right-edge stainless tube plus 40mm radial margin and +100mm top clearance.',
+        },
+    ]
+
+
+def append_obstacle_boxes(description, obstacles, *, inertial=True):
     root = ET.fromstring(description)
-    link = root.find("link[@name='left_front_tool0']")
+    names = {link.get('name') for link in root.findall('link')}
+    for item in obstacles:
+        name = item['name']
+        lo, hi = np.asarray(item['lo_m'], float), np.asarray(item['hi_m'], float)
+        if name in names or lo.shape != (3,) or hi.shape != (3,) or not np.isfinite([lo, hi]).all() or np.any(hi <= lo):
+            raise ValueError('Unique valid finite obstacle bounds required: ' + str(name))
+        size = hi - lo
+        link = ET.SubElement(root, 'link', name=name)
+        ET.SubElement(ET.SubElement(ET.SubElement(link, 'collision'), 'geometry'), 'box', size=' '.join(map(str, size)))
+        if inertial:
+            iner = ET.SubElement(link, 'inertial')
+            ET.SubElement(iner, 'mass', value='1')
+            ET.SubElement(iner, 'inertia',
+                          ixx=str((size[1]**2 + size[2]**2) / 12),
+                          iyy=str((size[0]**2 + size[2]**2) / 12),
+                          izz=str((size[0]**2 + size[1]**2) / 12),
+                          ixy='0', ixz='0', iyz='0')
+        joint = ET.SubElement(root, 'joint', name=name + '_fixed', type='fixed')
+        ET.SubElement(joint, 'parent', link='world')
+        ET.SubElement(joint, 'child', link=name)
+        ET.SubElement(joint, 'origin', xyz=' '.join(map(str, (lo + hi) / 2)))
+        names.add(name)
+    return ET.tostring(root, encoding='unicode')
+
+
+def add_virtual_marker_visual(description, tool=None, *, worker_arm='left_front',
+                              pen_model=None, pen_length_m=None):
+    """Show the checked tool in Gazebo without adding contact forces."""
+    root = ET.fromstring(description)
+    link = root.find(f"link[@name='{worker_arm}_tool0']")
     if link is None:
-        raise ValueError('Drawing world needs left_front_tool0')
+        raise ValueError(f'Drawing world needs {worker_arm}_tool0')
+    if pen_model == 'pen_grasp_v1':
+        length = 0.2835 if pen_length_m is None else float(pen_length_m)
+        adapter_origin_z = length - 0.079
+        for index in (1, 2):
+            mesh_uri = _resolve_description_asset(f'assets/pen_grasp_v1/adapter-{index}.stl').as_uri()
+            vis = ET.SubElement(link, 'visual', name=f'pen_adapter_{index}')
+            ET.SubElement(vis, 'origin', xyz=f'0 0 {adapter_origin_z}', rpy=f'{np.pi} 0 0')
+            ET.SubElement(ET.SubElement(vis, 'geometry'), 'mesh', filename=mesh_uri)
+            mat = ET.SubElement(vis, 'material', name=f'pen_adapter_{index}_color')
+            ET.SubElement(mat, 'color', rgba='0.18 0.45 0.52 1')
+        shaft_start = adapter_origin_z - 0.017
+        shaft_end = length - 0.006
+        shaft = ET.SubElement(link, 'visual', name='virtual_marker')
+        ET.SubElement(shaft, 'origin', xyz=f'0 0 {(shaft_start + shaft_end) / 2}', rpy='0 0 0')
+        ET.SubElement(ET.SubElement(shaft, 'geometry'), 'cylinder', radius='0.0105', length=str(shaft_end - shaft_start))
+        ET.SubElement(ET.SubElement(shaft, 'material', name='virtual_marker_barrel'), 'color', rgba='0.12 0.12 0.14 1')
+        tip = ET.SubElement(link, 'visual', name='virtual_marker_tip')
+        ET.SubElement(tip, 'origin', xyz=f'0 0 {length - 0.003}', rpy='0 0 0')
+        ET.SubElement(ET.SubElement(tip, 'geometry'), 'sphere', radius='0.003')
+        ET.SubElement(ET.SubElement(tip, 'material', name='virtual_marker_tip_color'), 'color', rgba='1 0.8 0.08 1')
+        return ET.tostring(root, encoding='unicode')
+    default_len = 0.30 if pen_length_m is None else float(pen_length_m)
+    length, radius = (tool.length_m, tool.tip_radius_m) if tool else (default_len, .003)
+    shaft_end = length - radius if tool else (length - 0.006)
     visual = ET.SubElement(link,'visual',name='virtual_marker')
     ET.SubElement(visual,'origin',xyz=f'0 0 {(.18+shaft_end)/2}',rpy='0 0 0')
     geometry = ET.SubElement(visual,'geometry')
@@ -351,15 +488,57 @@ def prepare_scene(layout, cfg, directory, *, surface_offset_m=0.):
     engines=[base/'lib'/library for base in (vendor,vendor/'opt/gz_physics_vendor')]
     engine=next((p.resolve() for p in engines if p.is_file()),None)
     if engine is None:raise FileNotFoundError('Required contact physics engine not installed: '+library)
+    layout = deepcopy(layout)
+    if cfg.get('hardware_inventory'):
+        from match_ur_hardware.profiles import load_profiles
+        inv = Path(cfg['hardware_inventory'])
+        if not inv.is_absolute():
+            inv = Path(__file__).resolve().parents[2] / inv
+        profiles = load_profiles(inv)
+        for rid, profile in profiles.items():
+            if rid in layout['robots'] and profile.get('kinematics_file'):
+                layout['robots'][rid]['kinematics_file'] = profile['kinematics_file']
+    if cfg.get('object_anchor'):
+        anchor = cfg['object_anchor']
+        for item in layout.get('scene_objects', []):
+            if item.get('id') == cfg['object_id']:
+                item['anchor_frame'] = anchor['frame']
+                item['T_anchor_object'] = anchor['T_anchor_object']
     instance = next((i for i in instances(layout) if i['id'] == cfg['object_id']), None)
     if instance is None: raise ValueError('Requested object is not in the central layout')
-    shapes = carton_shapes(instance, directory/'collision', cfg['wall_thickness_m'])
+    shape_options = {}
+    visual_scale = None
+    visual_offset = (0., 0., 0.)
+    physical_carton = None
+    if cfg.get('measured_carton'):
+        dims_path = instance['mesh_file'].parent / 'physical_dimensions.json'
+        dims_bytes = dims_path.read_bytes()
+        measurement = json.loads(dims_bytes)
+        length = float(measurement['length_m'])
+        width_range = measurement['width_range_m']
+        height_range = measurement['rim_height_range_m']
+        width_centre = sum(width_range) / 2.0
+        height_centre = sum(height_range) / 2.0
+        outer = [length, float(max(width_range)), float(max(height_range))]
+        visual_offset = (0., (width_centre - outer[1]) / 2.0, 0.)
+        shape_options = dict(dimensions_m=outer, origin_offset_m=visual_offset)
+        visual_scale = (np.asarray(outer, float) / np.asarray(instance['manifest']['dimensions_m'], float)).tolist()
+        physical_carton = dict(
+            dimensions_m=[length, width_centre, max(height_range)],
+            collision_dimensions_m=outer,
+            rim_height_range_m=height_range,
+            rim_landmarks_m=[[0, 0, height_centre], [length, 0, height_centre],
+                             [length, width_centre, height_centre], [0, width_centre, height_centre]],
+            sha256=hashlib.sha256(dims_bytes).hexdigest(),
+        )
+    shapes = carton_shapes(instance, directory/'collision', cfg['wall_thickness_m'], **shape_options)
     description, controllers = render_description(layout, directory/'model')
     params = yaml.safe_load(controllers.read_text())
     params['/uwa_cell/controller_manager']['ros__parameters']['update_rate']=1000
     # Publish telemetry at the measurement cadence.
     params.setdefault('/uwa_cell/joint_state_broadcaster',{}).setdefault('ros__parameters',{})['update_rate']=100
-    motion_arms = (*ARMS, 'left_front') if cfg.get('drawing_recipe') else ARMS
+    worker_arm = cfg.get('worker_arm', 'left_front')
+    motion_arms = (*ARMS, worker_arm) if cfg.get('drawing_recipe') else ARMS
     group_name = 'rigid_object_controller'
     params['/uwa_cell/controller_manager']['ros__parameters'][group_name] = {'type':'joint_trajectory_controller/JointTrajectoryController'}
     params['/uwa_cell/'+group_name] = {'ros__parameters': dict(
@@ -375,14 +554,19 @@ def prepare_scene(layout, cfg, directory, *, surface_offset_m=0.):
         max([cfg['joint_velocity_rad_s']]+list(cfg.get('joint_velocity_overrides_rad_s',{}).values())),cfg.get('braking_acceleration_rad_s2',.5),cfg.get('finger_velocity_limit_rad_s',.05),
         cfg.get('gripper_motor_torque_limit_nm',.35), motion_arms=motion_arms,
         grip_contact_friction=cfg.get('grip_contact_friction'))
+    if cfg.get('include_right_table_mount_collision'):
+        description = append_obstacle_boxes(description, right_table_mount_obstacles(description))
     probe = None
     if cfg.get('seek_contact'):
         from .seek_contact import SeekContact, add_surface_patch
         probe = SeekContact.from_record(cfg['seek_contact'])
     if cfg.get('drawing_recipe'):
-        description = add_virtual_marker_visual(description, probe.tool if probe else None)
+        description = add_virtual_marker_visual(
+            description, probe.tool if probe else None,
+            worker_arm=worker_arm, pen_model=cfg.get('pen_model'),
+            pen_length_m=cfg.get('pen_length_m'))
     (directory/'robot.urdf').write_text(description)
-    sdf = dynamic_sdf(instance, shapes, cfg)
+    sdf = dynamic_sdf(instance, shapes, cfg, visual_scale=visual_scale, visual_offset=visual_offset)
     dims = np.max([v for shape in shapes for v in shape['vertices']],axis=0)
     if surface_offset_m:
         if probe is None or surface_offset_m != .002:
@@ -478,6 +662,8 @@ def prepare_scene(layout, cfg, directory, *, surface_offset_m=0.):
         controllers_sha256=hashlib.sha256(controllers.read_bytes()).hexdigest(),
         mass_and_friction_measured=False, contact_model=('torque-limited motor with native parallel gear constraints'
             if cfg['gripper_transmission']=='native_gear' else 'experimental force-limited elastic gear approximation')))
+    if physical_carton is not None:
+        record = seal(dict(record, physical_carton=physical_carton, visual_scale=visual_scale))
     if probe:
         table = layout['tables']['right']
         record = seal(dict(record, seek_support_height_m=float(table['height']+table['xyz'][2]),

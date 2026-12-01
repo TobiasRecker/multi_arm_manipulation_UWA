@@ -28,9 +28,30 @@ def package(source,output,*,basename='carton',title='Open avocado carton',source
     for before,after in [(glb,basename+'.glb'),(stl,basename+'.stl'),(step,basename+'.step')]:
         shutil.copyfile(source/'cad'/before,output/after)
     scene=trimesh.load(source/'cad'/glb,force='scene')
+    vertices_all, triangle_count = write_dae(scene, output, basename, date='2026-11-13')
+    dimensions=np.array(model['dimensions_m'] if 'dimensions_m' in model else [model[k] for k in ('length_m','width_m','height_m')])
+    if not np.allclose(np.ptp(vertices_all,axis=0),dimensions,atol=1e-7):raise ValueError('DAE extent/unit mismatch')
+    manifest=dict(schema=1,asset_id=output.name,title=title,version=1,
+        units='m',up_axis='Z',visual_mesh=basename+'.dae',preview_mesh=basename+'.glb',solid_mesh=basename+'.stl',cad_mm=basename+'.step',
+        dimensions_m=dimensions.tolist(),triangle_count=triangle_count,
+        reference_pose=dict(frame='right_charuco',T_frame_object=model['T_board_object']),
+        quality=dict(status='image_based_estimate',measured_accuracy_validated=False,
+            wall_thickness_m=model.get('plate_thickness_m',model.get('wall_thickness_m',.0025)),
+            wall_thickness_measured=False,known_dimensions_source=model.get('measured_dimensions_source','thickness assumed')),
+        use='visual_only; not automatically a planning or physics obstacle',
+        provenance=dict(date='2026-11-13',source='UWA four-arm/OAK image-only scan',
+            source_model_sha256=sha(source/source_model),source_export_sha256=sha(source/'cad/export.json'),
+            dataset_sha256=json.loads((source/'provenance.json').read_text())['dataset_sha256']),
+        files={p.relative_to(output).as_posix():sha(p) for p in sorted(output.rglob('*')) if p.is_file() and p.name!='asset.json'})
+    (output/'asset.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    print(json.dumps(dict(asset=str(output),dimensions_m=dimensions.tolist(),triangles=triangle_count),indent=2))
+
+def write_dae(scene, output, basename, *, date):
+    """Write metre-scale meshes with embedded materials and relative texture paths."""
+    (output/'textures').mkdir(parents=True, exist_ok=True)
     root=ET.Element('COLLADA',xmlns='http://www.collada.org/2005/11/COLLADASchema',version='1.4.1')
     asset=ET.SubElement(root,'asset')
-    for key in ('created','modified'):ET.SubElement(asset,key).text='2026-11-13T00:00:00Z'
+    for key in ('created','modified'):ET.SubElement(asset,key).text=date+'T00:00:00Z'
     ET.SubElement(asset,'unit',name='meter',meter='1');ET.SubElement(asset,'up_axis').text='Z_UP'
     images=ET.SubElement(root,'library_images');effects=ET.SubElement(root,'library_effects')
     materials=ET.SubElement(root,'library_materials');geometries=ET.SubElement(root,'library_geometries')
@@ -87,22 +108,7 @@ def package(source,output,*,basename='carton',title='Open avocado carton',source
         if textured:ET.SubElement(material,'bind_vertex_input',semantic='UVMap',input_semantic='TEXCOORD',input_set='0')
     ET.SubElement(ET.SubElement(root,'scene'),'instance_visual_scene',url='#scene')
     ET.indent(root);ET.ElementTree(root).write(output/(basename+'.dae'),encoding='utf-8',xml_declaration=True)
-    dimensions=np.array(model['dimensions_m'] if 'dimensions_m' in model else [model[k] for k in ('length_m','width_m','height_m')])
-    if not np.allclose(np.ptp(vertices_all,axis=0),dimensions,atol=1e-7):raise ValueError('DAE extent/unit mismatch')
-    manifest=dict(schema=1,asset_id=output.name,title=title,version=1,
-        units='m',up_axis='Z',visual_mesh=basename+'.dae',preview_mesh=basename+'.glb',solid_mesh=basename+'.stl',cad_mm=basename+'.step',
-        dimensions_m=dimensions.tolist(),triangle_count=triangle_count,
-        reference_pose=dict(frame='right_charuco',T_frame_object=model['T_board_object']),
-        quality=dict(status='image_based_estimate',measured_accuracy_validated=False,
-            wall_thickness_m=model.get('plate_thickness_m',model.get('wall_thickness_m',.0025)),
-            wall_thickness_measured=False,known_dimensions_source=model.get('measured_dimensions_source','thickness assumed')),
-        use='visual_only; not automatically a planning or physics obstacle',
-        provenance=dict(date='2026-11-13',source='UWA four-arm/OAK image-only scan',
-            source_model_sha256=sha(source/source_model),source_export_sha256=sha(source/'cad/export.json'),
-            dataset_sha256=json.loads((source/'provenance.json').read_text())['dataset_sha256']),
-        files={p.relative_to(output).as_posix():sha(p) for p in sorted(output.rglob('*')) if p.is_file() and p.name!='asset.json'})
-    (output/'asset.json').write_text(json.dumps(manifest,indent=2)+'\n')
-    print(json.dumps(dict(asset=str(output),dimensions_m=dimensions.tolist(),triangles=triangle_count),indent=2))
+    return vertices_all, triangle_count
 
 
 if __name__=='__main__':

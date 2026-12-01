@@ -453,11 +453,10 @@ def capture_oak(out, name, camera):
 
 def capture_usb(out, name, config):
     """Reuse the existing N100 camera-only transport and keep its raw evidence."""
-    sys.path.insert(0, str(REPO / "uwa_cell_control"))
-    try:
-        from uwa_cell_control.n100_usb_camera import N100UsbCamera
-    finally:
-        sys.path.pop(0)
+    control_path = str(REPO / "uwa_cell_control")
+    if control_path not in sys.path:
+        sys.path.append(control_path)
+    from uwa_cell_control.n100_usb_camera import N100UsbCamera
     directory = out / f"{name}-photo"
     directory.mkdir()
     started = datetime.now(timezone.utc).isoformat()
@@ -479,22 +478,28 @@ def capture_usb(out, name, config):
     return target, directory / "metadata.json"
 
 
-def calibrate_secondary(progress, config):
-    path = config["camera_session"]
-    path.unlink(missing_ok=True)
-    folder = progress.output / "oak-usb"
+def _calibrate_secondary_work(out, config):
+    folder = out / "oak-usb"
     folder.mkdir()
     requested = datetime.now(timezone.utc)
-    progress.update("usb_calibration", "Capturing the OAK Pro right-board reference at its calibrated focus.")
     image, _ = capture_usb(folder, "reference", config)
     measured = measure_fixed_reference(image.parent, config["intrinsics"], WORKSPACE, folder)
     if measured is None:
         raise ValueError("The OAK Pro right-board reference could not be measured at focus 112.")
     session = create_session(measured, config["intrinsics"], requested_at=requested)
     write_session(folder / "camera-session.json", session)
+    summary = dict(valid_from=session["valid_from"], valid_until=session["valid_until"],
+                   markers=session["right_marker_count"], held_out_rms_px=session["held_out_rms_px"])
+    return session, summary
+
+
+def calibrate_secondary(progress, config):
+    path = config["camera_session"]
+    path.unlink(missing_ok=True)
+    progress.update("usb_calibration", "Capturing the OAK Pro right-board reference at its calibrated focus.")
+    session, summary = _calibrate_secondary_work(progress.output, config)
     write_session(path, session)
-    return dict(valid_from=session["valid_from"], valid_until=session["valid_until"],
-                markers=session["right_marker_count"], held_out_rms_px=session["held_out_rms_px"])
+    return summary
 
 
 def calibrate_camera(progress, config_path):
@@ -505,47 +510,60 @@ def calibrate_camera(progress, config_path):
     # Starting a calibration after moving the camera revokes the old reference
     # even if the new capture fails. Successful prior runs keep their copies.
     session_path.unlink(missing_ok=True)
-    progress.update("oak_calibration", "Capturing and fitting the OAK4 right table reference with ChArUco.")
-    requested = datetime.now(timezone.utc)
-    photo_tool = WORKSPACE / "src/oak_camera_calibration/tools/oak4_photo.sh"
-    raw = logged_command(["/bin/bash", photo_tool, "capture", "--mode", "standard", "--focus", config["focus"]],
-                         progress.output / "fixed-right-capture.log", 65)
-    source = Path(json.loads(raw)["directory"]).resolve(strict=True)
-    directory = measure_fixed_reference(source, config["intrinsics"], WORKSPACE, progress.output)
-    if directory is None:
-        progress.update("oak_calibration", "Fixed-focus right-board fit was insufficient. Searching focus and exposure.")
-        raw = logged_command(["/bin/bash", photo_tool, "capture", "--mode", "charuco"],
-                             progress.output / "charuco-capture.log", 320)
-        result = json.loads(raw)
-        directory = Path(result["directory"]).resolve(strict=True)
-        if result.get("mode") != "charuco" or Path(result["metadata"]).resolve() != directory / "metadata.json":
-            raise ValueError("Expected a native ChArUco capture and its metadata.")
-    progress.update("camera_reference", "Determining the camera pose from the right table board and matching optics.")
-    session = create_session(directory, config["intrinsics"], requested_at=requested)
-    write_session(progress.output / "camera-session.json", session)
-    import cv2
-    image = cv2.imread(str(directory / 'right/pose/standard.png'))
-    if image is None:
-        raise ValueError('The saved camera calibration image cannot be decoded.')
-    preview = cv2.resize(image, (1280, 960))
-    cv2.rectangle(preview, (0, 0), (1280, 52), (255, 255, 255), -1)
-    cv2.putText(preview, f"Right board: {session['right_marker_count']} markers | "
-                f"check RMS {session['held_out_rms_px']:.2f}px", (15, 34),
-                cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 0, 0), 2)
-    if not cv2.imwrite(str(progress.output / 'camera-preview.jpg'), preview):
-        raise ValueError('Could not save the camera calibration preview.')
-    progress.update("camera_publish", "Publishing the checked camera reference for 12 hours from capture.")
-    write_session(session_path, session)
-    result = {"calibration": f"Right table · {session['right_marker_count']} markers · "
-            f"{session['held_out_rms_px']:.2f} px held-out RMS", "valid_until": session["valid_until"],
-            "valid_from": session["valid_from"], "artifacts": {"camera_preview": "camera-preview.jpg"}}
-    if secondary := config.get("secondary_camera"):
-        try:
-            result["secondary_camera"] = calibrate_secondary(progress, secondary)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            result["secondary_camera"] = dict(available=False, reason=str(error))
-            progress.update("usb_calibration_unavailable", f"OAK4 reference saved; OAK Pro unavailable: {error}")
-    return result
+    secondary = config.get("secondary_camera")
+    pool = ThreadPoolExecutor(max_workers=1) if secondary else None
+    secondary_future = (
+        pool.submit(_calibrate_secondary_work, progress.output, secondary)
+        if pool is not None else None
+    )
+    try:
+        progress.update("oak_calibration", "Capturing and fitting the OAK4 right table reference with ChArUco.")
+        requested = datetime.now(timezone.utc)
+        photo_tool = WORKSPACE / "src/oak_camera_calibration/tools/oak4_photo.sh"
+        raw = logged_command(["/bin/bash", photo_tool, "capture", "--mode", "standard", "--focus", config["focus"]],
+                             progress.output / "fixed-right-capture.log", 65)
+        source = Path(json.loads(raw)["directory"]).resolve(strict=True)
+        directory = measure_fixed_reference(source, config["intrinsics"], WORKSPACE, progress.output)
+        if directory is None:
+            progress.update("oak_calibration", "Fixed-focus right-board fit was insufficient. Searching focus and exposure.")
+            raw = logged_command(["/bin/bash", photo_tool, "capture", "--mode", "charuco"],
+                                 progress.output / "charuco-capture.log", 320)
+            result = json.loads(raw)
+            directory = Path(result["directory"]).resolve(strict=True)
+            if result.get("mode") != "charuco" or Path(result["metadata"]).resolve() != directory / "metadata.json":
+                raise ValueError("Expected a native ChArUco capture and its metadata.")
+        progress.update("camera_reference", "Determining the camera pose from the right table board and matching optics.")
+        session = create_session(directory, config["intrinsics"], requested_at=requested)
+        write_session(progress.output / "camera-session.json", session)
+        import cv2
+        image = cv2.imread(str(directory / 'right/pose/standard.png'))
+        if image is None:
+            raise ValueError('The saved camera calibration image cannot be decoded.')
+        preview = cv2.resize(image, (1280, 960))
+        cv2.rectangle(preview, (0, 0), (1280, 52), (255, 255, 255), -1)
+        cv2.putText(preview, f"Right board: {session['right_marker_count']} markers | "
+                    f"check RMS {session['held_out_rms_px']:.2f}px", (15, 34),
+                    cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 0, 0), 2)
+        if not cv2.imwrite(str(progress.output / 'camera-preview.jpg'), preview):
+            raise ValueError('Could not save the camera calibration preview.')
+        progress.update("camera_publish", "Publishing the checked camera reference for 12 hours from capture.")
+        write_session(session_path, session)
+        result = {"calibration": f"Right table · {session['right_marker_count']} markers · "
+                f"{session['held_out_rms_px']:.2f} px held-out RMS", "valid_until": session["valid_until"],
+                "valid_from": session["valid_from"], "artifacts": {"camera_preview": "camera-preview.jpg"}}
+        if secondary_future is not None:
+            try:
+                sec_session, sec_summary = secondary_future.result()
+                write_session(secondary["camera_session"], sec_session)
+                result["secondary_camera"] = sec_summary
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                secondary["camera_session"].unlink(missing_ok=True)
+                result["secondary_camera"] = dict(available=False, reason=str(error))
+                progress.update("usb_calibration_unavailable", f"OAK4 reference saved; OAK Pro unavailable: {error}")
+        return result
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
 
 
 def upload(remote, local_file, log_path, *additional_files):

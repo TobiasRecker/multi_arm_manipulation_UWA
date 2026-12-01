@@ -46,9 +46,29 @@ class Presentation:
     origin: str = 'search'
 
 
-def presentation_candidates(face):
+def presentation_candidates(face, worker=WORKER):
     nominal = NOMINAL_ROLL[face]
     yield Presentation(nominal)
+    if worker == 'left_rear':
+        if face == 'y_min':
+            # Prefer rotating/shifting away from the right-edge mount (X < 0.84) and toward left_rear (+Y).
+            for roll_delta, (yaw, offset) in itertools.product(
+                (0., -20., 20., -40., 40.),
+                ((-55., (-.08, .08, .18)), (55., (-.08, .06, .18)),
+                 (-90., (-.10, .10, .18)), (90., (-.10, .06, .18)),
+                 (-135., (-.10, .10, .16)), (135., (-.10, .08, .16)),
+                 (180., (-.10, .08, .16)), (0., (-.08, .08, .16))),
+            ):
+                yield Presentation(nominal + roll_delta, yaw, offset, True)
+            return
+        for roll_delta, (yaw, offset) in itertools.product(
+            (0., -20., 20., -40., 40.),
+            ((0., (0., 0., .12)), (-25., (-.06, .04, .12)), (25., (-.06, .04, .12)),
+             (-55., (-.08, .08, .16)), (55., (-.08, .04, .16)),
+             (0., (-.06, .06, .15))),
+        ):
+            yield Presentation(nominal + roll_delta, yaw, offset, True)
+        return
     if face == 'y_min':
         # Seed from the archived three-face trial. Re-solve and check it here.
         yield Presentation(AWAY_ANGLE, AWAY_YAW, AWAY_OFFSET, True, 'away_face_trial')
@@ -98,7 +118,12 @@ def policy(variant='baseline'):
 class DrawingModel:
     def __init__(self, directory, source, episode, *, radius_m=.025,
                  presentation_budget=8, max_transfer_s=None, surface_paths=None,
-                 replan_return=False):
+                 replan_return=False, worker=WORKER, pen_length=PEN_LENGTH,
+                 pen_radius=PEN_RADIUS, min_arm_gap_m=.02):
+        self.worker = worker
+        self.pen_length = float(pen_length)
+        self.pen_radius = float(pen_radius)
+        self.min_arm_gap_m = float(min_arm_gap_m)
         self.holding = TwoArmTeacher(directory, source, elevation=.16)
         self.p = self.holding.problem
         self.pose = self.holding.initial.copy()
@@ -123,12 +148,12 @@ class DrawingModel:
         self.current_phase = 'initial_fixture'
         self.park_target = self.tip_target(self.pose, 'y_max', 0., standoff=STANDOFF)
         target = self.tool0_target(self.park_target)
-        guesses = [np.array([self.state[j] for j in joint_names(WORKER)])]
+        guesses = [np.array([self.state[j] for j in joint_names(self.worker)])]
         guesses += list(np.random.default_rng(17).uniform(-3., 3., (16, 6)))
         for guess in guesses:
             try:
-                q = solve_near(self.p, WORKER, self.state, target, guess)
-                state = dict(self.state, **dict(zip(joint_names(WORKER), q)))
+                q = solve_near(self.p, self.worker, self.state, target, guess)
+                state = dict(self.state, **dict(zip(joint_names(self.worker), q)))
                 self.check(self.pose, state)
                 self.state = state
                 break
@@ -157,16 +182,15 @@ class DrawingModel:
         tip[:3, 3] = pose[:3, :3] @ local + pose[:3, 3]
         return tip
 
-    @staticmethod
-    def tool0_target(tip):
+    def tool0_target(self, tip):
         tool = tip.copy()
-        tool[:3, 3] -= tool[:3, 2] * PEN_LENGTH
+        tool[:3, 3] -= tool[:3, 2] * getattr(self, 'pen_length', PEN_LENGTH)
         return tool
 
     def actual_tip(self, state):
-        tip = self.p.chains[WORKER].forward(state)
+        tip = self.p.chains[getattr(self, 'worker', WORKER)].forward(state)
         tip = tip.copy()
-        tip[:3, 3] += tip[:3, 2] * PEN_LENGTH
+        tip[:3, 3] += tip[:3, 2] * getattr(self, 'pen_length', PEN_LENGTH)
         return tip
 
     def surface_frame(self, face):
@@ -181,8 +205,8 @@ class DrawingModel:
         return pose @ self.surface_frame(face).tool_pose(path.points_uv_m[0], STANDOFF)
 
     def worker_ik(self, tip, seed):
-        names = joint_names(WORKER)
-        q = solve_near(self.p, WORKER, seed, self.tool0_target(tip), np.array([seed[j] for j in names]))
+        names = joint_names(getattr(self, 'worker', WORKER))
+        q = solve_near(self.p, getattr(self, 'worker', WORKER), seed, self.tool0_target(tip), np.array([seed[j] for j in names]))
         if np.max(abs(q - [seed[j] for j in names])) > .35:
             raise ValueError('Worker continuation jump')
         return dict(seed, **dict(zip(names, q)))
@@ -192,8 +216,9 @@ class DrawingModel:
         if not h.full_check(pose, state):
             raise ValueError('Robot/self/environment/carton FCL collision')
         gap = min(v['clearance_m'] for v in h.distances(pose, state))
-        if gap < .02:
-            raise ValueError(f'Arm envelope gap {gap:.6f} < .02 m')
+        min_gap = getattr(self, 'min_arm_gap_m', .02)
+        if gap < min_gap:
+            raise ValueError(f'Arm envelope gap {gap:.6f} < {min_gap:.3f} m')
         for a in HOLDERS:
             actual = self.p.chains[a].forward(state) @ h.tcp_offsets[a]
             desired = pose @ h.offsets[a]
@@ -204,10 +229,11 @@ class DrawingModel:
             if error > 1e-6 or angle > 1e-5:
                 raise ValueError(f'{a}: fixed holder error {error:.3g} m, {angle:.3g} rad')
         # Separate virtual marker geometry. The last 6 mm is a tapered point.
-        tool = self.p.chains[WORKER].forward(state)
+        worker = getattr(self, 'worker', WORKER)
+        tool = self.p.chains[worker].forward(state)
         probe = getattr(self, 'probe_tool', None)
-        length = probe.length_m if probe else PEN_LENGTH
-        radius = probe.tip_radius_m if probe else PEN_RADIUS
+        length = probe.length_m if probe else getattr(self, 'pen_length', PEN_LENGTH)
+        radius = probe.tip_radius_m if probe else getattr(self, 'pen_radius', PEN_RADIUS)
         tip_length = 2*radius if probe else .006
         lengths = np.linspace(.18, length, max(61, int(np.ceil((length-.18)/.002))+1))
         points = tool[:3, 3] + lengths[:, None] * tool[:3, 2]
@@ -252,7 +278,7 @@ class DrawingModel:
         world = self.p.spheres.world(state)
         for a in ROBOT_IDS:
             keep = np.ones(len(world[a]), dtype=bool)
-            if a == WORKER:
+            if a == worker:
                 keep = np.array([not ('_robotiq_' in link or '_wrist_camera_' in link or
                                     link.endswith(('_wrist_3_link', '_wrist_2_link')))
                                  for link in self.p.spheres.links[a]])
@@ -375,13 +401,13 @@ class DrawingModel:
         if np.max(abs(current - pre)) > 1e-6:
             self.current_phase = 'transfer_to_' + face
             # Free transit: choose a checked joint branch, retaining the holders.
-            names = joint_names(WORKER)
+            names = joint_names(self.worker)
             start = np.array([self.state[j] for j in names])
             guesses = [start] + list(np.random.default_rng(19).uniform(-3., 3., (20, 6)))
             candidates = []
             for guess in guesses:
                 try:
-                    q = solve_near(self.p, WORKER, self.state, self.tool0_target(pre), guess)
+                    q = solve_near(self.p, self.worker, self.state, self.tool0_target(pre), guess)
                     if not any(np.linalg.norm(q-v)<1e-5 for v in candidates):
                         candidates.append(q)
                 except ValueError:
@@ -511,7 +537,7 @@ class DrawingModel:
             raise ValueError('Call draw_face before presenting another surface')
         name = f'present_{face}'
         self.current_phase = name
-        for candidate in itertools.islice(presentation_candidates(face), self.presentation_budget):
+        for candidate in itertools.islice(presentation_candidates(face, getattr(self, 'worker', WORKER)), self.presentation_budget):
             begun = time.monotonic()
             record = dict(face=face, candidate=asdict(candidate), status='SEARCHING', rejections=[])
             self.presentations.append(record)
@@ -547,7 +573,7 @@ class DrawingModel:
             current_tip, target_tip, atol=1e-8, rtol=0
         ):
             return None, self.prepare_drawing(self.pose, self.state, face), None
-        worker_names = joint_names(WORKER)
+        worker_names = joint_names(self.worker)
         start = np.array([self.state[j] for j in worker_names])
         try:
             coarse_poses, coarse_states = self.holder_path(pose_at, 81)
@@ -620,7 +646,7 @@ class DrawingModel:
         board = self.p.spheres.geometry.fk.frames(self.state)['right_charuco']
         cameras = {key: (board @ pair[key]['T_right_charuco_optical']).tolist()
                    for key in ('oak4', 'oak_usb')}
-        payload.update(cameras=cameras, arms=list(ROBOT_IDS), holders=list(HOLDERS), worker=WORKER,
+        payload.update(cameras=cameras, arms=list(ROBOT_IDS), holders=list(HOLDERS), worker=self.worker,
                        radii={arm: values.tolist() for arm, values in self.p.spheres.radii.items()},
                        triangles=(self.holding.triangles-self.holding.dimensions/2).tolist(), boxes=boxes)
         template = Path(__file__).resolve().parents[2] / 'tools/box_drawing_viewer.html'
@@ -643,7 +669,7 @@ class DrawingModel:
 
     def worker_route(self, poses, holder_states, start, goal, candidate):
         states = []
-        worker_names = joint_names(WORKER)
+        worker_names = joint_names(self.worker)
         for progress, pose, state in zip(np.linspace(0, 1, len(poses)), poses, holder_states):
             turn = progress**2 if candidate.translation_leads_turn else progress
             worker = (1-turn)*start + turn*goal
@@ -660,7 +686,7 @@ class DrawingModel:
         tool0 = self.tool0_target(tip)
         for guess in [start, *np.random.default_rng(19).uniform(-3., 3., (20, 6))]:
             try:
-                joints = solve_near(self.p, WORKER, state, tool0, guess)
+                joints = solve_near(self.p, self.worker, state, tool0, guess)
             except ValueError:
                 continue
             if not any(np.linalg.norm(joints - old) < 1e-5 for old in options):
@@ -695,7 +721,7 @@ class DrawingModel:
         pose_at = self.presentation_path(angle_deg, world_yaw_deg, world_offset_m, translation_leads_turn)
         target = pose_at(1.)
         self.current_phase = name
-        worker_names = joint_names(WORKER)
+        worker_names = joint_names(self.worker)
         first_tip = self.actual_tip(self.state)
         last_tip = self.tip_target(target,face,0.,standoff=STANDOFF)
         rv = Rotation.from_matrix(last_tip[:3,:3]@first_tip[:3,:3].T).as_rotvec()
@@ -752,7 +778,7 @@ class DrawingModel:
                  for _, states, _ in routes]
         if np.max(np.abs(paths[0][0] - [self.state[j] for j in self.names])) > 1e-7:
             raise ValueError('Discontinuous return start before replanning')
-        worker = [self.names.index(j) for j in joint_names(WORKER)]
+        worker = [self.names.index(j) for j in joint_names(self.worker)]
         parked = paths[-1][-1, worker]
         end = paths[-1][-1]
         if np.max(np.abs(end - [self.worker_park_state[j] for j in self.names])) > 1e-7:
@@ -801,7 +827,7 @@ class DrawingModel:
 
     def park_worker(self):
         target = dict(self.state)
-        for name in joint_names(WORKER):
+        for name in joint_names(self.worker):
             target[name] = self.worker_park_state[name]
         self.phase('park_worker', [dict(self.state), target], [self.pose, self.pose])
 

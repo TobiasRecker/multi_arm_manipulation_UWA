@@ -375,3 +375,96 @@ def test_partial_home_preview_contains_only_remaining_groups_and_supported_objec
     preview=executor.preview_for(plan,current,None)
     assert preview['groups']==[group] and preview['start']==current['start']
     assert preview['duration_s']==51. and preview['object_tracks'][0]['pose']=='landed'
+
+
+def test_unloaded_return_home_skips_hydrogen_and_loaded_runs_in_parallel(tmp_path, monkeypatch):
+    import threading
+    import run_return_home as runner
+
+    req_file = tmp_path / "req.json"
+    req_file.write_text(json.dumps(dict(arms=[ARMS[0]], objects=[], scene_confirmed=True)))
+    monkeypatch.setattr(runner, "observe", lambda out, live=False: (dict(model_signature="sig"), dict(
+        area_released=True, pending=[], session_id="s", area_released_at=1.,
+        settings=dict(speed_percent=START_PERCENT), protection=dict(known_collisions=[]))))
+    monkeypatch.setattr(runner, "strategy", lambda *a, **k: pytest.fail("Hydrogen must be skipped when unloaded"))
+
+    def fake_compile(cmd, log, timeout):
+        planning = tmp_path / "out/planning"
+        planning.mkdir(parents=True, exist_ok=True)
+        (planning / "plan.json").write_text(json.dumps(dict(
+            objects=[], home=[], kept_arms=[], live_blockers=[], advice=json.loads((tmp_path / "out/advice.json").read_text()))))
+        return ""
+
+    monkeypatch.setattr(runner, "offline_tool", lambda *a: list(a))
+    monkeypatch.setattr(runner, "logged_command", fake_compile)
+    out = tmp_path / "out"
+    out.mkdir()
+    args = SimpleNamespace(mode="live", request=req_file, advice=None, runs=tmp_path, live_config=None)
+    result = runner.run(args, runner.Progress(out))
+    assert result["strategy_source"] == "local_unloaded"
+
+    # Loaded run: observe, strategy, and OAK4 warmup overlap concurrently, and camera stops on pre-execute error.
+    out2 = tmp_path / "out2"
+    out2.mkdir()
+    req2 = tmp_path / "req2.json"
+    req2.write_text(json.dumps(dict(arms=[ARMS[0]], objects=[object_request([ARMS[0]])], scene_confirmed=True)))
+    barrier = threading.Barrier(3, timeout=2.)
+    cam = SimpleNamespace(stopped=False)
+    cam.stop = lambda: setattr(cam, "stopped", True)
+
+    def par_observe(*a, **k):
+        barrier.wait()
+        return dict(model_signature="sig"), dict(
+            area_released=True, pending=[], session_id="s", area_released_at=1.,
+            settings=dict(speed_percent=START_PERCENT), protection=dict(known_collisions=[]))
+
+    def par_strategy(*a, **k):
+        barrier.wait()
+        return dict(home_routes=list(ROUTES), placement_routes=list(PLACEMENT_ROUTES),
+                    reason="Parallel", assumptions=[], source="local")
+
+    def par_cam(*a, **k):
+        barrier.wait()
+        return cam
+
+    monkeypatch.setattr(runner, "observe", par_observe)
+    monkeypatch.setattr(runner, "strategy", par_strategy)
+    monkeypatch.setattr(runner, "_start_oak4", par_cam)
+
+    def fake_compile2(cmd, log, timeout):
+        planning = out2 / "planning"
+        planning.mkdir(parents=True, exist_ok=True)
+        (planning / "plan.json").write_text(json.dumps(dict(
+            objects=[dict(loaded=[], retreat=[], name="Box")], home=[], kept_arms=[], live_blockers=[],
+            advice=json.loads((out2 / "advice.json").read_text()))))
+        return ""
+
+    monkeypatch.setattr(runner, "logged_command", fake_compile2)
+    with pytest.raises(ValueError, match="Hydrogen unavailable"):
+        runner.run(SimpleNamespace(mode="live", request=req2, advice=None, runs=tmp_path, live_config=tmp_path / "live.json"),
+                   runner.Progress(out2))
+    assert cam.stopped is True
+
+
+def test_remote_phase_reads_stdout_json_without_fallback_cat(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    import run_return_home as runner
+
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}")
+    for p in ("execute_return_home.py", "return_home_model.py", "lightweight_hardware_model.py"):
+        pass
+    monkeypatch.setattr(runner, "sha", lambda _p: "a" * 64)
+    monkeypatch.setattr(runner, "n100", lambda *a: ["ssh-cmd"])
+    process = MagicMock()
+    process.__enter__.return_value = process
+    process.stdout = ['WAITING_FOR_MOTION_REVIEW rev1\n',
+                      'PHASE_RESULT_JSON {"success": true, "phase": "home"}\n']
+    process.wait.return_value = 0
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: process)
+    monkeypatch.setattr(runner, "logged_command", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no fallback cat")))
+
+    events = list(runner.remote_phase(
+        "remote/dir", 0, "b" * 64, dict(session_id="s", area_released_at=1.), tmp_path, "home", None))
+    assert events == [("waiting", "rev1"), ("complete", {"success": True, "phase": "home"})]
+    assert json.loads((tmp_path / "phase-0.json").read_text()) == {"success": True, "phase": "home"}

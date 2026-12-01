@@ -37,7 +37,7 @@ class Simulation(MotionNode):
         self.stop_directory=self.directory
         self.q={}
         self.cfg=json.loads((self.directory/'scene.json').read_text())['cfg']
-        self.motion_arms = (*ARMS, 'left_front') if self.cfg.get('drawing_recipe') else ARMS
+        self.motion_arms = (*ARMS, self.cfg.get('worker_arm', 'left_front')) if self.cfg.get('drawing_recipe') else ARMS
         self.contact=None
         self.object=None
         self.phase='observe'

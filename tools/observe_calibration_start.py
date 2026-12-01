@@ -23,6 +23,7 @@ from uwa_cell_tasks.motion_review import ReviewStore
 MODULES = ['uwa_cell_motion.planning', 'uwa_cell_motion.hardware_model',
     'uwa_cell_motion.geometry', 'uwa_cell_motion.stopping_reserve', 'uwa_cell_motion.common',
     'uwa_cell_calibration.model', 'uwa_cell_control.scan_separation', 'uwa_cell_control.view_geometry']
+_DEFAULT_HARDWARE_PROBLEM = HardwareProblem
 
 
 def released_area(expected=None):
@@ -37,6 +38,7 @@ def released_area(expected=None):
 def observe(output):
     require_domain('hardware')
     status = released_area()
+    speed_percent = (status.get('settings') or {}).get('speed_percent')
     from uwa_cell_motion.protection_backend import minimal_enabled
     minimal = minimal_enabled()
     runtime = Path.home()/'uwa-ur-runtime'
@@ -48,7 +50,11 @@ def observe(output):
     repo = runtime / 'src/multi_arm_manipulation_UWA'
     cfg = config(repo / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml')
     output.mkdir(parents=True, exist_ok=True)
-    problem = HardwareProblem(output / 'model-context', cfg, repo / 'config/hardware_inventory.yaml')
+    if HardwareProblem is _DEFAULT_HARDWARE_PROBLEM:
+        from lightweight_hardware_model import lightweight_hardware_problem
+        problem = lightweight_hardware_problem(output / 'model-context', cfg, repo / 'config/hardware_inventory.yaml')
+    else:
+        problem = HardwareProblem(output / 'model-context', cfg, repo / 'config/hardware_inventory.yaml')
     tree = ET.fromstring(problem.description)
     for mesh in tree.iter('mesh'):
         path = Path(mesh.get('filename').removeprefix('file://'))
@@ -77,6 +83,7 @@ def observe(output):
             source_records=records,hardware_binding=problem.binding,protection_backend='minimal',
             source='Shared C++ actual joint snapshot; no stationarity or native-mode test',
             area_session=status['session_id'],
+            **({'speed_percent':speed_percent} if speed_percent is not None else {}),
             tool_policy='unobserved fingers: full opening envelope; zero is a model coordinate'))
         dump(output/'model-context.json',context)
         return
@@ -108,6 +115,7 @@ def observe(output):
         dump(output / 'snapshot.json', dict(schema_version=1, execution_mode='hardware', start=start,
             source_records=records, hardware_binding=problem.binding,
             source='output-only RTDE actual joints', area_session=status['session_id'],
+            **({'speed_percent': speed_percent} if speed_percent is not None else {}),
             tool_policy='unobserved fingers: full opening envelope; zero is a model coordinate',
             stationarity={rid: standstill.stationarity_evidence(rid, now) for rid in ROBOT_IDS}))
         dump(output / 'model-context.json', context)

@@ -2,6 +2,7 @@
 """Program Library workflow for planning and reviewed Return to Home execution."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -18,31 +19,40 @@ from run_carton_program import (
 PURPOSE = "return-to-home"
 OBSERVE = """source "$1/scripts/control_env.bash"
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -c '
+import hashlib
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from uwa_cell_motion.common import config
-from uwa_cell_motion.hardware_model import HardwareProblem
 from uwa_cell_tasks.minimal_snapshot import observe
 from uwa_cell_tasks.motion_review import ReviewStore
 binding = {}
 exec(sys.argv[2], binding)
+lightweight = {"__self_sha256__": hashlib.sha256(sys.argv[4].encode()).hexdigest()}
+exec(sys.argv[4], lightweight)
 repo = Path(sys.argv[1]).resolve()
 status = ReviewStore().status("return_to_home")
+if sys.argv[3] == "live":
+    from uwa_cell_motion.minimal_execution import protection_call
+    try:
+        protection = protection_call("status")["detail"]
+    except RuntimeError as error:
+        if str(error) != "Protection service unavailable: status":
+            raise
+        print("Retrying read-only status lookup after ROS discovery timeout.", file=sys.stderr)
+        protection = protection_call("status")["detail"]
+    status["protection"] = {key: protection[key] for key in ("known_collisions", "unavailable_arms")}
 with TemporaryDirectory(prefix="return-home-model-") as folder:
-    model = HardwareProblem(Path(folder), config(repo / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
-                            repo / "config/hardware_inventory.yaml")
+    model = lightweight["lightweight_hardware_problem"](
+        Path(folder), config(repo / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
+        repo / "config/hardware_inventory.yaml")
     snapshot = observe()
     if snapshot["model_signature"] != model.signature:
         raise ValueError("The active N100 collision model differs from its local planning model.")
     snapshot["model_identity"] = binding["model_identity"](model)
-if sys.argv[3] == "live":
-    from uwa_cell_motion.minimal_execution import protection_call
-    protection = protection_call("status")["detail"]
-    status["protection"] = {key: protection[key] for key in ("known_collisions", "unavailable_arms")}
 print(json.dumps(dict(snapshot=snapshot, status=status), allow_nan=False))
-' "$1" "$2" "$3"
+' "$1" "$2" "$3" "$4"
 """
 
 
@@ -110,12 +120,30 @@ def observe(out, *, live=False):
     if selected_runtime() is None:
         raise ValueError("Open the Library from the active N100 minimal Robot Power instance.")
     module = (REPO / "tools/return_home_model.py").read_text()
-    raw = logged_command(n100(OBSERVE, CELL, module, "live" if live else "plan"),
+    lightweight = (REPO / "tools/lightweight_hardware_model.py").read_text()
+    raw = logged_command(n100(OBSERVE, CELL, module, "live" if live else "plan", lightweight),
                          out / "n100-observation.log", 30, separate_stdout=True)
     data = json.loads(raw)
     if data["snapshot"].get("protection_backend") != "minimal":
         raise ValueError("The configured N100 did not provide minimal protection state.")
     return data["snapshot"], data["status"]
+
+
+def unloaded_strategy():
+    return dict(
+        home_routes=list(ROUTES),
+        placement_routes=list(PLACEMENT_ROUTES),
+        source="local_unloaded",
+        reason="Unloaded Return to Home uses the deterministic local Home route order without an external Hydrogen call.",
+        assumptions=[],
+    )
+
+
+def _start_oak4(out, live_config):
+    cam = live_inputs(live_config)
+    camera = carton_camera(out, cam["focus"])
+    camera.start()
+    return camera
 
 
 def strategy(request, *, use_model=True):
@@ -209,11 +237,13 @@ executor_hash=$6
 review_hash=$7
 area_at=$8
 model_hash=$9
-shift 9
+lightweight_hash=${10}
+shift 10
 source "$cell/scripts/control_env.bash"
 [[ $(sha256sum -- "$folder/execute_return_home.py" | cut -d ' ' -f 1) == "$executor_hash" ]]
 [[ $(sha256sum -- "$folder/return_home_review_store.py" | cut -d ' ' -f 1) == "$review_hash" ]]
 [[ $(sha256sum -- "$folder/return_home_model.py" | cut -d ' ' -f 1) == "$model_hash" ]]
+[[ $(sha256sum -- "$folder/lightweight_hardware_model.py" | cut -d ' ' -f 1) == "$lightweight_hash" ]]
 if [[ $# -eq 2 ]]; then
     set -- --photo "$1" --metadata "$2"
 fi
@@ -223,44 +253,49 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_r
     worker = REPO / "tools/execute_return_home.py"
     review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
     model = REPO / "tools/return_home_model.py"
+    lightweight = REPO / "tools/lightweight_hardware_model.py"
     log = out / f"n100-{index}-{phase}.log"
     run = n100(script, remote, CELL, digest, status["session_id"], index, sha(worker), sha(review),
-               status["area_released_at"], sha(model), *files)
+               status["area_released_at"], sha(model), sha(lightweight), *files)
+    result = None
     with log.open("w") as stream, subprocess.Popen(
             [str(arg) for arg in run], cwd=WORKSPACE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
         for line in child.stdout:
             stream.write(line)
             stream.flush()
-            if line.strip() == "WAITING_FOR_OPERATOR_RESUME":
+            if line.startswith("PHASE_RESULT_JSON "):
+                result = json.loads(line.split(" ", 1)[1])
+            elif line.strip() == "WAITING_FOR_OPERATOR_RESUME":
                 yield "resume", None
             elif line.startswith("WAITING_FOR_"):
                 yield "waiting", line.strip().rsplit(" ", 1)[-1]
             elif line.startswith("REVIEW_ACCEPTED_"):
                 yield "accepted", line.strip().rsplit(" ", 1)[-1]
         code = child.wait()
-    saved = logged_command(n100('cat -- "$1/phase-$2.json"', remote, index),
-                           out / f"n100-{index}-result.log", 15, separate_stdout=True)
-    result = json.loads(saved)
+    if result is None:
+        saved = logged_command(n100('cat -- "$1/phase-$2.json"', remote, index),
+                               out / f"n100-{index}-result.log", 15, separate_stdout=True)
+        result = json.loads(saved)
     write(out / f"phase-{index}.json", result)
     if code or not result["success"]:
         raise RuntimeError(result.get("error") or f"N100 phase {phase} did not complete. See Safety log.")
     yield "complete", result
 
 
-def execute(plan, path, out, status, live_config, progress, result):
+def execute(plan, path, out, status, live_config, progress, result, *, camera=None):
     first_marker = out.parent / ".return-home-first-loaded-reviewed.json"
     wait_for_first_review(out, path, first_marker, progress, result)
     remote = f"setup/tasks/{PURPOSE}/{out.name}"
     worker = REPO / "tools/execute_return_home.py"
     review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
     model = REPO / "tools/return_home_model.py"
+    lightweight = REPO / "tools/lightweight_hardware_model.py"
     logged_command(n100('mkdir -p -- "$(dirname -- "$1")"; mkdir -- "$1"', remote),
                    out / "n100-handoff.log", 20)
-    upload(remote + "/", path, out / "upload-execution.log", worker, model)
+    upload(remote + "/", path, out / "upload-execution.log", worker, model, lightweight)
     upload(remote + "/return_home_review_store.py", review, out / "upload-review-store.log")
-    camera = None
     try:
-        if plan["objects"]:
+        if plan["objects"] and camera is None:
             cam = live_inputs(live_config)
             camera = carton_camera(out, cam["focus"])
             camera.start()
@@ -289,43 +324,72 @@ def execute(plan, path, out, status, live_config, progress, result):
 def run(args, progress):
     out = progress.output
     progress.update("snapshot", "Reading the four-arm start and the selected held-object records.")
-    if args.mode == "demo":
-        request, snapshot = recorded_fixture(out, args.runs)
-        status = {"settings": {"speed_percent": 100 / 3}}
-    else:
-        request = validate_request(load_json(args.request))
-        snapshot, status = observe(out, live=args.mode == "live")
+    camera = None
+    camera_handed_off = False
+    try:
+        if args.mode == "demo":
+            request, snapshot = recorded_fixture(out, args.runs)
+            status = {"settings": {"speed_percent": 100 / 3}}
+            write(out / "snapshot.json", snapshot)
+            write(out / "request.json", request)
+            progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
+            recommendation = load_json(args.advice) if args.advice else strategy(request)
+        else:
+            request = validate_request(load_json(args.request))
+            need_hydrogen = not args.advice and bool(request["objects"])
+            need_camera = args.mode == "live" and bool(request["objects"]) and args.live_config is not None
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                obs_future = pool.submit(observe, out, live=(args.mode == "live"))
+                adv_future = pool.submit(strategy, request) if need_hydrogen else None
+                cam_future = pool.submit(_start_oak4, out, args.live_config) if need_camera else None
+                try:
+                    snapshot, status = obs_future.result()
+                    if args.mode == "live":
+                        if not status["area_released"]:
+                            raise ValueError("Release the work area in UWA Robot Power before preparing a live return.")
+                        if status["pending"]:
+                            raise ValueError("Finish the existing Motion Review before starting Return to Home.")
+                        if status["protection"]["known_collisions"]:
+                            conflict = status["protection"]["known_collisions"][0]
+                            links = " / ".join(conflict.get("links", []))
+                            raise ValueError(f"The N100 retains a geometry conflict ({links}). Inspect the UWA Robot Power Safety log.")
+                    write(out / "snapshot.json", snapshot)
+                    write(out / "request.json", request)
+                    if args.advice:
+                        recommendation = load_json(args.advice)
+                    elif adv_future is not None:
+                        progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
+                        recommendation = adv_future.result()
+                    else:
+                        recommendation = unloaded_strategy()
+                finally:
+                    if cam_future is not None:
+                        try:
+                            camera = cam_future.result()
+                        except Exception:
+                            camera = None
+        write(out / "advice.json", recommendation)
+        planning = out / "planning"
+        progress.update("planning", "Checking the loaded path, stationary release, withdrawal and Home from the frozen inputs.")
+        logged_command(offline_tool("prepare_return_home.py", "--request", out / "request.json",
+            "--snapshot", out / "snapshot.json", "--advice", out / "advice.json", "--runs", args.runs,
+            "--output", planning, "--speed-percent", status["settings"]["speed_percent"]),
+            out / "compile.log", 420)
+        path = planning / "plan.json"
+        plan = load_json(path)
+        result = summarize(plan, path)
         if args.mode == "live":
-            if not status["area_released"]:
-                raise ValueError("Release the work area in UWA Robot Power before preparing a live return.")
-            if status["pending"]:
-                raise ValueError("Finish the existing Motion Review before starting Return to Home.")
-            if status["protection"]["known_collisions"]:
-                conflict = status["protection"]["known_collisions"][0]
-                links = " / ".join(conflict.get("links", []))
-                raise ValueError(f"The N100 retains a geometry conflict ({links}). Inspect the UWA Robot Power Safety log.")
-    write(out / "snapshot.json", snapshot)
-    write(out / "request.json", request)
-    progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
-    recommendation = (load_json(args.advice) if args.advice else strategy(request))
-    write(out / "advice.json", recommendation)
-    planning = out / "planning"
-    progress.update("planning", "Checking the loaded path, stationary release, withdrawal and Home from the frozen inputs.")
-    logged_command(offline_tool("prepare_return_home.py", "--request", out / "request.json",
-        "--snapshot", out / "snapshot.json", "--advice", out / "advice.json", "--runs", args.runs,
-        "--output", planning, "--speed-percent", status["settings"]["speed_percent"]),
-        out / "compile.log", 420)
-    path = planning / "plan.json"
-    plan = load_json(path)
-    result = summarize(plan, path)
-    if args.mode == "live":
-        if plan["live_blockers"]:
-            raise ValueError(" ".join(plan["live_blockers"]))
-        if recommendation["source"] == "local":
-            raise ValueError("Hydrogen unavailable. The locally checked plan is saved. Use Plan only to inspect it.")
-        if list(phase_list(plan)):
-            result = execute(plan, path, out, status, args.live_config, progress, result)
-    return result
+            if plan["live_blockers"]:
+                raise ValueError(" ".join(plan["live_blockers"]))
+            if recommendation["source"] == "local":
+                raise ValueError("Hydrogen unavailable. The locally checked plan is saved. Use Plan only to inspect it.")
+            if list(phase_list(plan)):
+                camera_handed_off = True
+                result = execute(plan, path, out, status, args.live_config, progress, result, camera=camera)
+        return result
+    finally:
+        if camera is not None and not camera_handed_off:
+            camera.stop()
 
 
 def main():

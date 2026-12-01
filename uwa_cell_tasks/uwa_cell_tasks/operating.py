@@ -19,11 +19,12 @@ def velocity_limits(names,task):
     # Unselected left obstacles retain their commissioning envelope.
     overrides=task.get('joint_velocity_overrides_rad_s',{})
     caps = []
+    worker_prefix = task.get('worker_arm', 'left_front') + '_'
     for name in names:
         is_finger = '_robotiq_' in name
         if name.startswith(('right_front_', 'right_rear_')):
             caps.append(finger if is_finger else overrides.get(name, arm))
-        elif task.get('drawing_recipe') and name.startswith('left_front_') and not is_finger:
+        elif task.get('drawing_recipe') and name.startswith(worker_prefix) and not is_finger:
             caps.append(arm)
         else:
             caps.append(.05)

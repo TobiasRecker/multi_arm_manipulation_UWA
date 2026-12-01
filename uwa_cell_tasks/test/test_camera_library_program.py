@@ -111,3 +111,49 @@ def test_calibration_publishes_only_complete_result_without_robot_calls(tmp_path
             runner.calibrate_camera(runner.Progress(out), tmp_path/'config.json')
         assert not shared.exists()
     assert capture_modes == (['standard'] if fixed_fit else ['standard', 'charuco'])
+
+
+@pytest.mark.parametrize('oak4_ok', [True, False])
+def test_calibration_runs_oak4_and_secondary_concurrently_and_publishes_only_on_oak4_success(tmp_path, monkeypatch, oak4_ok):
+    import threading
+    out = tmp_path / 'run'
+    out.mkdir()
+    capture = tmp_path / 'capture'
+    capture.mkdir()
+    (capture / 'metadata.json').write_text('{}')
+    shared = tmp_path / 'shared.json'
+    sec_shared = tmp_path / 'sec-shared.json'
+    sec_cfg = dict(camera_session=sec_shared, intrinsics=tmp_path / 'USB_K.json', focus=112)
+    monkeypatch.setattr(runner, 'live_inputs', lambda _: dict(
+        camera_session=shared, intrinsics=tmp_path / 'K.json', focus=107, secondary_camera=sec_cfg))
+    session = dict(right_marker_count=17, held_out_rms_px=1.2,
+                   valid_from='2026-11-20T10:00:00+08:00', valid_until='2026-11-20T22:00:00+08:00')
+    sec_session = dict(session, right_marker_count=14, held_out_rms_px=0.9)
+    barrier = threading.Barrier(2, timeout=2.)
+
+    def oak4_capture(*args, **kwargs):
+        barrier.wait()
+        return json.dumps(dict(mode='standard', directory=str(capture), metadata=str(capture / 'metadata.json')))
+
+    def sec_work(_out, cfg):
+        assert cfg is sec_cfg
+        barrier.wait()
+        return sec_session, dict(valid_from=sec_session['valid_from'], valid_until=sec_session['valid_until'],
+                                 markers=14, held_out_rms_px=0.9)
+
+    monkeypatch.setattr(runner, 'logged_command', oak4_capture)
+    monkeypatch.setattr(runner, 'measure_fixed_reference', lambda *a: capture)
+    monkeypatch.setattr(runner, 'create_session', lambda *a, **k: session)
+    monkeypatch.setattr(runner, '_calibrate_secondary_work', sec_work)
+    import cv2
+    monkeypatch.setattr(cv2, 'imread', lambda _: np.zeros((2, 2, 3), np.uint8))
+    monkeypatch.setattr(cv2, 'imwrite', lambda path, _img: (Path(path).write_bytes(b'preview'), True)[1] if oak4_ok else False)
+
+    if oak4_ok:
+        result = runner.calibrate_camera(runner.Progress(out), tmp_path / 'config.json')
+        assert json.loads(sec_shared.read_text()) == sec_session
+        assert result['secondary_camera']['markers'] == 14
+    else:
+        with pytest.raises(ValueError, match='preview'):
+            runner.calibrate_camera(runner.Progress(out), tmp_path / 'config.json')
+        assert not sec_shared.exists()

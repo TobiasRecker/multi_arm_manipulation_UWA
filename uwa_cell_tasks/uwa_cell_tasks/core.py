@@ -94,9 +94,24 @@ def configuration(path=None, *, drawing_recipe=None):
         if cfg.get('roll_long_axis'):
             raise ValueError('Choose one drawing or roll recipe')
     for key, value in cfg.items():
-        if key in ('schema_version', 'arms', 'object_id', 'simulation_assumptions','gripper_transmission','physics_engine','force_observation','exploration_mode','roll_long_axis','placement_table','force_comparison_lift','joint_velocity_overrides_rad_s','simulation_stop_reserve_mode','drawing_recipe'): continue
+        if key in ('schema_version', 'arms', 'object_id', 'simulation_assumptions','gripper_transmission','physics_engine','force_observation','exploration_mode','roll_long_axis','placement_table','force_comparison_lift','joint_velocity_overrides_rad_s','simulation_stop_reserve_mode','drawing_recipe','measured_carton','worker_arm','pen_model','hardware_inventory','include_right_table_mount_collision','object_anchor'): continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError('Expected positive finite ' + key)
+    if not isinstance(cfg.get('measured_carton', False), bool):
+        raise ValueError('measured_carton must be boolean')
+    if cfg.get('worker_arm', 'left_front') not in ('left_front', 'left_rear'):
+        raise ValueError('worker_arm must be left_front or left_rear')
+    if cfg.get('pen_model') not in (None, 'pen_grasp_v1'):
+        raise ValueError('Unsupported pen_model')
+    if cfg.get('hardware_inventory') is not None and not isinstance(cfg['hardware_inventory'], str):
+        raise ValueError('hardware_inventory must be a path string')
+    if not isinstance(cfg.get('include_right_table_mount_collision', False), bool):
+        raise ValueError('include_right_table_mount_collision must be boolean')
+    if cfg.get('object_anchor') is not None:
+        anchor = cfg['object_anchor']
+        if not isinstance(anchor, dict) or not isinstance(anchor.get('frame'), str) or 'T_anchor_object' not in anchor:
+            raise ValueError('object_anchor requires frame and T_anchor_object')
+        rigid(anchor['T_anchor_object'])
     if cfg['simulation_stop_reserve_mode'] not in ('enforce','observe'):
         raise ValueError('simulation_stop_reserve_mode must be enforce or observe')
     if cfg['simulation_stop_reserve_mode']=='observe' and not cfg['exploration_mode']:

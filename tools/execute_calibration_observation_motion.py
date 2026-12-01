@@ -26,6 +26,7 @@ from uwa_cell_motion.hardware_state import require_domain
 from uwa_cell_tasks.reviewed_carton_execution import _build_goal, _start_matches, _monitor
 from uwa_cell_motion.common import ROBOT_IDS
 from std_srvs.srv import Trigger
+_DEFAULT_HARDWARE_PROBLEM = HardwareProblem
 
 
 def checked_plans(folder, digest, cap):
@@ -163,12 +164,16 @@ def main(args):
     records=[]
     with motion_context():
         first=plans[0]
-        problem=HardwareProblem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
+        from uwa_cell_motion.protection_backend import minimal_enabled
+        if minimal_enabled() and HardwareProblem is _DEFAULT_HARDWARE_PROBLEM:
+            from lightweight_hardware_model import lightweight_hardware_problem
+            problem=lightweight_hardware_problem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
+        else:
+            problem=HardwareProblem(args.output/'model',first['config'],first['inventory'],first.get('layout_path'))
         for plan in plans:
             if problem.binding!=plan['hardware_binding'] or problem.spheres.geometry.assets!=plan['mesh_sha256'] or problem.cfg!=plan['config']:
                 raise ValueError('Active hardware model/assets/configuration changed; recompile')
         selected=[p['request']['selected'][0] for p in plans]
-        from uwa_cell_motion.protection_backend import minimal_enabled
         if minimal_enabled():
             run_minimal_sequence(problem,plans,args,check_area)
             print('ALL_FOUR_OBSERVATION_POSES_REACHED',flush=True)

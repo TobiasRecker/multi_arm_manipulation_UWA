@@ -128,13 +128,22 @@ class ContactDrawing:
             transform = (frames[body.link] @ body.fixed).copy()
             transform[:3,3] += transform[:3,:3] @ ((lo+hi)/2)
             env.append((body.link, transform, (hi-lo)/2))
+        cfg = problem.scene_record['cfg']
+        worker_arm = cfg.get('worker_arm', self.reference.get('working_arm', WORKER))
+        pen_length = float(cfg.get('pen_length_m', self.reference.get('pen_length_m', PEN_LENGTH)))
+        pen_radius = float(self.reference.get('pen_radius_m', 0.0105 if cfg.get('pen_model') == 'pen_grasp_v1' else 0.003))
+        min_arm_gap_m = float(self.reference.get('min_arm_gap_m', 0.04 if worker_arm == 'left_rear' else 0.02))
         checker = DrawingModel.__new__(DrawingModel)
         checker.p = problem
+        checker.worker = worker_arm
+        checker.pen_length = pen_length
+        checker.pen_radius = pen_radius
+        checker.min_arm_gap_m = min_arm_gap_m
         checker.holding = SimpleNamespace(dimensions=dims, offsets=new_offsets,
             tcp_offsets=solver.tcp_offsets, environment_boxes=env, full_check=collision, distances=distances)
         chain = problem.chains[ARMS[0]]
-        names = [j for arm in (*ARMS, WORKER) for j in joint_names(arm)]
-        worker = joint_names(WORKER)
+        names = [j for arm in (*ARMS, worker_arm) for j in joint_names(arm)]
+        worker = joint_names(worker_arm)
         origin = observed_asset @ center
         first = self.connectors[0]
         ref_origin = chain.forward(dict(reference_state,**dict(zip(
@@ -144,7 +153,6 @@ class ContactDrawing:
         if np.linalg.norm(shift)>.01 or np.linalg.norm(correction)>.04:
             raise ValueError('Fresh grasp starts outside the reviewed pickup corridor')
         park = np.array([start[j] for j in worker])
-        cfg = problem.scene_record['cfg']
         limits = (cfg['joint_velocity_rad_s'], cfg['joint_acceleration_rad_s2'], cfg['joint_jerk_rad_s3'])
         spec = None
         if cfg.get('seek_contact'):
@@ -222,8 +230,8 @@ class ContactDrawing:
                         state=checked, pose=pose.tolist()))
                     raise ValueError(f'{phase_id}, sample {index}: {error}') from error
                 if phase.get('drawing') or operation:
-                    tool = problem.chains[WORKER].forward(checked)
-                    tip = tool[:3,3]+PEN_LENGTH*tool[:3,2]
+                    tool = problem.chains[worker_arm].forward(checked)
+                    tip = tool[:3,3]+pen_length*tool[:3,2]
                     local = pose[:3,:3].T@(tip-pose[:3,3])
                     if operation:
                         rel = local - frame.origin_m

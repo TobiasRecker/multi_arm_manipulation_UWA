@@ -1,5 +1,45 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Beschleunigung von Return to Home, Kamera-Kalibrierung, Pen Grasp und Multi-Camera, 01.12.2026
+
+- Auf Nutzerfreigabe (Punkte 1–6) ohne Berührung von C++-Schutzkern, UR-Treibern, `0,1 rad/s`-Tempo oder `checker_identity()` umgesetzt:
+  - `tools/lightweight_hardware_model.py`: gecachter URDF/SRDF/Signatur-Kontext (`0,676 s` kalt, `0,037 s` warm vs. `1,303 s` `HardwareProblem` auf ROSmini; identische `signature`, `binding`, `model_identity` und `mesh_sha256`), genutzt in `run_return_home.py`, `execute_return_home.py`, `observe_calibration_start.py`, `execute_pen_grasp.py` und `execute_calibration_observation_motion.py`.
+  - Return to Home: `observe()`, `strategy()` und OAK4-Start laufen parallel; `phase-*.json` kommt via `PHASE_RESULT_JSON` ohne Extra-`cat`-SSH; `prepare_return_home.py` teilt `carry`- und `release_model`; unbeladenes Return to Home nutzt `local_unloaded` ohne Hydrogen.
+  - Kamera-Kalibrierung (`run_carton_program.py`): OAK4 und OAK Pro kalibrieren parallel; sekundäre Session wird erst nach erfolgreichem OAK4-Abschluss veröffentlicht.
+  - Pen Grasp & Multi-Camera (`run_pen_program.py`, `run_multi_camera_program.py`): `observe()` und `capture()` parallel, `speed_percent` im `snapshot.json`, `os.link` und gebündelte Uploads.
+- Verifiziert mit **132 Unit-Tests (3,55 s)** und Offline-Benchmark auf `1b60c74a` (`prepare_return_home.py` **19,290 s** statt 36,92 s bei identischen Routen und Dauern). [Arbeitsprotokoll](work/return-home-pen-calibration-speedup-20261201.md).
+
+## Wiegehub nach Versionsablehnung ausgeführt, 01.12.2026
+
+- Um 14:49 AWST endete der Kartonablauf nach bestätigtem Schließen vor
+  der Armübergabe. Ein zwischen Anfahrt und Kontakt aktualisierter Planer
+  (`prepare_carton_weigh.py`) hatte eine andere Prüfsumme als im Hubbeleg.
+  Der Tasks-Ablauf überprüft nun den vollständigen gebundenen Hubnachweis
+  vor der Kontaktfreigabe und erneut vor dem Schließen. 47 gezielte Tests
+  bestanden, Karton-Aufgabendatei auf dem N100 abgeglichen.
+- Identischer gemeinsamer 20-mm-Hub mit aktuellem Prüfer neu nachgewiesen
+  und nach frischer Bedienerfreigabe um 15:20 AWST ausgeführt. Bestätigter
+  alter Griff unverändert verwendet. Program Library zeigt den gehobenen
+  aktuellen Karton für Return to Home. Der automatische Kraftwert von
+  2,67 kg weicht nach 30,3 min alter unbelasteter Referenz deutlich vom
+  vorherigen Kartonlauf ab. Der Karton bleibt angehoben und gehalten.
+  [Arbeitsprotokoll](work/carton-weigh-source-recovery-20261201.md).
+
+## Rechte Tischklemme in der virtuellen Zelle, 01.12.2026
+
+- Die gemeinsame Beschreibung des kalibrierten Modells enthält die
+  Tischklemme mit Unterbacke, Edelstahlrohr Ø19 × 1200 mm sowie das mobile
+  ChArUco-Board (450 × 360 × 3 mm) mit Führung unten und Klemmhalter oben.
+  Der Einbau liegt in der Mitte der rechten Außenkante, die Rohrachse
+  30 mm weiter innen. Die Druckseite zeigt zur Zellmitte.
+- Das aktuelle Montagebild ist in Gazebo, RViz und neu gerenderten
+  Modellbeschreibungen verfügbar. Es nutzt den vorhandenen Tischrahmen.
+  Die rechte Tischplatte ist in der Ansicht 35 mm dick. Unter ihr zeigt
+  ein Profilabschnitt die Anlage der Unterbacke. Die bisherige OAK4-Pose
+  und die vorhandene Kollisionssignatur sind weiterhin gültig.
+  [Aufbau und Referenz](docs/physical_cell_offline.md#right-table-edge-mount)
+  · [Arbeitsprotokoll](work/right-table-mount-twin-20261201.md).
+
 ## Beschleunigung von Supported carton grasp, 01.12.2026
 
 - Ablauf und Offline-Prüfung ohne Änderung von C++-Schutzkern, UR-Treibern,
@@ -103,6 +143,17 @@
   [Arbeitsprotokoll](work/carton-rgbd-retry-20261201.md).
 
 ## Return to Home nach dem Karton-Wiegehub, 01.12.2026
+
+- Der Lauf mit der ursprünglichen Ablage endete um 12:11 AWST erfolgreich.
+  Beim späteren Kartongriff wurde um 14:49 AWST das Schließen bestätigt.
+  Der Wiegehub wurde wegen einer abweichenden Version von
+  `prepare_carton_weigh.py` vor der Bahnübergabe abgelehnt. Die danach
+  gelesenen Gelenke stimmen mit dem neuen Hubstart überein. **Return to
+  Home** wählte um 14:50 AWST weiterhin den früheren abgeschlossenen Hub
+  und verwarf dessen abweichende Endstellung. Der nächste Aufruf endete
+  bei der ROS-Statusabfrage. Der Schutzdienst lief durch und antwortete
+  beim lesenden Wiederholungsversuch. Keine Arm- oder Greiferbefehle aus
+  diesen Rückkehrversuchen. [Diagnose](work/return-home-20261201.md).
 
 - Die Program Library wählte um 11:39 AWST den Hub vom 26.11. aus. Der heutige
   Hub vom Fortsetzungslauf war nur im Arbeitsordner und in der Aufnahme der

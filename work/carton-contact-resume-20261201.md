@@ -1,6 +1,6 @@
 # Fortsetzung des Kartongriffs nach Uhrabgleich, 01.12.2026
 
-- Codex, wartet auf Bedienerfreigabe. Nutzerauftrag zur Fortsetzung des abgebrochenen
+- Codex, abgeschlossener Teilschritt. Nutzerauftrag zur Fortsetzung des abgebrochenen
   Program-Library-Laufs `9ae67da4f03149b4b1f562f74ad96329`.
 - Beansprucht ist nur dessen vorhandener N100-Kontaktworkflow nach neuem
   Foto unter OAK4-Lease. Die laufende Beschleunigungsarbeit und ihre
@@ -14,9 +14,11 @@
   gegen das frühere Bild geprüft. N100 akzeptierte Bildzeit und Bindung an
   den Einfahrtstand. Kontaktfreigabe `2c11bfde590b4e1994a82c628fefb512`
   eingereicht. Die Höhenanfahrt und Einfahrt werden dabei nicht wiederholt.
-- Kontaktfreigabe steht als `pending`, Risiko `high`, im aktiven N100-Store.
-  Der reguläre Executor wartet auf den Bediener. OAK4-Lease ist freigegeben,
-  der konkrete N100-Kontaktworkflow wartet weiter. Keine Greif- oder
-  Hubausführung bestätigt.
+- Der Bediener genehmigte die Freigabe mit Risiko `high`. Kraftreferenz
+  und Schließbefehle erfolgreich. Der anschließende Hub scheiterte vor
+  Armbewegung an einer geänderten Aufgabendatei. Der Hub wurde danach
+  separat neu geprüft und erfolgreich ausgeführt. OAK4-Lease und
+  Ausführungsworkflow sind wieder freigegeben.
   [N100-Bildprüfung](../../../setup/tasks/carton-contact-resume-20261201/n100-fresh-photo-check.json) ·
-  [Kontaktprotokoll](../../../setup/tasks/carton-contact-resume-20261201/n100-contact-reviewed.log).
+  [Kontaktprotokoll](../../../setup/tasks/carton-contact-resume-20261201/n100-contact-reviewed.log) ·
+  [Geprüfte Hubfortsetzung](carton-weigh-source-recovery-20261201.md).

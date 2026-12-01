@@ -50,3 +50,35 @@
   24 Return-to-Home-Tests bestanden. Eigene Dateien und Planungsworkflow sind
   freigegeben. Die Bedienerfreigabe in der Program Library steht aus.
   [Planungsergebnis](../../../setup/tasks/return-home-20261201/plan-only-verified/progress.json).
+
+## Erneute Fehlerdiagnose um 14:53 AWST
+
+- Der frühere Return-to-Home-Lauf war um 12:11 AWST erfolgreich. Beim neuen
+  Kartongriff wurde um 14:49 AWST das Schließen bestätigt. Der Wiegehub
+  brach noch vor der Bahnübergabe ab, weil `prepare_carton_weigh.py` auf
+  dem N100 von der im eingefrorenen Hubnachweis gebundenen Datei abwich.
+  Die Gelenke lagen beim anschließenden Snapshot innerhalb von 0,040 mrad
+  des neuen Hubstarts.
+- Return to Home bezog um 14:50 AWST erneut den Hub von 11:32 Uhr ein.
+  Die aktuellen Gelenke wichen um bis zu 0,109 rad rechts vorne und
+  0,258 rad rechts hinten von diesem früheren Hubende ab. Toleranz
+  0,0005 rad. Der darauf folgende Versuch scheiterte um 14:52 AWST schon
+  beim Auffinden des ROS-Statusdienstes. Der N100-Dienst blieb aktiv.
+  Die gleichartige lesende Abfrage um 14:53 AWST gelang und meldete
+  vollständige Daten und keine bekannten Kollisionen. Keiner der beiden
+  Return-to-Home-Versuche erreichte eine Bewegungs- oder Öffnungsphase.
+- Diagnose abgeschlossen, keine Laufzeitquelle geändert und kein
+  Hardwarezugriff beansprucht.
+  [Kontaktlauf](../../../setup/tasks/carton-contact-resume-20261201/n100-contact-reviewed.log) ·
+  [Fehlgeschlagene Statusabfrage](../../../setup/tasks/uwa_program_library/f4657d996e944f7c9787fc95d5625c41/n100-observation.log).
+
+## Erneuter Ablauf nach dem bestätigten Hub um 15:20 AWST
+
+- Codex, in Arbeit. Beansprucht sind die Return-to-Home-Planung und bei
+  erfolgreichem Nachweis die Vorbereitung des vom Nutzer beauftragten
+  Live-Laufs über die Bedienerfreigaben. Diagnose und Änderung der
+  Aufgabenabfrage betreffen den Library-Runner.
+- Der neu qualifizierte Wiegehub um 15:20 AWST ist abgeschlossen.
+  N100-Abgleich des neuen Hubendes rechts vorne 0,076 mrad und rechts
+  hinten 0,022 mrad. Arbeitsraum freigegeben, keine offenen Reviews,
+  vollständige Kollisionsdaten, keine bekannten Kontakte.

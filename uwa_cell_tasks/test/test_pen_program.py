@@ -353,3 +353,33 @@ def test_controller_resume_wait_is_not_presented_as_another_motion_review(tmp_pa
     assert [c.args[0] for c in progress.update.call_args_list]==['pen_positioning','pen_positioning']
     assert 'no new motion review' in progress.update.call_args_list[0].args[1]
     popen.assert_called_once()
+
+
+def test_pen_plan_runs_observe_and_capture_in_parallel_without_extra_speed_ssh(tmp_path, monkeypatch):
+    import threading
+    from uwa_cell_control import n100_usb_camera
+    camera_file=tmp_path/'camera.json';camera_file.write_text('{}')
+    session=tmp_path/'session.json';session.write_text('{}')
+    monkeypatch.setattr(runner,'config',lambda:(DEFINITION,dict(camera_session=session,intrinsics=camera_file,focus=112)))
+    observation=tmp_path/'observation';observation.mkdir()
+    (observation/'snapshot.json').write_text('{"area_session":"test","speed_percent":33.333333333333336}')
+    barrier=threading.Barrier(2,timeout=2.)
+    def par_observe(*a):
+        barrier.wait()
+        return observation
+    def par_wait(*a):
+        barrier.wait()
+    monkeypatch.setattr(runner,'observe',par_observe)
+    camera=Mock();monkeypatch.setattr(n100_usb_camera,'N100UsbCamera',lambda *a:camera)
+    monkeypatch.setattr(runner,'wait_camera',par_wait)
+    monkeypatch.setattr(runner,'capture',lambda *a:tmp_path/'initial-photo')
+    monkeypatch.setattr(runner,'offline_tool',lambda *a:['planner'])
+    monkeypatch.setattr(runner,'n100',Mock(side_effect=AssertionError('Must not issue extra review-status SSH call')))
+    def command(cmd,*a,**kw):
+        assert cmd[0]=='planner'
+        plans=tmp_path/'plans';plans.mkdir();(plans/'sequence.json').write_text('{"total_duration_s":12,"qualification":"fixture"}')
+        return ''
+    monkeypatch.setattr(runner,'logged_command',command)
+    result=runner.run('plan',runner.Progress(tmp_path))
+    assert result['duration_s']==12
+    camera.stop.assert_called_once()
