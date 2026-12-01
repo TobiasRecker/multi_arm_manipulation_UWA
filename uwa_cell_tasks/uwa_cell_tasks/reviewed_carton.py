@@ -246,12 +246,22 @@ def independent_clearance(left, right, required, margin):
         blo,bhi=bounds(1,b0,b1)
         i,j=indices
         gaps=np.maximum(np.maximum(alo[i]-bhi[j],blo[j]-ahi[i]),0.)
-        residual=np.linalg.norm(gaps,axis=1)-required[i,j]
+        residual=np.sqrt((gaps*gaps).sum(axis=1))-required[i,j]
         ambiguous=residual<=margin+1e-12
         if not np.any(ambiguous) or (a1-a0==1 and b1-b0==1):
             return float(residual.min())
         lower=float(residual[~ambiguous].min(initial=np.inf))
         subset=(i[ambiguous],j[ambiguous])
+        if (a1-a0)*(b1-b0)<=64:
+            si,sj=subset
+            la,rb=left[a0:a1],right[b0:b1]
+            lg=np.maximum(np.maximum(
+                la[:,0][:,si,:][:,None,:,:]-rb[:,1][:,sj,:][None,:,:,:],
+                rb[:,0][:,sj,:][None,:,:,:]-la[:,1][:,si,:][:,None,:,:]),0.)
+            leaf_min=float((np.sqrt((lg*lg).sum(axis=-1))-required[si,sj]).min())
+            if leaf_min<=margin+1e-12:
+                return float(residual.min())
+            return min(lower,leaf_min)
         if a1-a0>=b1-b0:
             mid=(a0+a1)//2
             halves=((a0,mid,b0,b1),(mid,a1,b0,b1))
@@ -308,7 +318,11 @@ def prove_group(problem, start, trajectories, joint_limit, extra_collision=None)
         margin=problem.cfg['model_margin_m']
         geometric_radii=geometry.radii[a][:,None]+geometry.radii[b]
         geom=independent_clearance(boxes[a],boxes[b],geometric_radii,margin)
-        scalar=independent_clearance(boxes[a],boxes[b],radii[a][:,None]+radii[b],margin)
+        padded_radii=radii[a][:,None]+radii[b]
+        if np.array_equal(padded_radii, geometric_radii):
+            scalar=geom
+        else:
+            scalar=independent_clearance(boxes[a],boxes[b],padded_radii,margin)
         free=scalar
         if independent_stop and a in arms and b in arms:
             directed=independent_clearance(stopped[a],stopped[b],geometric_radii,margin)

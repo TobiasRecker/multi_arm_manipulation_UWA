@@ -38,7 +38,15 @@
 
 ## Aktivierung der gemeinsamen Rechnerzeit
 
-- Codex, in Arbeit. Der Nutzer hat die Aktivierung auf beiden PCs beauftragt.
-  Beansprucht sind die beiden Chrony-Konfigurationsdateien und die Abnahme
-  über das Zell-Ethernet. Geräte, Motion Review und Schutzdienst werden
-  nicht bedient.
+- Codex. Der Nutzer hat die Aktivierung auf beiden PCs beauftragt und
+  ausschließlich ROSmini als N100-Zeitquelle gewünscht. ROSmini liefert
+  NTP auf UDP/123 der Zell-Ethernet-Adresse, ausschließlich an den N100.
+  Anfrage vom N100 bestand mit 0,27 ms LAN-Laufzeit, Abweichung 6,29 s.
+- Erste per lokalem sudo eingetragene N100-Quelle wurde empfangen, aber
+  nicht gewählt. Der authentifizierte Client mit eigenem einzigen
+  Quellverzeichnis wurde anschließend vom Bediener aktiviert. Lesender
+  Check bestätigt `192.168.8.209` als einzige aktive und gewählte Quelle,
+  `NTPSynchronized=yes` und drei LAN-Messwerte mit 0,20–0,27 ms Abweichung.
+  Temporäre Schlüsseldatei entfernt. Eigene Dateien und Zugriff für
+  andere Arbeiten freigegeben.
+  [Konfiguration](../../../setup/n100/time-sync/README.md).

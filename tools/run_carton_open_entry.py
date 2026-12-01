@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Explicit unloaded open-jaw entry, ending held; NEVER closes fingers or lifts."""
-import argparse,hashlib,json,socket,struct,sys,threading,time
+import argparse,copy,hashlib,json,socket,struct,sys,threading,time
 from pathlib import Path
 import numpy as np
 from std_srvs.srv import Trigger
@@ -17,7 +17,7 @@ from uwa_cell_motion.single_execution import follow
 from uwa_cell_gripper_control.client import GripperClient
 from hardware_stop_probe import Observer
 from run_carton_pregrasp import ApproachClient,start_ros_programs_held,approach_resources,read_gripper_status,reviewed_command
-from uwa_cell_tasks.reviewed_carton import add_review_arguments,check_review_arguments
+from uwa_cell_tasks.reviewed_carton import add_review_arguments,check_boundaries,check_review_arguments
 from prepare_carton_open_entry import open_model
 
 
@@ -128,10 +128,10 @@ class EntryClient(ApproachClient):
             if not valid:raise RuntimeError('Measured open-jaw model invalid: '+str(reasons))
 
 
-def main():
+def main(argv=None, *, base_problem=None, open_collision=None):
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--plan',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--inventory',type=Path,default=REPO/'config/hardware_inventory.yaml');ap.add_argument('--execute',action='store_true');ap.add_argument('--reset-unloaded',action='store_true');ap.add_argument('--start-ros-programs',action='store_true')
     ap.add_argument('--command-velocity',type=float,default=.1)
-    add_review_arguments(ap);args=ap.parse_args();check_review_arguments(ap,args)
+    add_review_arguments(ap);args=ap.parse_args(argv);check_review_arguments(ap,args)
     if not (args.prepare_reviewed or args.reviewed) and (args.command_velocity!=.1 or args.tcp_speed_m_s is not None):
         ap.error('Configurable speed envelopes require the reviewed entry')
     if args.execute and not args.reset_unloaded:ap.error('Explicit --reset-unloaded required')
@@ -141,16 +141,33 @@ def main():
     for path,digest in plan['inputs'].items():
         if hashlib.sha256(Path(path).read_bytes()).hexdigest()!=digest:raise ValueError('Entry source changed: '+path)
     evidence_path=next(Path(p)for p in plan['inputs']if p.endswith('/evidence.json'));e=json.loads(evidence_path.read_text());binding=json.loads(Path(e['inputs']['object_pose']['path']).read_text());scene=json.loads(Path(e['inputs']['contact_scene']['path']).read_text());out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
+    from uwa_cell_motion.protection_backend import minimal_enabled
     model_started=time.monotonic()
-    p=EntryProblem(out/'model',e['configuration'],args.inventory)
+    if minimal_enabled() and args.execute and args.reviewed:
+        from uwa_cell_tasks.minimal_reviewed_execution import lightweight_reviewed_problem, run_bundle as minimal_run_bundle
+        if plan.get('motion_kind') is not None:
+            raise ValueError('Reviewed entry supports the open approach to the stationary carton')
+        p, bundle = lightweight_reviewed_problem(
+            args.reviewed, args.reviewed_sha256, 'entry', args.plan, e['configuration'], args.inventory, REPO/'tools')
+        if p.signature != plan['base_signature']:
+            raise ValueError('Entry model signature changed')
+        report=dict(hardware_signature=signature(p,'hardware'),model_signature=p.signature,supervision_limits={k:p.cfg[k] for k in ('state_timeout_s','heartbeat_timeout_s','standstill_velocity_rad_s')},success=False,phase='OFFLINE',arm_commands=[],finger_commands=[],loaded_motion=False,command_velocity_rad_s=.1,segments=[],plan=str(args.plan.resolve()),plan_sha256=hashlib.sha256(args.plan.read_bytes()).hexdigest(),wrench_scope='Native wrench DELTA10N/1.5Nm abort; not jaw-force metrology')
+        report['model_scene_build_s']=time.monotonic()-model_started
+        arms=['right_front','right_rear']
+        check_boundaries(bundle,plan['segments'][0]['request']['start'],plan['final_positions'],arms)
+        return minimal_run_bundle(p,bundle,args,out,report,end_phase='BOTH_OPEN_AT_WALL_HELD_NO_CLOSE')
+    if base_problem is not None:
+        p=copy.copy(base_problem)
+        model=open_collision if open_collision is not None else open_model(p,binding,scene,'right_front',out/'open-right_front')
+    else:
+        p=EntryProblem(out/'model',e['configuration'],args.inventory)
+        model=open_model(p,binding,scene,'right_front',out/'open-right_front')
     if p.signature!=plan['base_signature']:raise ValueError('Entry model signature changed')
     # Both tools see the same registered carton; open_model verifies that binding.
-    model=open_model(p,binding,scene,'right_front',out/'open-right_front')
     models={a:model for a in ('right_front','right_rear')}
     report=dict(hardware_signature=signature(p,'hardware'),model_signature=p.signature,supervision_limits={k:p.cfg[k] for k in ('state_timeout_s','heartbeat_timeout_s','standstill_velocity_rad_s')},success=False,phase='OFFLINE',arm_commands=[],finger_commands=[],loaded_motion=False,command_velocity_rad_s=.1,segments=[],plan=str(args.plan.resolve()),plan_sha256=hashlib.sha256(args.plan.read_bytes()).hexdigest(),wrench_scope='Native wrench DELTA10N/1.5Nm abort; not jaw-force metrology')
     report['model_scene_build_s']=time.monotonic()-model_started
     def save():dump(out/'result.json',report)
-    from uwa_cell_motion.protection_backend import minimal_enabled
     if args.prepare_reviewed or args.reviewed or (minimal_enabled() and args.execute):
         if plan.get('motion_kind') is not None:
             raise ValueError('Reviewed entry supports the open approach to the stationary carton')

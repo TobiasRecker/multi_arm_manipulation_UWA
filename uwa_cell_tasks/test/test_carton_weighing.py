@@ -26,6 +26,19 @@ def test_signed_world_load_cancels_opposing_internal_forces_and_keeps_unequal_sh
     assert not result['empirical_band_is_accuracy_interval']
 
 
+def test_estimate_without_supported_window_preserves_mass_and_assessment():
+    rotations = {ARMS[0]:np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]]),ARMS[1]:np.eye(3)}
+    baseline=window({a:[1.,2.,-3.] for a in ARMS},rotations)
+    held=window({ARMS[0]:[31.,2.,-3.],ARMS[1]:[-29.,2.,-3.]},rotations)
+    lifted=window({ARMS[0]:[31.,2.,-3.-.2*G],ARMS[1]:[-29.,2.,-3.-.6*G]},rotations)
+    with_supp=estimate(baseline,held,lifted,rotations)
+    without_supp=estimate(baseline,None,lifted,rotations)
+    assert without_supp['mass_kg']==pytest.approx(with_supp['mass_kg'])
+    assert without_supp['arms'][ARMS[0]]['load_fraction']==pytest.approx(with_supp['arms'][ARMS[0]]['load_fraction'])
+    assert without_supp['assessment']==with_supp['assessment']
+    assert without_supp['supported_to_lift_transfer_n'] is None
+
+
 def test_upward_or_only_one_arm_is_inconclusive_not_absolute_norm_mass():
     baseline=window({a:[0.,0.,0.] for a in ARMS})
     for loads in ({a:[0.,0.,G] for a in ARMS},{ARMS[0]:[0.,0.,-G],ARMS[1]:[0.,0.,0.]}):

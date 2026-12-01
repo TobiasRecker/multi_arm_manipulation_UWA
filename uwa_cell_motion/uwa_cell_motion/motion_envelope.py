@@ -28,6 +28,17 @@ def _xyz(element, key):
     return _vector([float(v) for v in element.get(key, '0 0 0').split()], 3)
 
 
+def _rodrigues(axis, angle):
+    x, y, z = float(axis[0]), float(axis[1]), float(axis[2])
+    c, s = math.cos(angle), math.sin(angle)
+    v = 1. - c
+    return np.array([
+        [c + x*x*v, x*y*v - z*s, x*z*v + y*s],
+        [x*y*v + z*s, c + y*y*v, y*z*v - x*s],
+        [x*z*v - y*s, y*z*v + x*s, c + z*z*v],
+    ])
+
+
 class _Tcp:
     """Factory URDF joint chain and the translational Jacobian at its TCP."""
     def __init__(self, parents, arm, frame, offset):
@@ -84,7 +95,7 @@ class _Tcp:
                 i = len(axes)
                 axes.append(rotation @ axis)
                 origins.append(position)
-                rotation = rotation @ Rotation.from_rotvec(axis * q[i]).as_matrix()
+                rotation = rotation @ _rodrigues(axis, float(q[i]))
         tcp = position + rotation @ self.offset
         jacobian = np.cross(axes, tcp - origins)
         return float(np.linalg.norm(v @ jacobian))
@@ -177,7 +188,7 @@ class MotionEnvelope:
                              f'joint_trip_rad_s={joint_trip}, tcp_limit_m_s={self.tcp_limit_m_s}')
         return observed
 
-    def _bound(self, arm, origin, controls, dt, depth=0):
+    def _bound(self, arm, origin, controls, dt, depth=0, floor=1.):
         degree = len(controls) - 1
         velocity = degree * np.diff(controls, axis=0) / dt
         vmax = np.max(abs(velocity), axis=0)
@@ -193,7 +204,7 @@ class MotionEnvelope:
             # translation. Differentiating twice gives the triangle bound for
             # TCP acceleration below, valid for all configurations in the span.
             coarse = chain.radii @ vmax
-            if coarse <= self.tcp_limit_m_s and joint_bound <= 1:
+            if coarse <= self.tcp_limit_m_s * floor and joint_bound <= floor:
                 tcp_bound = max(tcp_bound, coarse / self.tcp_limit_m_s)
                 continue
             amid_bound = chain.radii @ amax + max(chain.radii) * sum(vmax)**2
@@ -201,10 +212,11 @@ class MotionEnvelope:
             tcp_bound = max(tcp_bound, min(coarse, midpoint + .5 * dt * amid_bound) / self.tcp_limit_m_s)
             sampled_ratio = max(sampled_ratio, midpoint / self.tcp_limit_m_s)
         upper = max(joint_bound, tcp_bound)
-        if upper <= 1 or depth >= 7 or upper <= max(1., sampled_ratio) * (1 + 1e-7):
+        if upper <= floor or depth >= 7 or upper <= max(floor, sampled_ratio) * (1 + 1e-7):
             return upper
-        return max(self._bound(arm, origin, left, dt / 2, depth + 1),
-                   self._bound(arm, origin, right, dt / 2, depth + 1))
+        left_val = self._bound(arm, origin, left, dt / 2, depth + 1, floor)
+        right_val = self._bound(arm, origin, right, dt / 2, depth + 1, max(floor, left_val))
+        return max(left_val, right_val)
 
     def _trajectory_bound(self, arm, points):
         points = [_point(p) for p in points]
@@ -221,7 +233,7 @@ class MotionEnvelope:
             # intervals are added to a joint position several radians from zero.
             first = (np.zeros(6), a[1], a[2])
             last = (b[0]-a[0], b[1], b[2])
-            peak = max(peak, self._bound(arm, a[0], _controls(first, last, duration), duration))
+            peak = max(peak, self._bound(arm, a[0], _controls(first, last, duration), duration, floor=peak))
         return float(peak), min_interval
 
     def time_scale(self, arm, points):

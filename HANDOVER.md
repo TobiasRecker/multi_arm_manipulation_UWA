@@ -1,5 +1,36 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Beschleunigung von Supported carton grasp, 01.12.2026
+
+- Ablauf und Offline-Prüfung ohne Änderung von C++-Schutzkern, UR-Treibern,
+  Fahrtempo (`0,1 rad/s`) oder Chrony verschlankt und parallelisiert:
+  - Ungenutzte RGB-D-Aufnahme im Standardprofil `live-carton.json`
+    deaktiviert (`"depth_geometry": false`).
+  - `offline_plan` läuft nun in-process mit einmaligem Base-`HardwareProblem`,
+    ohne doppelte `independent_clearance`-Prüfung bei `geometric_only` und
+    mit schnellerem `MotionEnvelope` (`_rodrigues` + `floor`-Pruning). Auf den
+    Eingaben vom 01.12. sank `offline_plan` von 38,73 s auf **18,38 s** bei
+    identischem `min_clearance_m = 0,040038765 m` und `stage_carton_plan` in
+    0,75 s.
+  - Im aktiven Minimalbetrieb auf dem N100 entfallen die unnötigen
+    MoveIt-Modellneubauten in `start_carton_browser_programs.py`,
+    `minimal_gripper_phase.py`, `run_carton_pregrasp.py`,
+    `run_carton_open_entry.py` und `carton_weigh_phase.py`; Signaturen,
+    SHA256-Eingaben und Live-`model_signature` bleiben geprüft.
+  - `carton_geometry_agent.py` übernimmt eine bestandene `check_geometry`-
+    Prüfung direkt ohne Extra-`submit`-Runde; `register_carton_geometry.py`
+    vermeidet 48-MP-Voll-Decode und doppeltes Overlay.
+  - `run_carton_program.py` parallelisiert N100-Preflight/Snapshot,
+    Rezept-Cache, OAK4-Aufnahme+Registrierung und OAK-Pro-Aufnahme+Registrierung;
+    `n100_usb_camera.py` nutzt `os.link` und Header-Prüfung.
+  - Wiegen benötigt kein `force_supported` mehr; `force_reference` wird
+    vorab parallel zum Einfahrfoto erfasst.
+- 223 Unit-Tests auf ROSmini bestanden (2,06 s). Die 16 reinen Task-Dateien
+  wurden mit Sicherung nach `tasks/backup-speedup-20261201/` auf den N100
+  (`ros-joint.t7QsG7Bj`) übernommen; `n100_preflight` bestand. Lesender
+  Uhrcheck bestätigte für Punkt 8 `0,055 ms` Abweichung auf dem N100 gegen
+  ROSmini (`192.168.8.209`). [Arbeitsprotokoll](work/carton-pipeline-speedup-20261201.md).
+
 ## Karton-Einfahrfoto und N100-Zeit, 01.12.2026
 
 - Im Lauf `9ae67da4f03149b4b1f562f74ad96329` bestätigte OAK4 die Pose
@@ -10,8 +41,14 @@
   Aufgabenrunner wartet nun vor der Kontaktfreigabe auf den ursprünglichen
   Zeitstempel, höchstens 15 s. 93 Tests bestanden. Der N100-Test wartete
   6,338 s, die ursprüngliche Aufnahme bestand danach ihre Zeitprüfung.
-  Aktueller Lauf weiterhin vor der Kontaktfreigabe. Die Zeitsynchronisation
-  der Hosts bleibt als separater Befund offen.
+  Der Lauf blieb vor der Kontaktfreigabe. Der anschließende Chrony-Abgleich
+  mit ROSmini als einziger Zeitquelle für N100 ist aktiv. Drei LAN-Messwerte
+  lagen bei 0,20–0,27 ms relativer Uhrenabweichung.
+- Auf Nutzerauftrag Fortsetzung ab bestätigter offener Greifpose vorbereitet.
+  Vier Gelenkzustände innerhalb 0,084 mrad zum gespeicherten Ende, beide
+  Greifer offen. N100 nahm das neue OAK4-Einfahrfoto an. Kontaktfreigabe
+  wartet auf Bediener für das Schließen und den bereits geplanten 20-mm-Hub.
+  [Fortsetzung](work/carton-contact-resume-20261201.md).
   [Arbeitsprotokoll](work/carton-contact-clock-20261201.md).
 
 ## Vermessener Karton und unabhängige Nachmessung, 01.12.2026

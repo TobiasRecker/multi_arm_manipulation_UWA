@@ -7,6 +7,8 @@ confirmed open and all other resource holds retained across each scoped arm rele
 """
 import argparse
 from contextlib import ExitStack, contextmanager
+import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -211,7 +213,7 @@ def start_ros_programs_held(client, root, problem, segment, save, *, browser_pla
         raise RuntimeError('Explicit ROS program startup failed: ' + reason)
 
 
-def main():
+def main(argv=None, *, prechecked_problem=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--evidence', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
@@ -222,15 +224,43 @@ def main():
     p.add_argument('--reset-unloaded', action='store_true')
     p.add_argument('--start-ros-programs', action='store_true', help='Explicit one-time unloaded ROS startup after geometry compilation, under all four holds; no native safety acknowledgement')
     add_review_arguments(p)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     check_review_arguments(p,args)
     if not (args.prepare_reviewed or args.reviewed) and args.tcp_speed_m_s is not None:
         p.error('Configurable TCP speed requires the reviewed approach')
     if args.execute and not args.reset_unloaded: p.error('Explicit --reset-unloaded required for this unloaded commissioning sequence')
     if args.start_ros_programs and not args.execute:p.error('--start-ros-programs requires --execute')
     root = args.output.resolve(); root.mkdir(parents=True, exist_ok=False)
+    from uwa_cell_motion.protection_backend import minimal_enabled
     model_started = time.monotonic()
-    problem = checked_problem(root/'model', args.evidence, args.inventory, command_velocity=args.command_velocity)
+    lightweight_bundle = None
+    if minimal_enabled() and args.execute and args.reviewed:
+        from uwa_cell_tasks.minimal_reviewed_execution import lightweight_reviewed_problem, run_bundle as minimal_run_bundle
+        evidence_dir = args.evidence.resolve()
+        evidence = json.loads((evidence_dir/'evidence.json').read_text())
+        if (evidence.get('artifact_type') != 'offline_hardware_pregrasp_evidence' or
+            evidence.get('executable') is not False or evidence.get('hardware_plan') is not False or
+            evidence.get('status') != 'GEOMETRIC_PATH_FOUND' or not evidence.get('saved_start_valid')):
+            raise ValueError('Successful non-executable offline pregrasp evidence required')
+        for entry in evidence['inputs'].values():
+            if hashlib.sha256(Path(entry['path']).read_bytes()).hexdigest() != entry['sha256']:
+                raise ValueError('Pregrasp input changed: '+entry['path'])
+        problem, lightweight_bundle = lightweight_reviewed_problem(
+            args.reviewed, args.reviewed_sha256, 'high', args.evidence/'evidence.json',
+            evidence['configuration'], args.inventory, REPO/'tools')
+        problem.pregrasp_evidence = evidence
+        problem.supplemental_signature = evidence['model_signature']
+    elif prechecked_problem is not None:
+        base_problem, carton_problem = prechecked_problem
+        evidence = json.loads((args.evidence.resolve()/'evidence.json').read_text())
+        problem = copy.copy(base_problem)
+        problem.base_collision = base_problem.collision
+        problem.collision = carton_problem.collision
+        problem.spheres = carton_problem.spheres
+        problem.supplemental_signature = evidence['model_signature']
+        problem.pregrasp_evidence = evidence
+    else:
+        problem = checked_problem(root/'model', args.evidence, args.inventory, command_velocity=args.command_velocity)
     model_scene_build_s = time.monotonic()-model_started
     evidence = problem.pregrasp_evidence; path = evidence['path']; expected = dict(evidence['saved_start'])
     binding=json.loads(Path(evidence['inputs']['object_pose']['path']).read_text())
@@ -245,7 +275,6 @@ def main():
         not np.allclose(binding['T_world_object_candidate'],evidence['world_object_candidate'],atol=1e-9,rtol=0)):
         raise ValueError('Object pose must explicitly use the current right-front model anchor; old frozen world pose is not an execution target')
     selected=[args.arm] if args.arm else ['right_front','right_rear']
-    from uwa_cell_motion.protection_backend import minimal_enabled
     reviewed=bool(args.prepare_reviewed or args.reviewed or (minimal_enabled() and args.execute))
     if path['kind'] not in ('serial_direct','simultaneous_direct') and not (path['kind']in ('single_arm_via_upright','rrt_detour')and (len(selected)==1 or reviewed)):
         raise ValueError('Expected direct or explicitly checked single-arm upright pregrasp path')
@@ -275,6 +304,10 @@ def main():
     def save():dump(record, report)
     save()
     if reviewed:
+        if lightweight_bundle is not None:
+            check_boundaries(lightweight_bundle, expected, dict(expected, **end), selected)
+            return minimal_run_bundle(problem, lightweight_bundle, args, root, report,
+                                      end_phase='AT_HIGH_PREGRASP_HELD_NO_CONTACT')
         from run_carton_open_entry import timed_primitive
         from uwa_cell_motion.carton_paths import joint_segment
         def parts():

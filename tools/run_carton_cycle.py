@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Run the supported carton program or prepare its approach from offline inputs."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "uwa_cell_tasks"))
@@ -180,6 +183,39 @@ class Workflow:
                                if "Error" in line or "error" in line), "")
             raise RuntimeError(f"{name} failed. {detail or log_path}")
 
+    def in_process(self, name, tool, args, fn):
+        command = [sys.executable, str(REPO / "tools" / tool), *map(str, args)]
+        start = time.monotonic()
+        event = dict(phase=name, started_monotonic_s=start, command=command)
+        self.report["events"].append(event)
+        self.report["phase"] = name
+        self.save()
+        buf = io.StringIO()
+        log_path = self.out / (name + ".log")
+        try:
+            with redirect_stdout(buf), redirect_stderr(buf):
+                rc = fn()
+            if rc not in (None, 0):
+                raise RuntimeError(f"exit code {rc}")
+        except Exception as exc:
+            log_path.write_text(buf.getvalue() + f"\n{exc}\n")
+            end = time.monotonic()
+            event.update(duration_s=end-start, returncode=1)
+            self.save()
+            detail = ""
+            if "--output" in args:
+                result_path = Path(args[args.index("--output")+1]) / "result.json"
+                if result_path.is_file():
+                    try:
+                        detail = read_json(result_path).get("error", "")
+                    except ValueError:
+                        pass
+            raise RuntimeError(f"{name} failed. {detail or str(exc) or log_path}") from exc
+        log_path.write_text(buf.getvalue())
+        end = time.monotonic()
+        event.update(duration_s=end-start, returncode=0)
+        self.save()
+
     @contextmanager
     def approval(self, store, meta, preview):
         identifier = store.submit(str(self.out) + "/" + meta["stage"], meta, preview)
@@ -276,10 +312,77 @@ def plan_offline(flow, args):
         for key, path in (("observations", observations), ("object_pose", object_pose))
     }
     recipe, pregrasp_m = resolve_recipe(flow, args)
-    _, paths = prepare_approach(flow, args, joint, tcp, recipe, observations, object_pose, pregrasp_m)
+    out = flow.out
+    if read_json(object_pose).get('physical_carton') != read_json(recipe/'scene.json').get('physical_carton'):
+        raise ValueError('Carton pose and approach recipe use different measured carton geometry.')
+    if str(REPO / "tools") not in sys.path:
+        sys.path.insert(0, str(REPO / "tools"))
+    import prepare_carton_pregrasp
+    import prepare_carton_open_entry
+    import run_carton_pregrasp
+    import run_carton_open_entry
+    import prepare_carton_weigh
+    from uwa_cell_motion.common import config as load_motion_config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+
+    shared = {}
+    high_args = [
+        "--observations", observations, "--object-pose", object_pose,
+        "--contact-design", recipe/"contacts.json", "--contact-scene", recipe/"scene.json",
+        "--config", args.config, "--pregrasp-m", pregrasp_m, "--output", out/"high-plan",
+        *(["--path-budget-s", args.path_budget_s] if getattr(args, "path_budget_s", None) else []),
+    ]
+    def run_plan_high():
+        (out/"high-plan").mkdir(parents=True, exist_ok=True)
+        base_problem = HardwareProblem(out/"high-plan/model", load_motion_config(args.config),
+                                       REPO/"config/hardware_inventory.yaml")
+        shared["base_problem"] = base_problem
+        ns = SimpleNamespace(
+            observations=observations, object_pose=object_pose,
+            contact_design=recipe/"contacts.json", contact_scene=recipe/"scene.json",
+            config=args.config, inventory=REPO/"config/hardware_inventory.yaml",
+            path_budget_s=getattr(args, "path_budget_s", None),
+            layout=None, pregrasp_m=pregrasp_m, arm=None, output=out/"high-plan",
+        )
+        print(json.dumps(prepare_carton_pregrasp.prepare(ns, base_problem=base_problem, shared_out=shared), indent=2))
+    flow.in_process("plan_high", "prepare_carton_pregrasp.py", high_args, run_plan_high)
+
+    evidence = read_json(out/"high-plan/evidence.json")
+    if not evidence.get("path"):
+        raise ValueError("High approach has no checked path: "+str(evidence.get("status"))+"; inspect high-plan/evidence.json")
+    positions = dict(evidence["saved_start"])
+    positions.update(zip(evidence["path"]["joint_names"], evidence["path"]["waypoints"][-1], strict=True))
+    atomic_json(out/"planned-high.json", dict(planned_only=True,segments=[dict(final_positions=positions)]))
+
+    entry_args = ["--evidence", out/"high-plan", "--approach", out/"planned-high.json",
+                  "--planned-start", "--output", out/"entry-plan"]
+    def run_plan_entry():
+        ns = SimpleNamespace(
+            evidence=out/"high-plan", approach=out/"planned-high.json",
+            output=out/"entry-plan", planned_start=True,
+            inventory=REPO/"config/hardware_inventory.yaml",
+        )
+        return prepare_carton_open_entry.prepare(ns, base_problem=shared["base_problem"], shared_out=shared)
+    flow.in_process("plan_entry", "prepare_carton_open_entry.py", entry_args, run_plan_entry)
+
+    runners, paths = task_components(out)
+    for (name, tool, source, value), bundle in zip(runners, paths, strict=True):
+        prep_args = [source, value, "--prepare-reviewed", bundle, "--command-velocity",
+                     joint, "--tcp-speed-m-s", tcp, "--output", out/("prepared-"+name)]
+        str_args = [str(a) for a in prep_args]
+        if name == "high":
+            def run_prepare(argv=str_args):
+                return run_carton_pregrasp.main(argv, prechecked_problem=(shared["base_problem"], shared["carton_problem"]))
+        else:
+            def run_prepare(argv=str_args):
+                return run_carton_open_entry.main(argv, base_problem=shared["base_problem"], open_collision=shared.get("open_collision"))
+        flow.in_process("prepare_"+name, tool, prep_args, run_prepare)
+
     if args.weigh:
-        flow.phase("plan_weigh", "prepare_carton_weigh.py", "--plan", flow.out,
-                   "--output", flow.out/"weigh-plan")
+        weigh_args = ["--plan", out, "--output", out/"weigh-plan"]
+        flow.in_process("plan_weigh", "prepare_carton_weigh.py", weigh_args,
+                        lambda: prepare_carton_weigh.prepare(out.resolve(), (out/"weigh-plan").resolve(),
+                                                             base_problem=shared["base_problem"]))
         flow.report["weighing_requested"] = True
     flow.report.update(success=True, phase="OFFLINE_APPROACH_PREPARED", speed_percent=speed,
                        review_bundles=[str(path) for path in paths])
@@ -654,7 +757,19 @@ def close_after_entry(flow, args, store):
         assess_library_step(flow, store, meta, preview, visual_confirmed=args.visual_confirmed)
     with flow.approval(store, meta, preview) as identifier:
         if weigh:
-            flow.phase('force_reference','carton_weigh_phase.py','reference','--output',out/'force-reference')
+            ref_dir = out/'force-reference'
+            ref_file = ref_dir/'result.json'
+            reused_ref = False
+            if ref_file.is_file():
+                try:
+                    ref_data = read_json(ref_file)
+                    reused_ref = (ref_data.get('success') is True and ref_data.get('entry_state_sha256') == state_sha)
+                except (ValueError, OSError):
+                    reused_ref = False
+            if not reused_ref:
+                if ref_dir.exists():
+                    shutil.rmtree(ref_dir)
+                flow.phase('force_reference','carton_weigh_phase.py','reference','--output',ref_dir)
         flow.phase("close", "carton_gripper_phase.py", "close", "--state", state_path, "--output", out/"grasp",
                    "--execute", "--visual-confirmed", "--review-id", identifier,
                    "--review-image-sha256", image["original_sha256"],
@@ -668,9 +783,8 @@ def close_after_entry(flow, args, store):
         flow.report.update(success=True, phase="SUPPORTED_CONTACT_HELD")
         if weigh:
             flow.report.update(success=False,phase='SUPPORTED_CONTACT_AWAITING_WEIGH')
-            flow.phase('force_supported','carton_weigh_phase.py','supported','--output',out/'force-supported')
             flow.phase('weigh','carton_weigh_phase.py','lift','--plan',directory,
-                '--reference',out/'force-reference','--supported',out/'force-supported',
+                '--reference',out/'force-reference',
                 '--review-id',identifier,'--reviewed-sha256',weigh['review_sha256'],
                 '--config',args.config,'--output',out/'weighing')
             weighing=read_json(out/'weighing/result.json')

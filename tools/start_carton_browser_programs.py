@@ -200,17 +200,12 @@ def main():
     from uwa_cell_motion.protection_backend import minimal_enabled
     if minimal_enabled():
         from uwa_cell_tasks.minimal_reviewed_execution import start_programs
-        with TemporaryDirectory(prefix='carton-minimal-play-') as models, motion_context():
-            from uwa_cell_motion.minimal_execution import MinimalHardwareClient
-            problem = HardwareProblem(models, config(args.config), REPO/'config/hardware_inventory.yaml')
-            client = MinimalHardwareClient(problem, 'hardware')
-            try:
-                check_scene(args.scene_session)
-                evidence['program_start'] = start_programs(client,args.output,arms,scene=args.scene_session)
-                evidence['protection_backend'] = 'minimal'
-            finally:
-                client.destroy_node()
-                save()
+        try:
+            check_scene(args.scene_session)
+            evidence['program_start'] = start_programs(None, args.output, arms, scene=args.scene_session)
+            evidence['protection_backend'] = 'minimal'
+        finally:
+            save()
         print('Requested External Control programs prepared; no gripper or hold checks.')
         return
     with TemporaryDirectory(prefix='carton-browser-play-') as models, motion_context():

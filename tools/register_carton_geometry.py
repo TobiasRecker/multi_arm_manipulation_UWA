@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
 
 import cv2
@@ -29,12 +30,14 @@ def write(path, value):
 
 
 def context_for(image, metadata, intrinsics, session_path, description):
+    from PIL import Image
     from uwa_cell_gazebo.charuco_views import Chain
     photo = read(metadata)
     session = validate_session(read(session_path), intrinsics, photo=photo)
     optics = session['optics']
-    pixels = cv2.imread(str(image))
-    if (pixels is None or list(pixels.shape[1::-1]) != optics['image_size']
+    with Image.open(image) as pixels:
+        actual_size = list(pixels.size)
+    if (actual_size != optics['image_size']
             or photo.get('success') is not True or photo.get('mode') != 'standard'):
         raise ValueError('A current native Standard photo matching the camera session is required')
     model = Path(description).read_text()
@@ -127,7 +130,7 @@ def register(args):
                       T_world_object=(Twt @ np.asarray(result['T_table_object'])).tolist(),
                       absolute_accuracy_validated=False, preview=str(output/'landmark-preview.jpg'))
         # Existing library preview consumer, with actual connected raster marks.
-        cv2.imwrite(str(output/'pose-preview.jpg'), overlay(args.image, context, corners, result))
+        shutil.copyfile(output/'landmark-preview.jpg', output/'pose-preview.jpg')
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, TimeoutError) as error:
         report['error'] = str(error) or type(error).__name__
     write(output/'geometry-context.json', context)

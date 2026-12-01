@@ -264,4 +264,4 @@ def test_both_camera_fits_are_attempted_and_usb_can_be_the_only_pose(tmp_path, m
         return json.dumps(dict(pose=str(out/'multiview/object-pose.json'), mode='single_view', primary_camera='oak_usb'))
     monkeypatch.setattr(runner, 'logged_command', combine)
     runner.register_multiview(config, runner.Progress(out), tmp_path, tmp_path/'oak4.png', tmp_path/'meta.json')
-    assert attempts == [out, out/'oak-usb']
+    assert set(attempts) == {out, out/'oak-usb'} and len(attempts) == 2

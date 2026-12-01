@@ -233,14 +233,14 @@ def shared_trajectories(problem, start, joint_cap, tcp_cap):
     raise ValueError('Unable to represent the shared bounded lift')
 
 
-def prepare(plan, output):
+def prepare(plan, output, *, base_problem=None):
     output.mkdir(parents=True, exist_ok=False)
     evidence = json.loads((plan/'high-plan/evidence.json').read_text())
     entry = json.loads((plan/'entry-plan/result.json').read_text())
     if not entry.get('success') or entry.get('phase') != 'OFFLINE_OPEN_ENTRY_GEOMETRY_VALID':
         raise ValueError('Complete checked entry required before the lift')
     start = entry['final_positions']
-    problem = HardwareProblem(output/'model', evidence['configuration'], REPO/'config/hardware_inventory.yaml')
+    problem = copy.copy(base_problem) if base_problem is not None else HardwareProblem(output/'model', evidence['configuration'], REPO/'config/hardware_inventory.yaml')
     entry_bundle = json.loads((plan/'review-entry.json').read_text())
     joint_cap, tcp_cap = entry_bundle['joint_limit_rad_s'], entry_bundle['tcp_limit_m_s']
     binding = json.loads(Path(evidence['inputs']['object_pose']['path']).read_text())

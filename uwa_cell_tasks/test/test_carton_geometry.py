@@ -135,10 +135,13 @@ def test_model_must_call_checker_before_submitting(tmp_path, monkeypatch):
     ctx, corners, _ = fixture()
     image = tmp_path/'image.png'
     cv2.imwrite(str(image), np.zeros((1200, 1600, 3), np.uint8))
+    bad = [list(c) for c in corners]
+    bad[1][1] += 55
     replies = iter([dict(action='submit', measurement_id='geometry-1'),
                     dict(action='locate_box',box_2d=[0,0,1000,1000]),
+                    dict(action='check_geometry', rim_corners_2d=bad),
                     dict(action='check_geometry', rim_corners_2d=corners),
-                    dict(action='submit', measurement_id='geometry-1')])
+                    dict(action='uncertain', reason='must not need extra round')])
     prompts = []
 
     class Client:
@@ -158,13 +161,14 @@ def test_model_must_call_checker_before_submitting(tmp_path, monkeypatch):
         return SimpleNamespace(stdin=SimpleNamespace(close=lambda:None),communicate=communicate)
     monkeypatch.setattr(agent.asyncio,'create_subprocess_exec',spawn)
     result=asyncio.run(agent.observe(image,ctx,tmp_path,client_factory=Client))
-    assert result['measurement_id']=='geometry-1'
+    assert result['measurement_id']=='geometry-2'
     assert 'Submit must reference' in prompts[1][0]['text']
     assert 'check_geometry' in prompts[3][0]['text']
-    assert len(prompts[2])==2
+    assert len(prompts) == 4
     assert prompts[3][1] == prompts[2][1]
     assert 'projected_rim_corners_2d' not in prompts[3][0]['text']
     audit=json.loads((tmp_path/'hydrogen-geometry.json').read_text())
+    assert audit['auto_submitted'] is True and audit['selected_measurement_id'] == 'geometry-2'
     assert all('raw_response' in r for r in audit['rounds'])
 
 

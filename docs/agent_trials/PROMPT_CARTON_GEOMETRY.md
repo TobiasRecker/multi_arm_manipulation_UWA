@@ -30,8 +30,7 @@ Geometriereste und eine Kennung zurück. Bei einer erneuten Markierung
 verwende die sichtbaren Falten im unveränderten Foto. Melde eine verdeckte
 oder nicht eindeutig sichtbare Ecke als uncertain.
 
-Nach einer bestandenen Prüfung und deiner Sichtkontrolle antworte genau:
-{"action":"submit","measurement_id":"Kennung aus dem Prüfresultat"}
+Eine bestandene Prüfung übernimmt der lokale Prüfer direkt als Ergebnis.
 Wenn es nicht eindeutig klappt:
 {"action":"uncertain","reason":"kurzer sichtbezogener Grund"}
 

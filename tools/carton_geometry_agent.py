@@ -174,6 +174,9 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                     entry.update(measurement_id=key, geometry=model_feedback(measurement))
                     if measurement['success']:
                         accepted[key] = dict(corners=corners, result=measurement, measurement_id=key)
+                        audit['selected_measurement_id'] = key
+                        audit['auto_submitted'] = True
+                        return accepted[key]
                     blocks = [{'type': 'text', 'text': json.dumps(dict(
                         tool='check_geometry', measurement_id=key, **entry['geometry']), ensure_ascii=False)
                         +'\nMarkiere bei Bedarf erneut anhand der sichtbaren Eckfalten im unveränderten Foto. Submit nur nach bestandener Prüfung.'},

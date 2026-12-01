@@ -212,9 +212,13 @@ class N100UsbCamera:
             and metadata.get('factory_sha256_before')==metadata.get('factory_sha256_after')):
             raise ValueError('N100 native USB capture identity, focus or lease result not confirmed')
         image = native/'native.png'
-        raw = cv2.imread(str(image))
-        if raw is None or raw.shape != (3040,4056,3):
+        header = image.read_bytes()[:24]
+        if (header[:8] != b'\x89PNG\r\n\x1a\n' or header[12:16] != b'IHDR'
+                or len(header) < 24 or struct.unpack('>II', header[16:24]) != (4056, 3040)):
             raise ValueError('N100 USB photo must be native4056×3040')
         destination = Path(directory)/'image.png'
-        shutil.copy2(image,destination)
-        return destination,metadata
+        try:
+            os.link(image, destination)
+        except OSError:
+            shutil.copy2(image, destination)
+        return destination, metadata

@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
 
 import carton_hydrogen
@@ -68,17 +69,19 @@ class Progress:
         self.output = output
         self.path = output / "progress.json"
         self.events = []
+        self._lock = threading.Lock()
 
     def update(self, phase, message, **fields):
-        self.events.append({
-            "phase": phase, "message": message,
-            "at": datetime.now(timezone.utc).isoformat(),
-        })
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({
-            "phase": phase, "message": message, "events": self.events, **fields,
-        }, indent=2, allow_nan=False) + "\n")
-        temporary.replace(self.path)
+        with self._lock:
+            self.events.append({
+                "phase": phase, "message": message,
+                "at": datetime.now(timezone.utc).isoformat(),
+            })
+            temporary = self.path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({
+                "phase": phase, "message": message, "events": self.events, **fields,
+            }, indent=2, allow_nan=False) + "\n")
+            temporary.replace(self.path)
 
 
 def load_json(path):
@@ -468,7 +471,10 @@ def capture_usb(out, name, config):
                   timestamp_basis="ROSmini request/completion bounds; raw N100 acquisition evidence retained",
                   raw_metadata="native/metadata.json")
     target = directory / "standard.png"
-    shutil.copyfile(image, target)
+    try:
+        os.link(image, target)
+    except OSError:
+        shutil.copyfile(image, target)
     write_session(directory / "metadata.json", report)
     return target, directory / "metadata.json"
 
@@ -747,16 +753,22 @@ def refine_mesh_cross_view(config, progress, recipe, views):
     progress.update('multiview_refinement', 'The cameras disagree. Remeasuring visible corner seams on both original photos.')
     retried = {}
     failures = {}
-    for name, camera in zip(names, (config, secondary), strict=True):
+    def remeasure(name, camera):
         view = views[name]
         folder = out/name
         folder.mkdir()
         try:
             capture = dict(camera, session_copy=Path(view['session']))
-            retried[name] = register_current_carton(capture, Progress(folder), recipe, Path(view['image']),
-                                                    Path(view['metadata']))
+            return name, register_current_carton(capture, Progress(folder), recipe, Path(view['image']),
+                                                 Path(view['metadata'])), None
         except CartonFitRejected as error:
-            failures[name] = str(error)
+            return name, None, str(error)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for name, pose_path, failure in pool.map(lambda pair: remeasure(*pair), zip(names, (config, secondary), strict=True)):
+            if pose_path is not None:
+                retried[name] = pose_path
+            else:
+                failures[name] = failure
     report.update(remeasured={name: str(path) for name, path in retried.items()}, failed_fits=failures)
     if not failures:
         candidates = [load_json(retried[name]) for name in names]
@@ -836,38 +848,25 @@ def refine_cross_view(config, progress, recipe, views):
                                         pose=view['pose'], comparisons=comparisons))
 
 
-def register_multiview(config, progress, recipe, image, metadata, *, window_cache=None):
-    out = progress.output
-    secondary = config["secondary_camera"]
-    views = {"oak4": dict(image=str(image), metadata=str(metadata), intrinsics=str(config['intrinsics']))}
-    if config.get('camera_session'):
-        views['oak4']['session'] = str(out/'camera-session.json')
-    usb_out = out/'oak-usb'
-    usb_out.mkdir()
-    usb_image = usb_metadata = None
+def _usb_capture_task(secondary, usb_out, progress):
+    usb_out.mkdir(exist_ok=True)
     try:
         session = validate_session(load_json(secondary['camera_session']), secondary['intrinsics'])
         write_session(usb_out/'camera-session.json', session)
-        secondary = dict(secondary, session_copy=usb_out/'camera-session.json')
+        configured = dict(secondary, session_copy=usb_out/'camera-session.json')
         progress.update('usb_capture', 'Capturing a current native OAK Pro view of the stationary carton.')
-        usb_image, usb_metadata = capture_usb(usb_out, 'initial', secondary)
-        views['oak_usb'] = dict(image=str(usb_image), metadata=str(usb_metadata),
-                                intrinsics=str(secondary['intrinsics']), session=str(secondary['session_copy']))
+        usb_image, usb_metadata = capture_usb(usb_out, 'initial', configured)
+        view = dict(image=str(usb_image), metadata=str(usb_metadata),
+                    intrinsics=str(configured['intrinsics']), session=str(configured['session_copy']))
+        return configured, view, usb_image, usb_metadata
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        views['oak_usb'] = dict(unavailable=str(error))
         progress.update('usb_unavailable', f'OAK Pro unavailable; retaining the existing strict OAK4 fit: {error}')
-    for name, view_config, view_progress, photo, meta, cache in (
-        ('oak4', config, progress, image, metadata, window_cache),
-        ('oak_usb', secondary, Progress(usb_out), usb_image, usb_metadata, None),
-    ):
-        if photo is None:
-            continue
-        progress.update('multiview_registration', f'Measuring the carton independently in {name}.')
-        try:
-            views[name]['pose'] = str(register_current_carton(view_config, view_progress, recipe, photo, meta,
-                                                             window_cache=cache))
-        except CartonFitRejected as error:
-            views[name]['fit_rejected'] = str(error)
+        return secondary, dict(unavailable=str(error)), None, None
+
+
+def _finalize_multiview(config, progress, recipe, views):
+    out = progress.output
+    secondary = config["secondary_camera"]
     refine_cross_view(config, progress, recipe, views)
     manifest = out/'multiview-input.json'
     write_session(manifest, dict(description=str(recipe/'hardware.urdf'), views=views,
@@ -877,6 +876,32 @@ def register_multiview(config, progress, recipe, image, metadata, *, window_cach
         '--output', out/'multiview'), out/'multiview.log', 90, separate_stdout=True))
     progress.update('multiview_decision', f"Carton pose: {result['mode']} · metric source: {result['primary_camera']}.")
     return Path(result['pose'])
+
+
+def register_multiview(config, progress, recipe, image, metadata, *, window_cache=None):
+    out = progress.output
+    secondary = config["secondary_camera"]
+    views = {"oak4": dict(image=str(image), metadata=str(metadata), intrinsics=str(config['intrinsics']))}
+    if config.get('camera_session'):
+        views['oak4']['session'] = str(out/'camera-session.json')
+    usb_out = out/'oak-usb'
+    secondary, views['oak_usb'], usb_image, usb_metadata = _usb_capture_task(secondary, usb_out, progress)
+
+    def run_fit(name, view_config, view_progress, photo, meta, cache):
+        progress.update('multiview_registration', f'Measuring the carton independently in {name}.')
+        try:
+            return name, dict(pose=str(register_current_carton(view_config, view_progress, recipe, photo, meta,
+                                                               window_cache=cache)))
+        except CartonFitRejected as error:
+            return name, dict(fit_rejected=str(error))
+
+    tasks = [('oak4', config, progress, image, metadata, window_cache)]
+    if usb_image is not None:
+        tasks.append(('oak_usb', secondary, Progress(usb_out), usb_image, usb_metadata, None))
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        for name, outcome in pool.map(lambda args: run_fit(*args), tasks):
+            views[name].update(outcome)
+    return _finalize_multiview(config, progress, recipe, views)
 
 
 def select_near_carton_ends(pose_path, output):
@@ -1031,7 +1056,6 @@ def run_live(program, progress, config_path):
     window_cache = None
     if config_path.with_name("carton-hydrogen.enabled").is_file():
         window_cache = config_path.with_name("carton-hydrogen-windows.json")
-    session = None
     if session_path := config.get("camera_session"):
         if not session_path.is_file():
             raise ValueError("Calibrate the OAK4 before starting the carton program.")
@@ -1041,21 +1065,97 @@ def run_live(program, progress, config_path):
     if config.get('weigh_after_grasp',False):preflight_options['weigh']=True
     if config.get('localization_method')=='mesh_landmarks':preflight_options['geometry']=True
     if config.get('grasp_program'):preflight_options['grasp_program']=config['grasp_program']
-    target_workspace, status, checker_prefix = n100_preflight(out, program,**preflight_options)
     remote = f"setup/tasks/skill-library-carton-{uuid.uuid4().hex}"
     (out / "n100-run.txt").write_text(remote + "\n")
     camera = carton_camera(out, config["focus"])
+    recipe_program = config.get('grasp_program') or (WEIGH_PROGRAM if config.get('weigh_after_grasp',False) else program)
+    measured = config.get('localization_method') == 'mesh_landmarks' and recipe_program != 'carton-supported-simulation-v1'
+    cache_command = offline_tool("prepare_carton_recipe.py", "--program", recipe_program, "--cache-dir", RECIPE_CACHE,
+                                 *(['--measured-carton'] if measured else []))
     try:
-        observations = observe_start(remote, out, status["session_id"], progress)
-        if config.get('depth_geometry'):
-            progress.update('oak_capture','Recording aligned Stereo HDR and RGB HQ HDR of the stationary carton before native pose photos.')
-            depth=json.loads(logged_command(offline_tool('capture_carton_depth.py','--output',out/'rgbd',
-                '--focus',config['focus']),out/'rgbd-capture.log',180,separate_stdout=True))
-            config['_rgbd_directory']=Path(depth['directory'])
-        camera.start()
-        plan, image, metadata = prepare_local_approach(
-            program, progress, config, observations, status, checker_prefix, camera, window_cache=window_cache,
-        )
+        abort = threading.Event()
+
+        def n100_task():
+            try:
+                target_ws, st, prefix = n100_preflight(out, program, **preflight_options)
+                obs = observe_start(remote, out, st["session_id"], progress)
+                return target_ws, st, prefix, obs
+            except BaseException:
+                abort.set()
+                raise
+
+        def recipe_task():
+            return Path(json.loads(logged_command(cache_command, out / "static-recipe.log", 120,
+                                                  separate_stdout=True))["recipe"])
+
+        def oak4_task(recipe_future):
+            if config.get('depth_geometry'):
+                progress.update('oak_capture','Recording aligned Stereo HDR and RGB HQ HDR of the stationary carton before native pose photos.')
+                depth=json.loads(logged_command(offline_tool('capture_carton_depth.py','--output',out/'rgbd',
+                    '--focus',config['focus']),out/'rgbd-capture.log',180,separate_stdout=True))
+                config['_rgbd_directory']=Path(depth['directory'])
+            camera.start()
+            progress.update("oak_capture", "Capturing a current native OAK4 photo for carton registration.")
+            image, metadata = capture_oak(out, "initial", camera)
+            if abort.is_set():
+                return image, metadata, None
+            recipe = recipe_future.result()
+            view = dict(image=str(image), metadata=str(metadata), intrinsics=str(config['intrinsics']))
+            if config.get('camera_session'):
+                view['session'] = str(out/'camera-session.json')
+            if config.get("secondary_camera"):
+                progress.update('multiview_registration', 'Measuring the carton independently in oak4.')
+                try:
+                    view['pose'] = str(register_current_carton(config, progress, recipe, image, metadata,
+                                                               window_cache=window_cache))
+                except CartonFitRejected as error:
+                    view['fit_rejected'] = str(error)
+                return image, metadata, view
+            pose = register_current_carton(config, progress, recipe, image, metadata, window_cache=window_cache)
+            return image, metadata, pose
+
+        def usb_task(recipe_future):
+            usb_out = out/'oak-usb'
+            secondary, view, usb_image, usb_metadata = _usb_capture_task(config["secondary_camera"], usb_out, progress)
+            if usb_image is None or abort.is_set():
+                return view
+            recipe = recipe_future.result()
+            progress.update('multiview_registration', 'Measuring the carton independently in oak_usb.')
+            try:
+                view['pose'] = str(register_current_carton(secondary, Progress(usb_out), recipe, usb_image, usb_metadata))
+            except CartonFitRejected as error:
+                view['fit_rejected'] = str(error)
+            return view
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            n100_future = pool.submit(n100_task)
+            recipe_future = pool.submit(recipe_task)
+            oak4_future = pool.submit(oak4_task, recipe_future)
+            usb_future = pool.submit(usb_task, recipe_future) if config.get("secondary_camera") else None
+            target_workspace, status, checker_prefix, observations = n100_future.result()
+            recipe = recipe_future.result()
+            image, metadata, oak4_result = oak4_future.result()
+            if usb_future is not None:
+                views = dict(oak4=oak4_result, oak_usb=usb_future.result())
+                pose = _finalize_multiview(config, progress, recipe, views)
+            else:
+                pose = oak4_result
+
+        pose = select_near_carton_ends(pose, out / 'carton-near-ends.json')
+        progress.update("offline_plan", "Planning and checking both arm paths on ROSmini.")
+        plan = out / "plan"
+        command = offline_tool("run_carton_cycle.py", "--plan-only", "--recipe", recipe,
+                               "--observations", observations, "--object-pose", pose,
+                               "--speed-percent", status["settings"]["speed_percent"], "--output", plan,
+                               *(['--weigh'] if config.get('weigh_after_grasp',False) else []),
+                               checker_prefix=checker_prefix)
+        try:
+            logged_command(command, out / "offline-plan.log", 240)
+        except RuntimeError as error:
+            report = plan / "workflow.json"
+            if report.is_file() and (reason := load_json(report).get("error")):
+                raise ValueError(f"ROSmini planning failed. {reason}") from error
+            raise
         if config.get('air_demo_after_grasp'):
             progress.update('offline_followup','Reusing the qualified drawing sequence and checking the new acquisition/return connectors before any approach.')
             logged_command(offline_tool('prepare_carton_air_followup.py','--plan',plan,
@@ -1076,8 +1176,35 @@ def run_live(program, progress, config_path):
         if report.get("phase") != "WAITING_VISUAL_REVIEW":
             raise ValueError("The N100 did not confirm the completed open entry for this run.")
 
-        progress.update("oak_entry_capture", "Capturing the actual open entry for the operator's contact review.")
-        image, metadata = capture_oak(out, "entry", camera)
+        ref_future = None
+        ref_pool = None
+        if config.get('weigh_after_grasp', False) and report.get('entry_state_sha256'):
+            def precapture_force_reference():
+                tag = ("import json,sys; p=sys.argv[1]; d=json.loads(open(p).read()); "
+                       "d['entry_state_sha256']=sys.argv[2]; open(p,'w').write(json.dumps(d,indent=2)+'\\n')")
+                cmd = n100(
+                    f"source {shlex.quote(str(CELL / 'scripts/control_env.bash'))}\n"
+                    f"export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1\n"
+                    f"/usr/bin/python3 {shlex.quote(str(CELL / 'tools/carton_weigh_phase.py'))} "
+                    f"reference --output {shlex.quote(f'{cycle}/force-reference')} && "
+                    f"/usr/bin/python3 -c {shlex.quote(tag)} "
+                    f"{shlex.quote(f'{cycle}/force-reference/result.json')} "
+                    f"{shlex.quote(report['entry_state_sha256'])}\n"
+                )
+                logged_command(cmd, out / "n100-force-reference.log", 20)
+
+            ref_pool = ThreadPoolExecutor(max_workers=1)
+            ref_future = ref_pool.submit(precapture_force_reference)
+        try:
+            progress.update("oak_entry_capture", "Capturing the actual open entry for the operator's contact review.")
+            image, metadata = capture_oak(out, "entry", camera)
+        finally:
+            if ref_future is not None:
+                try:
+                    ref_future.result()
+                except Exception:
+                    pass
+                ref_pool.shutdown(wait=True)
     finally:
         camera.stop()
     upload(f"{remote}/entry/", image, out / "upload-entry.log", metadata)

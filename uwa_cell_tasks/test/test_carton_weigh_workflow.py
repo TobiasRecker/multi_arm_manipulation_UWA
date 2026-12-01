@@ -51,7 +51,7 @@ def setup_case(tmp_path,monkeypatch,fail=None):
 def test_unloaded_reference_precedes_close_and_joint_lift_is_separate_review_component(tmp_path,monkeypatch):
     flow,args,store,calls,approvals=setup_case(tmp_path,monkeypatch)
     cycle.close_after_entry(flow,args,store)
-    assert calls==['force_reference','close','force_supported','weigh']
+    assert calls==['force_reference','close','weigh']
     meta,preview=approvals[0]
     assert meta['stage']=='contact' and meta['risk']=='high'
     assert len(meta['components'])==2 and meta['components'][1]==flow.report['weigh_plan']['review_sha256']
@@ -59,8 +59,26 @@ def test_unloaded_reference_precedes_close_and_joint_lift_is_separate_review_com
     assert flow.report['phase']=='CARTON_LIFTED_AND_WEIGHED'
 
 
+def test_pre_recorded_force_reference_is_reused_only_for_matching_entry_state(tmp_path,monkeypatch):
+    flow,args,store,calls,_=setup_case(tmp_path,monkeypatch)
+    ref_dir = tmp_path/'force-reference'
+    ref_dir.mkdir()
+    (ref_dir/'result.json').write_text(json.dumps(dict(
+        success=True, entry_state_sha256=flow.report['entry_state_sha256'])))
+    cycle.close_after_entry(flow,args,store)
+    assert calls==['close','weigh']
+
+    (tmp_path/'mismatch').mkdir()
+    flow2,args2,store2,calls2,_=setup_case(tmp_path/'mismatch',monkeypatch)
+    (tmp_path/'mismatch/force-reference').mkdir()
+    (tmp_path/'mismatch/force-reference/result.json').write_text(json.dumps(dict(
+        success=True, entry_state_sha256='stale-hash')))
+    cycle.close_after_entry(flow2,args2,store2)
+    assert calls2==['force_reference','close','weigh']
+
+
 @pytest.mark.parametrize('failure,expected',[
-    ('force_reference',['force_reference']),('force_supported',['force_reference','close','force_supported'])])
+    ('force_reference',['force_reference'])])
 def test_measurement_failure_does_not_close_early_open_release_or_move(tmp_path,monkeypatch,failure,expected):
     flow,args,store,calls,_=setup_case(tmp_path,monkeypatch,failure)
     with pytest.raises(RuntimeError):cycle.close_after_entry(flow,args,store)

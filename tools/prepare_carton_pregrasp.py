@@ -6,6 +6,7 @@ targets are rebuilt from the supplied camera pose and actual factory model.
 Results intentionally contain no timed/executable hardware trajectory.
 """
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -74,14 +75,14 @@ def targets(description, contacts, world_object, pregrasp_m=.08, *, object_to_to
     return result
 
 
-def prepare(args):
+def prepare(args, *, base_problem=None, shared_out=None):
     from uwa_cell_calibration.model import CollisionModel
     from uwa_cell_control.parallel_scan import collision_signature
     from uwa_cell_motion.common import config, dump, joint_names
     from uwa_cell_motion.hardware_model import HardwareProblem
     from uwa_cell_motion.geometry import SphereModel
     from uwa_cell_motion.candidates import enumerate_candidates
-    out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
+    out = args.output.resolve(); out.mkdir(parents=True, exist_ok=(base_problem is not None))
     observations = json.loads(args.observations.read_text())
     diagnostic = json.loads(args.object_pose.read_text())
     source_plan = json.loads(args.contact_design.read_text())
@@ -90,7 +91,11 @@ def prepare(args):
     if scene['asset_id'] != 'carton_avocado_v1':
         raise ValueError('This contact design is specific to carton_avocado_v1')
     cfg = config(args.config)
-    problem = HardwareProblem(out/'model', cfg, args.inventory, args.layout)
+    if base_problem is None:
+        problem = HardwareProblem(out/'model', cfg, args.inventory, args.layout)
+    else:
+        problem = copy.copy(base_problem)
+        problem.directory = out/'model'
     # Preserve coupled-tool sweep allowances when adding the carton. There are
     # no arm/carton touch exemptions, and unknown fingers retain full sweeps.
     previous_srdf = ET.fromstring((out/'model/moveit/robot.srdf').read_text())
@@ -261,6 +266,9 @@ def prepare(args):
                 'Bounded direct, serial and RRT search; failure is not infeasibility',
                 'Sampled full FCL plus existing neighbor stopping reserves; no continuous proof'])
     dump(out/'evidence.json', evidence)
+    if shared_out is not None:
+        shared_out['carton_problem'] = problem
+        shared_out['evidence'] = evidence
     return dict(status=evidence['status'], start_valid=start_valid,
                 candidates={a:len(v) for a,v in candidates['candidates'].items()},
                 valid_combinations=len(candidates['combinations']), output=str(out), executable=False)

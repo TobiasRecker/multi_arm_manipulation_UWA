@@ -81,7 +81,10 @@ def estimate(reference, supported, lifted, rotations):
             raise ValueError('Invalid UR-base to world rotation')
         arm_result = {}
         settings = []
-        for name, window in [('reference', reference), ('supported', supported), ('lifted', lifted)]:
+        windows = [('reference', reference), ('lifted', lifted)]
+        if supported is not None:
+            windows.insert(1, ('supported', supported))
+        for name, window in windows:
             rows = window['arms'][arm]
             if len(rows) < 3:
                 raise ValueError('Insufficient weighing samples')
@@ -108,7 +111,7 @@ def estimate(reference, supported, lifted, rotations):
     load = totals['lifted']-totals['reference']
     scatter = spans['lifted']+spans['reference']
     result.update(total_load_n=load, reference_to_lift_scatter_n=scatter,
-        supported_to_lift_transfer_n=totals['lifted']-totals['supported'],
+        supported_to_lift_transfer_n=None if supported is None else totals['lifted']-totals['supported'],
         mass_kg=load/G if valid_payload else None,
         empirical_mass_band_kg=[(load-scatter)/G, (load+scatter)/G] if valid_payload else None,
         empirical_band_is_accuracy_interval=False,

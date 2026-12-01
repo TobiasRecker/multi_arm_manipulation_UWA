@@ -4,12 +4,46 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
-from uwa_cell_motion.common import dump, joint_names
+from match_ur_hardware.profiles import load_profiles
+from uwa_cell_motion.common import all_names, default_layout_path, dump, joint_names, load_layout, sha
 from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.minimal_execution import MinimalHardwareClient
 from .motion_review import ReviewStore
-from .reviewed_carton import START_TOLERANCE, speed_envelope
+from .reviewed_carton import START_TOLERANCE, checker_identity, file_hash, speed_envelope
+
+
+def lightweight_reviewed_problem(bundle_path, expected_hash, phase, source, cfg, inventory, tools_directory=None):
+    """Validate a reviewed bundle against active config/inventory without rebuilding MoveIt."""
+    data = Path(bundle_path).read_bytes()
+    if not expected_hash or file_hash(bundle_path) != expected_hash:
+        raise ValueError('Reviewed carton trajectory digest mismatch')
+    plan = json.loads(data)
+    if plan.get('schema_version') != 2 or plan.get('checker') != checker_identity(tools_directory):
+        raise ValueError('Carton trajectory checker or controller interpolation changed; prepare a new review')
+    if plan.get('phase') != phase or plan.get('source_sha256') != file_hash(source):
+        raise ValueError('Reviewed carton phase, source or hardware binding changed')
+    profiles = load_profiles(inventory)
+    layout = load_layout(default_layout_path())
+    names = all_names(layout)
+    expected_binding = sha(json.dumps(
+        dict(inventory=profiles, model=plan['model_signature'], config=cfg, policy='all-tool-openings-v1'),
+        sort_keys=True))
+    if plan.get('hardware_binding') != expected_binding:
+        raise ValueError('Reviewed carton phase, source or hardware binding changed')
+    preview = Path(plan['preview_urdf'])
+    if file_hash(preview) != plan.get('preview_urdf_sha256'):
+        raise ValueError('Reviewed preview model changed')
+    problem = SimpleNamespace(
+        cfg=cfg,
+        names=names,
+        profiles=profiles,
+        signature=plan['model_signature'],
+        binding=plan['hardware_binding'],
+        original_description=preview.read_text(),
+    )
+    return problem, plan
 
 
 def start_programs(client, directory, arms, *, review=None, scene=None):
@@ -28,11 +62,14 @@ def start_programs(client, directory, arms, *, review=None, scene=None):
     else:
         raise ValueError('Program Play requires the existing explicit review or scene authorization')
     directory = Path(directory)
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(subprocess.run, command, capture_output=True, text=True, timeout=30.)
-        client.wait(future.done, timeout=35.)
-        result = future.result()
+    if client is None:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30.)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(subprocess.run, command, capture_output=True, text=True, timeout=30.)
+            client.wait(future.done, timeout=35.)
+            result = future.result()
     path = directory/'program-start.json'
     path.write_text(result.stdout)
     if result.returncode:

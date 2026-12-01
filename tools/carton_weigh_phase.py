@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def checked_plan(directory, profile):
-    from uwa_cell_motion.hardware_model import HardwareProblem
+    from uwa_cell_motion.protection_backend import minimal_enabled
     directory = directory.resolve(strict=True)
     proof = json.loads((directory/'proof.json').read_text())
     if (proof.get('phase') != 'OFFLINE_WEIGH_LIFT_PREPARED' or not proof.get('success')
@@ -20,8 +20,16 @@ def checked_plan(directory, profile):
         raise ValueError('Checked20mm lift proof required')
     for path, sha in proof['inputs'].items():
         if file_hash(path) != sha: raise ValueError('Weighing source changed: '+path)
-    problem = HardwareProblem(directory/'execution-model', config(profile), REPO/'config/hardware_inventory.yaml')
-    bundle = read_bundle(directory/'review.json', file_hash(directory/'review.json'), 'weigh',problem,directory/'proof.json',REPO/'tools')
+    if minimal_enabled():
+        from uwa_cell_tasks.minimal_reviewed_execution import lightweight_reviewed_problem
+        review_path = directory/'review.json'
+        problem, bundle = lightweight_reviewed_problem(
+            review_path, file_hash(review_path), 'weigh', directory/'proof.json',
+            config(profile), REPO/'config/hardware_inventory.yaml', REPO/'tools')
+    else:
+        from uwa_cell_motion.hardware_model import HardwareProblem
+        problem = HardwareProblem(directory/'execution-model', config(profile), REPO/'config/hardware_inventory.yaml')
+        bundle = read_bundle(directory/'review.json', file_hash(directory/'review.json'), 'weigh',problem,directory/'proof.json',REPO/'tools')
     check_boundaries(bundle,proof['start'],proof['end'],list(ARMS))
     if len(bundle['groups'])!=1 or set(bundle['groups'][0]['arms'])!=set(ARMS):
         raise ValueError('A single common two-arm lift is required')
@@ -46,7 +54,7 @@ def lift(args):
     proof,bundle,problem = checked_plan(args.plan,args.config)
     if file_hash(args.plan/'review.json') != args.reviewed_sha256:raise ValueError('Lift differs from the contact review')
     reference = json.loads((args.reference/'result.json').read_text())
-    supported = json.loads((args.supported/'result.json').read_text())
+    supported = json.loads((args.supported/'result.json').read_text()) if args.supported else None
     store = ReviewStore(); store.check_active(args.review_id,args.reviewed_sha256,'contact')
     output = args.output.resolve(); output.mkdir(parents=True,exist_ok=False)
     report = dict(success=False,phase='REVIEWED_WEIGH_LIFT',mass_kg=None,measurement_available=False,
@@ -94,6 +102,6 @@ if __name__=='__main__':
     for name in ('review-id','reviewed-sha256'):parser.add_argument('--'+name)
     args=parser.parse_args()
     if args.operation!='lift':measure(args.output);raise SystemExit(0)
-    if not all((args.plan,args.reference,args.supported,args.review_id,args.reviewed_sha256)):
-        parser.error('Lift needs its checked plan, two measurement windows and contact review')
+    if not all((args.plan,args.reference,args.review_id,args.reviewed_sha256)):
+        parser.error('Lift needs its checked plan, reference measurement window and contact review')
     raise SystemExit(lift(args))

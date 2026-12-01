@@ -6,7 +6,7 @@ A second exact-open tool model checks one conservative hollow carton bound
 to the same fixed board for both arms. Every arm/carton pair is checked;
 there are no arm/carton collision exemptions.
 """
-import argparse,json,sys,hashlib,xml.etree.ElementTree as ET
+import argparse,copy,json,sys,hashlib,xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
@@ -44,12 +44,14 @@ def open_model(problem,binding,scene,arm,directory):
     return collision
 
 
-def prepare(args):
+def prepare(args, *, base_problem=None, shared_out=None):
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=False);e=json.loads((args.evidence/'evidence.json').read_text());run=json.loads(args.approach.read_text())
     if args.planned_start:
         if run.get('planned_only') is not True:raise ValueError('Explicit planned-only high start required')
     elif not run.get('success') or run.get('phase')!='AT_HIGH_PREGRASP_HELD_NO_CONTACT':raise ValueError('Actual successful high approach required, or explicit --planned-start for offline preparation')
-    binding=json.loads(Path(e['inputs']['object_pose']['path']).read_text());scene=json.loads(Path(e['inputs']['contact_scene']['path']).read_text());p=HardwareProblem(out/'base',e['configuration'],args.inventory);p.chains={r:Chain(p.original_description,'world',r+'_tool0') for r in p.names};start=dict(run['segments'][-1]['final_positions']);report=dict(start_kind='PLANNED_HIGH_TARGET_NOT_CURRENT' if args.planned_start else 'MEASURED_HELD_HIGH',inputs={str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest() for path in [args.evidence/'evidence.json',args.approach,Path(e['inputs']['object_pose']['path']),Path(e['inputs']['contact_scene']['path']),Path(__file__)]},success=False,executable=False,finger_commands=[],arm_commands=[],loaded_motion=False,base_signature=p.signature,shell_boxes=shell_boxes(scene),segments=[],limits=['35mm short-wall normal envelope and5mm rim expansion are conservative DESIGN assumptions, not measured bounds.','Actual open jaw state and independent visual agreement required before any execution.','Primary full-opening/interarm/table model and40mm neighbor margin retained.','No arm/carton contact exemptions in exact-open model; shared board/object frame required.'])
+    binding=json.loads(Path(e['inputs']['object_pose']['path']).read_text());scene=json.loads(Path(e['inputs']['contact_scene']['path']).read_text())
+    p=copy.copy(base_problem) if base_problem is not None else HardwareProblem(out/'base',e['configuration'],args.inventory)
+    p.chains={r:Chain(p.original_description,'world',r+'_tool0') for r in p.names};start=dict(run['segments'][-1]['final_positions']);report=dict(start_kind='PLANNED_HIGH_TARGET_NOT_CURRENT' if args.planned_start else 'MEASURED_HELD_HIGH',inputs={str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest() for path in [args.evidence/'evidence.json',args.approach,Path(e['inputs']['object_pose']['path']),Path(e['inputs']['contact_scene']['path']),Path(__file__)]},success=False,executable=False,finger_commands=[],arm_commands=[],loaded_motion=False,base_signature=p.signature,shell_boxes=shell_boxes(scene),segments=[],limits=['35mm short-wall normal envelope and5mm rim expansion are conservative DESIGN assumptions, not measured bounds.','Actual open jaw state and independent visual agreement required before any execution.','Primary full-opening/interarm/table model and40mm neighbor margin retained.','No arm/carton contact exemptions in exact-open model; shared board/object frame required.'])
     dump(out/'result.json',report)
     try:
         design=json.loads(Path(e['inputs']['contact_design']['path']).read_text())['candidate']
@@ -57,9 +59,12 @@ def prepare(args):
         if not isinstance(shift,(int,float)) or not np.isfinite(shift) or not 0<=shift<=.01125:
             raise ValueError('Invalid named contact-design entry shift')
         report['entry_inward_shift_m']=shift
+        cm=open_model(p,binding,scene,'right_front',out/'open-right_front')
+        if shared_out is not None:
+            shared_out['open_collision']=cm
         for arm in ['right_front','right_rear']:
             target=np.array(e['goals'][arm]['theoretical_tool0_entry']);normal=np.array(binding['world_object_by_arm'][arm])[:3,0];target[:3,3]+=normal*(shift if arm=='right_front' else -shift)
-            qstart=np.array([start[j] for j in joint_names(arm)]);qend=solve_near(p,arm,start,target,qstart);line=cartesian_entry(p,arm,start,target,qend,pregrasp_m=.15);align=joint_segment(qstart,line['positions'][0]);cm=open_model(p,binding,scene,arm,out/('open-'+arm));request=p.normalize(dict(start=start,goals={arm:qend.tolist()}))
+            qstart=np.array([start[j] for j in joint_names(arm)]);qend=solve_near(p,arm,start,target,qstart);line=cartesian_entry(p,arm,start,target,qend,pregrasp_m=.15);align=joint_segment(qstart,line['positions'][0]);request=p.normalize(dict(start=start,goals={arm:qend.tolist()}))
             for name,segment in [('ALIGN',align),('ENTRY',line)]:
                 u=np.linspace(0,1,257);qs=evaluate(segment,u);max_pe=0.;max_re=0.
                 for phase,q in zip(u,qs):

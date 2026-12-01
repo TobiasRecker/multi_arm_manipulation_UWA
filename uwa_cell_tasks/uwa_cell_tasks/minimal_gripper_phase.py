@@ -35,22 +35,10 @@ def run(args, state_bytes, state):
     if args.start_ros_programs:
         # Contact already follows a completed arm trajectory. The ordinary
         # startup request remains explicit; it never resets native safety.
-        import tempfile
-        from uwa_cell_motion.common import config
-        from uwa_cell_motion.hardware_model import HardwareProblem
-        from uwa_cell_motion.minimal_execution import MinimalHardwareClient
         from .minimal_reviewed_execution import start_programs
-        repo = Path(__file__).resolve().parents[2]
-        with motion_context(), tempfile.TemporaryDirectory(prefix='minimal-contact-start-') as directory:
-            problem = HardwareProblem(directory,config(repo/'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
-                                      repo/'config/hardware_inventory.yaml')
-            client = MinimalHardwareClient(problem,'hardware')
-            try:
-                report['program_start'] = start_programs(client,output,arms,
-                    review=(args.review_id,component,'contact') if review else None,
-                    scene=None if review else ReviewStore().status()['session_id'])
-            finally:
-                client.destroy_node()
+        report['program_start'] = start_programs(None, output, arms,
+            review=(args.review_id, component, 'contact') if review else None,
+            scene=None if review else ReviewStore().status()['session_id'])
     def command(arm):
         with GripperClient(arm) as client:
             if args.phase == 'prepare':
