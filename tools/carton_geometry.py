@@ -17,6 +17,22 @@ import numpy as np
 # Retain the task's 10 mm / 2 degree single-view consistency scale.
 POSITION_LIMIT_M = .01
 ANGLE_LIMIT_DEG = 2.
+ASSET_DIRECTORY = Path(__file__).resolve().parents[1] / 'uwa_cell_description/assets/carton_avocado_v1'
+PHYSICAL_DIMENSIONS = ASSET_DIRECTORY / 'physical_dimensions.json'
+
+
+def physical_carton():
+    """Use the midpoint for observation and the measured maxima for clearance."""
+    source = PHYSICAL_DIMENSIONS.read_bytes()
+    measurement = json.loads(source)
+    length, width, height = (measurement[key] for key in ('length_m', 'width_range_m', 'rim_height_range_m'))
+    width_centre = sum(width) / 2
+    height_centre = sum(height) / 2
+    return dict(dimensions_m=[length, width_centre, max(height)],
+                collision_dimensions_m=[length, max(width), max(height)],
+                rim_landmarks_m=[[0, 0, height_centre], [length, 0, height_centre],
+                                 [length, width_centre, height_centre], [0, width_centre, height_centre]],
+                sha256=hashlib.sha256(source).hexdigest())
 
 
 def mesh_landmarks(asset_path):
@@ -140,14 +156,10 @@ def evaluate(context, corners):
                              'Leave-one-out consistency is not an independent physical accuracy measurement.'])
 
 
-def model_feedback(context, result):
-    """Only image locations and residuals leave the local geometry tool."""
-    x0, y0, x1, y1 = context['image_window']
-    points = (np.asarray(result['projected_native_xy'])-[x0, y0])/[x1-x0, y1-y0]*1000
+def model_feedback(result):
+    """Return residuals with no target pixel locations for the next observation."""
     return {key: result[key] for key in ['success', 'error', 'corner_error_mm', 'corner_pixel_residual',
-            'max_corner_error_mm', 'leave_one_out_centre_spread_mm', 'leave_one_out_angle_spread_deg', 'limits']} | {
-                'projected_rim_corners_2d': points[:, ::-1].round(2).tolist(),
-                'projection_is_estimate_not_ground_truth': True}
+            'max_corner_error_mm', 'leave_one_out_centre_spread_mm', 'leave_one_out_angle_spread_deg', 'limits']}
 
 
 def overlay(image_path, context, corners, result=None):

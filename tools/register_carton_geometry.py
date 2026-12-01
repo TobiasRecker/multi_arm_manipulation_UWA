@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO/'uwa_cell_tasks'))
 from carton_camera_session import validate_session
 import hardware_board_reference as board_reference
-from carton_geometry import mesh_landmarks, evaluate, overlay
+from carton_geometry import PHYSICAL_DIMENSIONS, mesh_landmarks, physical_carton, evaluate, overlay
 from carton_geometry_agent import observe, PROMPT
 
 ASSET = REPO/'uwa_cell_description/assets/carton_avocado_v1/asset.json'
@@ -56,6 +56,9 @@ def register(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     context = context_for(args.image, args.metadata, args.intrinsics, args.camera_session, args.description)
+    geometry = physical_carton() if getattr(args, 'measured_carton', False) else None
+    if geometry:
+        context.update(model_corners_m=geometry['rim_landmarks_m'], physical_carton=geometry)
     write(output/'geometry-context.json', context)
     report = dict(success=False, method='direct_mesh_landmarks', attempts=[], device_commands=[],
                   support_prior='Existing carton mesh upright on fixed table; current image landmarks')
@@ -114,6 +117,9 @@ def register(args):
                        localization_method='mesh_landmarks', depth_evidence=bool(args.rgbd_directory),
                        focus=context['focus'], support_prior=report['support_prior'],
                        source_inputs={str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
+        if geometry:
+            binding['physical_carton'] = geometry
+            binding['source_inputs'][str(PHYSICAL_DIMENSIONS.resolve())] = geometry['sha256']
         validate_per_arm_binding(description, binding)
         write(output/'object-pose.json', binding)
         report.update(success=True, object_pose=str(output/'object-pose.json'),
@@ -135,4 +141,5 @@ if __name__ == '__main__':
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--landmarks', type=Path, help='Explicit recorded proposal; still evaluated from current pixels')
     parser.add_argument('--rgbd-directory',type=Path,help='Optional aligned RGB-D snapshot; checked separately from native pixels')
+    parser.add_argument('--measured-carton', action='store_true')
     raise SystemExit(register(parser.parse_args()))

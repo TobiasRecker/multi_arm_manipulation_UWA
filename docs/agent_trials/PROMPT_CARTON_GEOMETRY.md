@@ -22,13 +22,13 @@ Alle danach angegebenen Punkte beziehen sich auf dieses NEUE Bild. Die
 ursprüngliche Übersicht reicht zum Finden, die Detailansicht zum Markieren.
 
 Du kannst unseren rein lokalen Geometrieprüfer selbst aufrufen. Er benutzt
-die vorhandenen Eckhöhen aus dem Kartonmesh, die Kameraeinmessung und die
+die hinterlegten Kartonabmessungen, die Kameraeinmessung und die
 Tischauflage. Er vergleicht keine Aufdruckmerkmale. Dazu antworte genau:
 {"action":"check_geometry","rim_corners_2d":[[y,x],[y,x],[y,x],[y,x]]}
 Der lokale Runner führt diesen begrenzten Aufruf aus und gibt Bildreste,
-Geometriereste und eine Kennung zurück. Die Rückprojektion ist selbst
-eine Schätzung: Verschiebe eine echte Bildecke nicht bloß auf ihre Vorhersage.
-Kontrolliere jeden vorgeschlagenen Punkt am ursprünglichen Foto.
+Geometriereste und eine Kennung zurück. Bei einer erneuten Markierung
+verwende die sichtbaren Falten im unveränderten Foto. Melde eine verdeckte
+oder nicht eindeutig sichtbare Ecke als uncertain.
 
 Nach einer bestandenen Prüfung und deiner Sichtkontrolle antworte genau:
 {"action":"submit","measurement_id":"Kennung aus dem Prüfresultat"}

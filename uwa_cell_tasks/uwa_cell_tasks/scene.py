@@ -57,7 +57,7 @@ def wall_strips(polygons, axis):
     return result,top
 
 
-def carton_shapes(instance, directory, thickness):
+def carton_shapes(instance, directory, thickness, *, dimensions_m=None, origin_offset_m=(0., 0., 0.)):
     """Extrude external skin triangles inward; preserve observed upper cutouts.
 
     Triangular prisms are convex and dynamic-engine friendly. No convex hull
@@ -70,6 +70,10 @@ def carton_shapes(instance, directory, thickness):
     triangles = np.array([[struct.unpack_from('<3f', data, 84 + k*50 + 12 + i*12)
                            for i in range(3)] for k in range(count)])
     dimensions = triangles.max(axis=(0, 1)); result = []
+    if dimensions_m is not None:
+        target = np.asarray(dimensions_m, dtype=float)
+        triangles *= target / dimensions
+        dimensions = target
     for axis, side in ((2, 0), (0, 0), (0, 1), (1, 0), (1, 1)):
         plane = dimensions[axis] if side else 0.
         polygons=[triangle for triangle in triangles[np.all(abs(triangles[:, :, axis] - plane) < 1e-7, axis=1)]]
@@ -94,7 +98,7 @@ def carton_shapes(instance, directory, thickness):
                     polygons[i]=combined[hull.vertices];polygons.pop(j);changed=True;break
         for triangle in polygons:
             shift = np.zeros(3); shift[axis] = thickness * (-1 if side else 1)
-            vertices = np.vstack([triangle, triangle + shift])
+            vertices = np.vstack([triangle, triangle + shift]) + origin_offset_m
             hull = ConvexHull(vertices); faces = hull.simplices.copy()
             for k, face in enumerate(faces):
                 normal = np.cross(vertices[face[1]]-vertices[face[0]], vertices[face[2]]-vertices[face[0]])

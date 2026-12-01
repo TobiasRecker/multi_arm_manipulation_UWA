@@ -93,7 +93,7 @@ def validated_asset(asset, definition):
     return manifest
 
 
-def prepare(asset, output, config_path, inventory, program=None):
+def prepare(asset, output, config_path, inventory, program=None, *, measured_carton=False):
     from uwa_cell_tasks.scene import carton_shapes
     from uwa_cell_motion.common import config
     from uwa_cell_motion.hardware_model import HardwareProblem
@@ -106,14 +106,28 @@ def prepare(asset, output, config_path, inventory, program=None):
 
     output.mkdir(parents=True, exist_ok=False)
     thickness = manifest["quality"]["wall_thickness_m"]
-    shapes = carton_shapes(dict(mesh_file=asset / manifest["visual_mesh"], manifest=manifest), output / "collision", thickness)
+    geometry = None
+    shape_options = {}
+    length, width, _ = manifest["dimensions_m"]
+    if measured_carton:
+        from carton_geometry import physical_carton
+
+        if 'object_to_tool0' in design:
+            raise ValueError('The archived exact grip offsets require their original carton geometry')
+        geometry = physical_carton()
+        length, width, _ = geometry['dimensions_m']
+        outer = geometry['collision_dimensions_m']
+        shape_options = dict(dimensions_m=outer, origin_offset_m=(0., (width - outer[1]) / 2, 0.))
+    shapes = carton_shapes(dict(mesh_file=asset / manifest["visual_mesh"], manifest=manifest),
+                           output / "collision", thickness, **shape_options)
     scene = dict(schema_version=1, kind="hardware_static_carton_geometry_only", asset_id=manifest["asset_id"],
                  asset_manifest_sha256=hashlib.sha256((asset / "asset.json").read_bytes()).hexdigest(),
                  asset_directory=str(asset), shapes=shapes, wall_thickness_measured=False, loaded_motion=False,
                  scope="Explicit task geometry proxy, no physics/force qualification")
+    if geometry:
+        scene['physical_carton'] = geometry
     (output / "scene.json").write_text(json.dumps(scene, indent=2) + "\n")
 
-    length, width, _ = manifest["dimensions_m"]
     contacts = {}
     depth = design["depth_below_continuous_wall_top_m"]
     for arm, side, x in (("right_front", 0, thickness / 2), ("right_rear", 1, length - thickness / 2)):
@@ -143,7 +157,7 @@ def prepare(asset, output, config_path, inventory, program=None):
                 shapes=len(shapes), device_commands=[])
 
 
-def cache_inputs(asset, config_path, inventory, program):
+def cache_inputs(asset, config_path, inventory, program, *, measured_carton=False):
     from ament_index_python.packages import get_package_share_directory
     import cv2
     from match_ur_hardware.profiles import load_profiles
@@ -157,6 +171,10 @@ def cache_inputs(asset, config_path, inventory, program):
     paths = {Path(__file__), config_path, inventory, asset / "asset.json",
              PROGRAM_DIRECTORY / (program["program_id"] + ".json")}
     paths.update(asset / name for name in manifest["files"])
+    if measured_carton:
+        from carton_geometry import PHYSICAL_DIMENSIONS
+
+        paths.update((PHYSICAL_DIMENSIONS, Path(__file__).with_name('carton_geometry.py')))
     paths.update(Path(profile["kinematics_file"]) for profile in load_profiles(inventory).values()
                  if profile["kinematics_file"])
     for package in ("uwa_cell_description", "ur_description"):
@@ -186,12 +204,13 @@ def cache_inputs(asset, config_path, inventory, program):
     }
 
 
-def cached_recipe(asset, config_path, inventory, program, cache):
+def cached_recipe(asset, config_path, inventory, program, cache, *, measured_carton=False):
     from uwa_cell_tasks.core import digest, seal, verify, write_json
 
     cache, asset = cache.resolve(), asset.resolve()
     config_path, inventory = config_path.resolve(), inventory.resolve()
-    key = digest(cache_inputs(asset, config_path, inventory, program))
+    options = {'measured_carton': True} if measured_carton else {}
+    key = digest(cache_inputs(asset, config_path, inventory, program, **options))
     entry = cache / key
     entry.mkdir(parents=True, exist_ok=True)
     if entry.is_symlink():
@@ -216,15 +235,15 @@ def cached_recipe(asset, config_path, inventory, program, cache):
             except (OSError, ValueError, KeyError, TypeError):
                 pass
         if cached is not None:
-            if digest(cache_inputs(asset, config_path, inventory, program)) != key:
+            if digest(cache_inputs(asset, config_path, inventory, program, **options)) != key:
                 raise ValueError("The static recipe inputs changed while reading the cache. Retry the preparation.")
             return cached
 
         # URDF and scene files contain absolute paths. Give each build its
         # final location before rendering and publish only the small receipt.
         output = Path(tempfile.mkdtemp(prefix="build-", dir=entry)) / "recipe"
-        result = prepare(asset, output, config_path, inventory, program=program)
-        if digest(cache_inputs(asset, config_path, inventory, program)) != key:
+        result = prepare(asset, output, config_path, inventory, program=program, **options)
+        if digest(cache_inputs(asset, config_path, inventory, program, **options)) != key:
             raise ValueError("The static recipe inputs changed while building. Retry the preparation.")
         files = {path.relative_to(output).as_posix(): file_sha(path)
                  for path in sorted(output.rglob("*")) if path.is_file()}
@@ -242,14 +261,16 @@ if __name__ == "__main__":
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
     parser.add_argument("--program", help=f"Named carton program (default recipe: {DEFAULT_PROGRAM})")
+    parser.add_argument("--measured-carton", action="store_true")
     args = parser.parse_args()
     try:
         program = load_program(args.program) if args.program is not None else None
         if args.cache_dir is None:
-            result = prepare(args.asset, args.output, args.config, args.inventory, program=program)
+            result = prepare(args.asset, args.output, args.config, args.inventory, program=program,
+                             measured_carton=args.measured_carton)
         else:
             result = cached_recipe(args.asset, args.config, args.inventory, program or load_program(DEFAULT_PROGRAM),
-                                   args.cache_dir)
+                                   args.cache_dir, measured_carton=args.measured_carton)
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

@@ -125,12 +125,13 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                     measurement = evaluator(context, corners)
                     import cv2
                     cv2.imwrite(str(output/f'{key}-proposal.jpg'),overlay(image,context,corners,measurement))
-                    entry.update(measurement_id=key, geometry=model_feedback(context, measurement))
+                    entry.update(measurement_id=key, geometry=model_feedback(measurement))
                     if measurement['success']:
                         accepted[key] = dict(corners=corners, result=measurement, measurement_id=key)
                     blocks = [{'type': 'text', 'text': json.dumps(dict(
                         tool='check_geometry', measurement_id=key, **entry['geometry']), ensure_ascii=False)
-                        +'\nPrüfe die Punkte am ursprünglichen Foto. Submit nur nach bestandener Prüfung.'}]
+                        +'\nMarkiere bei Bedarf erneut anhand der sichtbaren Eckfalten im unveränderten Foto. Submit nur nach bestandener Prüfung.'},
+                        image_block(stream.getvalue())]
                 except (ValueError, TypeError, KeyError) as error:
                     entry['validation_error'] = str(error)
                     blocks = [{'type': 'text', 'text': 'Aktion verworfen: '+str(error)+

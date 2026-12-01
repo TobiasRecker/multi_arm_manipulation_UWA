@@ -1,0 +1,9 @@
+{
+  "asset_id": "carton_avocado_v1",
+  "measured_on": "2026-12-01",
+  "measurement_source": "Operator measurement of the physical carton",
+  "length_m": 0.44,
+  "width_range_m": [0.34, 0.345],
+  "rim_height_range_m": [0.175, 0.18],
+  "rim_height_note": "One side approximately 175 mm, others approximately 180 mm. No corner-to-side assignment supplied."
+}

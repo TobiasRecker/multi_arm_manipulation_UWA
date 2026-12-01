@@ -1,5 +1,35 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Karton-Zweikameravergleich bei neuer Ablage, 01.12.2026
+
+- Nach erfolgreicher OAK4-Aufnahme endete **Supported carton grasp** vor
+  der Bahnplanung. Kartonmitten 48,529 mm auseinander, Winkel 0,564°.
+  Beide Einzelfits bestanden. Die späteren Gemini-Bildpunkte lagen nah
+  an der rückgemeldeten Modellprojektion und liefern darum keinen
+  unabhängigen Beleg für die niedrigen Eckreste.
+- Der erneute Offline-Befund stützt den Höhenverdacht vom 26.11. Erste
+  Markierungen triangulieren auf rund 176–195 mm, gegenüber 159–163 mm
+  im Mesh. An identischen akzeptierten Bildpunkten reduziert eine testweise
+  Erhöhung um 20 mm die Mittendifferenz auf 7,337 mm. Messung des Kartons
+  und Vergleich der auffälligen OAK4-Boardprojektion stehen aus. Keine
+  Übernahme der hypothetischen Höhe, keine neue Bahn oder Freigabe.
+  [Arbeitsprotokoll und Messwerte](work/carton-multiview-disagreement-20261201.md).
+
+## Kartonneustart nach Rückkehr zu Home, 01.12.2026
+
+- Return to Home endete um 12:11 AWST regulär. Der Nutzer stellte den
+  Karton leicht versetzt auf und startete **Supported carton grasp**.
+  Der Lauf endete um 12:14:30 AWST bei der OAK4-Tiefenaufnahme. Die
+  Zeit-/Sequenzprüfung verwarf schon bei der Belichtungsmessung eine
+  Stereo-HDR-Gruppe. Der Lauf hatte noch keine Bahn geplant oder gesendet.
+- Die Stereo-HDR-Aufnahme wartet nach einer unpassenden Gruppe innerhalb
+  der bestehenden Frist auf den nächsten passenden Satz. Die Grenzwerte
+  und Bildanzahlen sind gleich. 52 Kamera-Tests bestanden. Der Einzelcheck
+  über den regulären Karton-Aufruf lieferte einen vollständigen RGB-D-Satz
+  mit 16 Tiefen- und 18 Farbbildern. Kartonlokalisierung und Bahnplanung
+  für die veränderte Lage wurden im Check nicht gestartet.
+  [Arbeitsprotokoll](work/carton-rgbd-retry-20261201.md).
+
 ## Return to Home nach dem Karton-Wiegehub, 01.12.2026
 
 - Die Program Library wählte um 11:39 AWST den Hub vom 26.11. aus. Der heutige
