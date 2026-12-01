@@ -1,5 +1,40 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Karton-Einfahrfoto und N100-Zeit, 01.12.2026
+
+- Im Lauf `9ae67da4f03149b4b1f562f74ad96329` bestätigte OAK4 die Pose
+  der USB-OAK. Geprüfte parallele Hochanfahrt und offene Einfahrt endeten
+  erfolgreich. Um 13:05 AWST blieb der Lauf vor der Kontaktfreigabe stehen.
+  Bei der zweiten Prüfung lag `finished_at` noch 0,629 s vor der N100-Zeit.
+- N100 lag beim lesenden Zeitvergleich rund 6,2 s hinter ROSmini. Der
+  Aufgabenrunner wartet nun vor der Kontaktfreigabe auf den ursprünglichen
+  Zeitstempel, höchstens 15 s. 93 Tests bestanden. Der N100-Test wartete
+  6,338 s, die ursprüngliche Aufnahme bestand danach ihre Zeitprüfung.
+  Aktueller Lauf weiterhin vor der Kontaktfreigabe. Die Zeitsynchronisation
+  der Hosts bleibt als separater Befund offen.
+  [Arbeitsprotokoll](work/carton-contact-clock-20261201.md).
+
+## Vermessener Karton und unabhängige Nachmessung, 01.12.2026
+
+- **Supported carton grasp** nutzt 440 mm Länge, 340–345 mm Breite und ca.
+  175 mm an einer Seite bzw. 180 mm an den übrigen. Der Bildfit nutzt 342,5 mm
+  Nennbreite und prüft die vier Zuordnungen der niedrigeren Seite. Für die
+  Aufgabenkollisionsgeometrie und Greifplanung wurde die offene Hülle mit
+  440 × 345 × 180 mm erzeugt. Pose, Rezept und N100-Übergabe sind an die
+  Maßdatei gebunden. Historischen Bildscan, Simulationsgriffe und gespeicherte
+  Prüfbelege beibehalten.
+- Bei einem Widerspruch zweier gültiger Posen erfolgt eine unabhängige
+  Gemini-Nachmessung beider Fotos. Rückmeldung enthält Restwerte und bei
+  Bedarf vier unveränderte Originalausschnitte um die zuvor markierten
+  Stellen. 30 mm / 3° und Einzelbildprüfung gelten auch für die Nachmessung.
+  107 Offline-Tests bestanden. N100-Datei- und Prüferabgleich bestanden.
+- Am archivierten Fehlerlauf bestand OAK4 mit neuen Maßen und ohne
+  Sollprojektion erfassten Bildpunkten mit 8,167 mm maximalem Eckrest. OAK Pro
+  verweigerte nach drei unabhängigen Vorschlägen eine sichere Markierung.
+  Noch kein bestandener erneuter Zweikamera-Abgleich oder vollständiger
+  neuer Bewegungsnachweis. Kein Arm- oder Greiferkommando.
+  [Arbeitsprotokoll](work/carton-measured-model-20261201.md).
+
 ## Karton-Zweikameravergleich bei neuer Ablage, 01.12.2026
 
 - Nach erfolgreicher OAK4-Aufnahme endete **Supported carton grasp** vor
@@ -10,9 +45,9 @@
 - Der erneute Offline-Befund stützt den Höhenverdacht vom 26.11. Erste
   Markierungen triangulieren auf rund 176–195 mm, gegenüber 159–163 mm
   im Mesh. An identischen akzeptierten Bildpunkten reduziert eine testweise
-  Erhöhung um 20 mm die Mittendifferenz auf 7,337 mm. Messung des Kartons
-  und Vergleich der auffälligen OAK4-Boardprojektion stehen aus. Keine
-  Übernahme der hypothetischen Höhe, keine neue Bahn oder Freigabe.
+  Erhöhung um 20 mm die Mittendifferenz auf 7,337 mm. Dies war eine reine
+  Sensitivitätsrechnung. Die anschließenden Nutzermaße stehen oben. Die
+  auffällige OAK4-Boardprojektion bleibt ein eigener Diagnosebefund.
   [Arbeitsprotokoll und Messwerte](work/carton-multiview-disagreement-20261201.md).
 
 ## Kartonneustart nach Rückkehr zu Home, 01.12.2026

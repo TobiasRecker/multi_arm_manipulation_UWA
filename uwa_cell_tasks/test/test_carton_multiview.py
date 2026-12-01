@@ -64,6 +64,34 @@ def test_preferred_pose_is_unchanged_when_second_view_agrees_across_yaw_wrap():
     assert decision['weights']==[1.,0.]
 
 
+@pytest.mark.parametrize('offset,rejected', [(.02, False), (.04, False), (.02, True)])
+def test_mesh_cross_view_remeasurement_requires_two_agreeing_fits(tmp_path, monkeypatch, offset, rejected):
+    def saved_pose(path, x):
+        path.write_text(json.dumps(dict(T_world_object_candidate=pose(x).tolist())))
+        return path
+
+    names = ('oak4', 'oak_usb')
+    views = {name: dict(pose=str(saved_pose(tmp_path/f'{name}.json', x)),
+                        session=f'{name}-session.json', image=f'{name}.png', metadata=f'{name}-photo.json')
+             for name, x in zip(names, (0., .048), strict=True)}
+    original = {name: view['pose'] for name, view in views.items()}
+
+    def register(config, progress, recipe, image, metadata):
+        name = progress.output.name
+        assert (image, metadata, config['session_copy']) == tuple(
+            Path(views[name][key]) for key in ('image', 'metadata', 'session'))
+        if rejected and name == 'oak_usb':
+            raise runner.CartonFitRejected('One rim corner is occluded', progress.output)
+        return saved_pose(progress.output/'remeasured.json', 0. if name == 'oak4' else offset)
+
+    monkeypatch.setattr(runner, 'register_current_carton', register)
+    runner.refine_cross_view(dict(localization_method='mesh_landmarks', secondary_camera=dict(gemini_enabled=True)),
+                            runner.Progress(tmp_path), tmp_path/'recipe', views)
+    result = json.loads((tmp_path/'multiview-refinement/result.json').read_text())
+    assert result['success'] == (offset <= .030 and not rejected)
+    assert all((views[name]['pose'] != original[name]) == result['success'] for name in names)
+
+
 @pytest.mark.parametrize('second', [pose(.030001), pose(0, 3.000001), pose(.04), pose(0, 180)])
 def test_disagreement_is_never_averaged_or_silently_downgraded(second):
     with pytest.raises(ValueError, match='disagree'):

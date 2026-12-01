@@ -13,6 +13,14 @@ import carton_hydrogen
 
 CENTER_LIMIT_M = .030
 ANGLE_LIMIT_DEG = 3.
+ASSET = Path(__file__).resolve().parents[1]/'uwa_cell_description/assets/carton_avocado_v1/asset.json'
+
+
+def carton_dimensions(*bindings):
+    geometry = bindings[0].get('physical_carton') if bindings else None
+    if any(binding.get('physical_carton') != geometry for binding in bindings[1:]):
+        raise ValueError('Camera poses use different measured carton geometry.')
+    return geometry['dimensions_m'] if geometry else read_json(ASSET)['dimensions_m']
 
 
 def transform(value):
@@ -119,7 +127,7 @@ def accepted_binding(path, description):
     return binding
 
 
-def projected_verification(view, world_pose, description, output):
+def projected_verification(view, world_pose, description, output, *, dimensions=None):
     import cv2
     from uwa_cell_gazebo.charuco_views import Chain
     from hardware_board_reference import right_board_camera_by_arm
@@ -130,7 +138,8 @@ def projected_verification(view, world_pose, description, output):
     base_camera = right_board_camera_by_arm(session['T_camera_board'])['right_front']
     world_camera = Chain(description, 'world', 'right_front_base_link').forward({}) @ base_camera
     camera_object = np.linalg.inv(world_camera) @ transform(world_pose)
-    dimensions = read_json(Path(__file__).resolve().parents[1]/'uwa_cell_description/assets/carton_avocado_v1/asset.json')['dimensions_m']
+    if dimensions is None:
+        dimensions = carton_dimensions()
     length, width, height = dimensions
     points = np.array([[x, y, z] for z in (0, height) for y in (0, width) for x in (0, length)])
     if ((camera_object[:3, :3] @ points.T).T + camera_object[:3, 3])[:, 2].min() <= 0:
@@ -171,6 +180,7 @@ def combine(manifest, output):
     accepted = [(name, accepted_binding(Path(view['pose']), description)) for name, view in views.items() if view.get('pose')]
     # Do not let manifest insertion order choose a different metric primary.
     accepted.sort(key=lambda item: item[0] != 'oak4')
+    dimensions = carton_dimensions(*(binding for _, binding in accepted))
     verification = None
     if len(accepted) == 1:
         world_pose = accepted[0][1]['T_world_object_candidate']
@@ -180,12 +190,10 @@ def combine(manifest, output):
                     verification = dict(status='unavailable', reason='Additional Gemini image transfer awaits explicit authorization.')
                 else:
                     try:
-                        verification = projected_verification(view, world_pose, description, output)
+                        verification = projected_verification(view, world_pose, description, output, dimensions=dimensions)
                     except (ValueError, OSError, RuntimeError, TimeoutError) as error:
                         verification = dict(status='unavailable', reason=str(error))
     report = dict(views=views, verification=verification, success=False, absolute_accuracy_validated=False)
-    asset = Path(__file__).resolve().parents[1]/'uwa_cell_description/assets/carton_avocado_v1/asset.json'
-    dimensions = read_json(asset)['dimensions_m']
     try:
         pose, decision = select_pose([b['T_world_object_candidate'] for _, b in accepted], verification,
                                      dimensions=dimensions)
@@ -200,7 +208,7 @@ def combine(manifest, output):
                 if view.get(key):
                     path = Path(view[key]).resolve()
                     binding['source_inputs'][str(path)] = sha256(path)
-        for path in [Path(__file__), Path(carton_hydrogen.__file__), asset, *sorted(output.glob('verification-*jpg'))]:
+        for path in [Path(__file__), Path(carton_hydrogen.__file__), ASSET, *sorted(output.glob('verification-*jpg'))]:
             binding['source_inputs'][str(path.resolve())] = sha256(path)
         binding['multiview'] = dict(decision, primary_camera=primary_name, accepted_cameras=[n for n, _ in accepted])
         report.update(success=True, **binding['multiview'])

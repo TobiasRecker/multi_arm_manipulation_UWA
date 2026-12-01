@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import shlex
@@ -48,6 +49,18 @@ DEMO_REGISTRATION = WORKSPACE / "setup/tasks/physical-cell-model-20261130/verifi
 DEMO_OBSERVATIONS = WORKSPACE / "setup/tasks/carton-pre-motion-continuation-20261130/observations-before-plan.json"
 DEMO_WRISTS = WORKSPACE / "setup/tasks/carton_grasp_20261118_wrist01"
 DRAWING_REPLAY = WORKSPACE / "setup/tasks/carton-air-demo-20261126/input-cache01"
+ENTRY_PHOTO_CLOCK_CHECK = """import sys
+import time
+
+finished = float(sys.argv[1])
+deadline = time.monotonic() + 15.0
+while (remaining := finished - time.time()) > 0:
+    available = deadline - time.monotonic()
+    if available <= 0:
+        sys.exit('The N100 clock is still behind the entry photo after 15 seconds. Contact review was not requested.')
+    time.sleep(min(remaining, available, 0.25))
+print(f'Entry photo finished_at={finished:.6f}; N100 now={time.time():.6f}', flush=True)
+"""
 
 
 class Progress:
@@ -348,6 +361,7 @@ def n100_preflight(out, program, *, weigh=False, geometry=False, grasp_program=N
         files.extend(CELL/'tools'/name for name in ('register_carton_geometry.py','carton_geometry.py',
             'carton_geometry_agent.py','carton_hydrogen.py','carton_depth_geometry.py'))
         files.append(CELL/'docs/agent_trials/PROMPT_CARTON_GEOMETRY.md')
+        files.append(CELL/'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json')
     else:
         files.append(CELL/'tools/register_carton_from_oak.py')
     # Task code only; the collision core and controllers are not modified.
@@ -630,6 +644,9 @@ def register_current_carton(config, progress, recipe, image, metadata, *, window
         options=[]
         if config.get('_rgbd_directory'):
             options=['--rgbd-directory',config['_rgbd_directory']]
+        scene = recipe/'scene.json'
+        if scene.is_file() and load_json(scene).get('physical_carton'):
+            options.append('--measured-carton')
         command=offline_tool('register_carton_geometry.py','--image',image,'--metadata',metadata,
             '--intrinsics',config['intrinsics'],'--camera-session',config.get('session_copy',out/'camera-session.json'),
             '--description',recipe/'hardware.urdf','--output',folder,*options)
@@ -710,12 +727,55 @@ def register_current_carton(config, progress, recipe, image, metadata, *, window
         return pose
 
 
+def refine_mesh_cross_view(config, progress, recipe, views):
+    import carton_multiview as multi
+
+    names = ('oak4', 'oak_usb')
+    secondary = config.get('secondary_camera', {})
+    if not secondary.get('gemini_enabled') or not all(views.get(name, {}).get('pose') for name in names):
+        return
+    initial = [load_json(Path(views[name]['pose'])) for name in names]
+    dimensions = multi.carton_dimensions(*initial)
+    try:
+        multi.select_pose([binding['T_world_object_candidate'] for binding in initial], dimensions=dimensions)
+        return
+    except multi.PoseDisagreement as error:
+        report = dict(success=False, initial_comparison=error.comparison, initial_error=str(error))
+
+    out = progress.output/'multiview-refinement'
+    out.mkdir()
+    progress.update('multiview_refinement', 'The cameras disagree. Remeasuring visible corner seams on both original photos.')
+    retried = {}
+    failures = {}
+    for name, camera in zip(names, (config, secondary), strict=True):
+        view = views[name]
+        folder = out/name
+        folder.mkdir()
+        try:
+            capture = dict(camera, session_copy=Path(view['session']))
+            retried[name] = register_current_carton(capture, Progress(folder), recipe, Path(view['image']),
+                                                    Path(view['metadata']))
+        except CartonFitRejected as error:
+            failures[name] = str(error)
+    report.update(remeasured={name: str(path) for name, path in retried.items()}, failed_fits=failures)
+    if not failures:
+        candidates = [load_json(retried[name]) for name in names]
+        try:
+            _, comparison = multi.select_pose([binding['T_world_object_candidate'] for binding in candidates],
+                                             dimensions=multi.carton_dimensions(*candidates))
+        except multi.PoseDisagreement as error:
+            report.update(comparison=error.comparison, error=str(error))
+        else:
+            report.update(success=True, comparison=comparison)
+            for name, path in retried.items():
+                views[name]['pose'] = str(path)
+    write_session(out/'result.json', report)
+
+
 def refine_cross_view(config, progress, recipe, views):
     """Remeasure current native pixels; never waive the camera disagreement."""
     if config.get('localization_method')=='mesh_landmarks':
-        # The normal geometric 30 mm / 3 degree comparison below still applies.
-        # Never reintroduce the removed printed-texture gate as a refinement.
-        return
+        return refine_mesh_cross_view(config, progress, recipe, views)
     import carton_multiview as multi
     if not config['secondary_camera'].get('gemini_enabled') or not all(
             views.get(name, {}).get('pose') for name in ('oak4', 'oak_usb')):
@@ -822,7 +882,7 @@ def register_multiview(config, progress, recipe, image, metadata, *, window_cach
 def select_near_carton_ends(pose_path, output):
     """Resolve the measured carton's 180-degree symmetry for the two holders."""
     import numpy as np
-    from carton_multiview import half_turn
+    from carton_multiview import carton_dimensions, half_turn
 
     pose = load_json(pose_path)
     if pose.get('binding_kind') != 'per_arm_camera':
@@ -832,8 +892,7 @@ def select_near_carton_ends(pose_path, output):
     if np.asarray(pose['T_world_object_candidate'])[:3, 0] @ front_to_rear >= 0.:
         return pose_path
 
-    asset = REPO / 'uwa_cell_description/assets/carton_avocado_v1/asset.json'
-    rotation = half_turn(load_json(asset)['dimensions_m'])
+    rotation = half_turn(carton_dimensions(pose))
     for key in ('T_camera_object', 'T_world_object_candidate'):
         pose[key] = (np.asarray(pose[key]) @ rotation).tolist()
     pose['world_object_by_arm'] = {
@@ -849,7 +908,9 @@ def prepare_local_approach(program, progress, config, observations, status, chec
     out = progress.output
     progress.update("oak_capture", "Capturing a current native OAK4 photo for carton registration.")
     recipe_program = config.get('grasp_program') or (WEIGH_PROGRAM if config.get('weigh_after_grasp',False) else program)
-    cache_command = offline_tool("prepare_carton_recipe.py", "--program", recipe_program, "--cache-dir", RECIPE_CACHE)
+    measured = config.get('localization_method') == 'mesh_landmarks' and recipe_program != 'carton-supported-simulation-v1'
+    cache_command = offline_tool("prepare_carton_recipe.py", "--program", recipe_program, "--cache-dir", RECIPE_CACHE,
+                                 *(['--measured-carton'] if measured else []))
     with ThreadPoolExecutor(max_workers=1) as workers:
         recipe_ready = workers.submit(logged_command, cache_command, out / "static-recipe.log", 120,
                                       separate_stdout=True)
@@ -926,7 +987,16 @@ def transfer_approach(remote, target_workspace, plan, image, metadata, config, o
     return options
 
 
-def request_review(progress, remote_run, stage, *args, _image_retry=True):
+def wait_for_entry_photo_clock(progress, metadata):
+    finished = datetime.fromisoformat(load_json(metadata)['finished_at'])
+    if finished.utcoffset() is None or not math.isfinite(finished.timestamp()):
+        raise ValueError('The entry photo needs a valid time with a timezone.')
+    progress.update('contact_image_check', 'Waiting for the N100 clock to reach the entry photo timestamp.')
+    command = n100('exec /usr/bin/python3 -c "$1" "$2"\n', ENTRY_PHOTO_CLOCK_CHECK, finished.timestamp())
+    logged_command(command, progress.output/'n100-entry-photo-clock.log', 22)
+
+
+def request_review(progress, remote_run, stage, *args):
     command = n100(f"""source {shlex.quote(str(CELL / 'scripts/control_env.bash'))}
 # Avoid competing with the controller-manager and guard callbacks on the N100.
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -950,14 +1020,6 @@ exec /usr/bin/python3 -u {shlex.quote(str(CELL / 'tools/run_carton_cycle.py'))} 
     report_command = n100('exec cat -- "$1"\n', f"{remote_run}/workflow.json")
     report = json.loads(logged_command(report_command, progress.output / f"n100-{stage}-workflow.json", 20))
     if code:
-        if (_image_retry and stage == 'contact' and report.get('phase') == 'WAITING_VISUAL_REVIEW'
-                and report.get('last_image_error') ==
-                'An OAK4 standard image acquired after the current work-area or entry boundary is required'):
-            write_session(progress.output/'contact-image-retry.json', dict(
-                first_report=report, action='Repeat the unchanged image validation once; no approach replay'))
-            shutil.copyfile(log_path, progress.output/'n100-contact-first-attempt.log')
-            progress.update('contact_image_check', 'Repeating the unchanged image time check before contact review.')
-            return request_review(progress, remote_run, stage, *args, _image_retry=False)
         raise RuntimeError(report.get("error") or report.get("last_image_error") or f"N100 {stage} failed. See {log_path.name}.")
     return report
 
@@ -1019,6 +1081,7 @@ def run_live(program, progress, config_path):
     finally:
         camera.stop()
     upload(f"{remote}/entry/", image, out / "upload-entry.log", metadata)
+    wait_for_entry_photo_clock(progress, metadata)
     progress.update("n100_contact", "Sending the current open-entry image to UWA Robot Power.")
     report = request_review(progress, cycle, "contact", "--close-after-review",
                             "--entry-image", f"{remote}/entry/standard.png",

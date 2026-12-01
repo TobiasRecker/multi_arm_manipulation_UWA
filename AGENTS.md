@@ -75,11 +75,24 @@
 
 ## Direkte Kartongeometrie, Nutzerauftrag26.11.2026
 
+- Nutzermaß vom 01.12.2026 für den unterstützten Kartongriff verwenden.
+  Außenlänge 440 mm, Breite 340–345 mm, eine Seite ca. 175 mm hoch, übrige
+  ca. 180 mm. Die Bildmessung nutzt 342,5 mm Breite und prüft alle vier
+  Zuordnungen der niedrigeren Seite. Die Aufgabenkollisionsgeometrie nutzt
+  die oberen Maße der gemessenen Spannen. Archivierte Simulationsgriffe
+  bleiben an den ursprünglichen Kartonstand gebunden. Die Bildmessung und
+  jede neu geprüfte Greifbahn an dieselbe Maßdatei binden.
+- Gemini darf bei abweichenden Posen beide archivierten Originalansichten
+  einmal unabhängig neu markieren. Bei abgelehnten Vorschlägen erlauben
+  unveränderte Ausschnitte um die zuletzt markierten Falten eine genauere
+  Markierung. Messreste übergeben, keine vorhergesagten Eckkoordinaten.
+  Erst zwei neu bestandene und übereinstimmende Fits ersetzen beide
+  ursprünglichen Posen. Die lokale Geometrieprüfung entscheidet.
 - Verpflichtenden Aufdruck-/Texturabgleich im Kartonpiloten durch direkte
   geometrische Lokalisierung ersetzen. Gemini soll von Anfang an eindeutig
   benannte sichtbare Modellpunkte markieren. Keine perfekte rechteckige
   obere Wandkontur voraussetzen; Laschen und Randausschnitte unterscheiden.
-- Vorhandenes Kartonmesh und Kamerakalibrierung verwenden. Gemini darf
+- Kartongeometrie und Kamerakalibrierung verwenden. Gemini darf
   über begrenzte JSON-Aktionen den rein lokalen Geometrieprüfer anfordern;
   keine Dateipfade, Shell, Roboterdienste oder absolute Roboterposen darüber.
   Übersicht zum Finden, nativer Detailausschnitt zum Markieren. Rohantwort

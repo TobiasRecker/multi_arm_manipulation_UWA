@@ -1,7 +1,7 @@
 # Direkte Kartongeometrie,26.11.2026
 
-Der Livepfad `localization_method: mesh_landmarks` benötigt keinen
-Aufdruck-/Texturabgleich. Er verwendet vier eindeutig benannte Modellpunkte:
+Der Livepfad `localization_method: mesh_landmarks` nutzt vier eindeutig
+benannte Modellpunkte.
 die oberen Enden der vier senkrechten **äußeren Eckfalten des ganzen
 Kartons**. Das sind andere Punkte als die früher verlangten oberen/unteren
 Ecken einer einzelnen Vorderwand. Laschenspitzen und ausgeschnittene
@@ -22,12 +22,14 @@ Modell gehen nur Bildpunkte und Messreste, keine absoluten Roboterposen.
 Alle Rohantworten werden vor der Schemaauswertung gespeichert.
 
 Die lokale Rechnung verwendet die vorhandene Kamerareferenz, die feste
-Tischauflage und die tatsächlichen Eckhöhen aus dem bestehenden Mesh.
-Eine der vier Mesh-Ecken ist rund3,93mm niedriger. Die unregelmäßige obere
-Wandkontur wird nicht als perfektes Rechteck angepasst. Projektionsstrahlen
-werden mit diesen Höhen geschnitten, dann eine aufrechte starre Lage in
-der Tischebene bestimmt. Zyklische Punktzuordnungen werden geprüft;
-90° wird nicht als Kartonsymmetrie freigegeben.
+Tischauflage und die gemessenen Kartonabmessungen aus `physical_dimensions.json`.
+Der Nutzer hat 440 mm Länge, 340–345 mm Breite und 175–180 mm Höhe angegeben.
+Die Bildmessung nutzt 342,5 mm Breite und prüft alle vier möglichen
+Zuordnungen der niedrigeren Seite. Die Kollisionsgeometrie verwendet
+345 mm Breite und 180 mm Höhe. Damit nutzt der Greifplan dieselben
+gemessenen Abmessungen wie die Pose. Die Kontur des offenen Meshs stammt
+weiterhin aus dem Bildmodell. Archivierte Programme mit exakt übernommenen
+Simulationsgriffen verwenden die ursprünglichen Maße.
 
 Die neue endliche Einzelbildprüfung verwendet höchstens10mm Rest je
 Modellecke sowie höchstens10mm Zentrum-/2° Winkelstreuung beim Weglassen
@@ -38,9 +40,13 @@ Wandstärke sind weiterhin bildbasierte Annahmen. Die Prüfung liefert
 Restfehler und klare Ablehnungsgründe pro Beobachtung.
 
 Bei zwei akzeptierten Ansichten gelten weiter30mm Zentrum und3° Winkel,
-mit180°-Symmetrie. Die OAK4-Pose bleibt unverändert die metrische Quelle;
-es wird nicht gemittelt. Ganze Folge einschließlich Wiegehub offline
-prüfen und reguläre Motion Review verwenden.
+mit180°-Symmetrie. Bei Widerspruch markiert Gemini einmal beide
+Originalbilder erneut. Bei Bedarf erhält es vier unveränderte Ausschnitte
+um seine zuletzt vorgeschlagenen Eckpunkte und die numerischen Messreste.
+Erst wenn beide neuen Ergebnisse die Einzelbildprüfung und den
+Kameravergleich bestehen, ersetzt der Ablauf beide bisherigen Ergebnisse.
+OAK4 bleibt beim übereinstimmenden Paar die metrische Quelle. Ganze Folge
+einschließlich Wiegehub offline prüfen und reguläre Motion Review verwenden.
 
 ## Tiefe
 

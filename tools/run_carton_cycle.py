@@ -219,8 +219,10 @@ def resolve_recipe(flow, args):
     program_name = getattr(args, "program", None)
     if program_name:
         recipe = flow.out / "recipe"
+        measured = read_json(args.object_pose).get('physical_carton') if args.object_pose else None
         flow.phase("prepare_recipe", "prepare_carton_recipe.py", "--program", program_name,
-                   "--config", args.config, "--output", recipe)
+                   "--config", args.config, "--output", recipe,
+                   *(['--measured-carton'] if measured else []))
     else:
         recipe = args.recipe
     program_file = (recipe / "program.json").resolve()
@@ -243,6 +245,8 @@ def task_components(directory):
 
 def prepare_approach(flow, args, joint, tcp, recipe, observations, object_pose, pregrasp_m):
     out = flow.out
+    if read_json(object_pose).get('physical_carton') != read_json(recipe/'scene.json').get('physical_carton'):
+        raise ValueError('Carton pose and approach recipe use different measured carton geometry.')
     flow.phase("plan_high", "prepare_carton_pregrasp.py", "--observations", observations,
                "--object-pose", object_pose, "--contact-design", recipe/"contacts.json",
                "--contact-scene", recipe/"scene.json", "--config", args.config, "--pregrasp-m", pregrasp_m,
@@ -330,6 +334,8 @@ def registration_source_paths(args,binding):
                   REPO/'uwa_cell_description/assets/carton_avocado_v1/carton.dae']
         if binding.get('depth_evidence'):
             paths.append(REPO/'tools/carton_depth_geometry.py')
+        if binding.get('physical_carton'):
+            paths.append(REPO/'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json')
     elif method=='texture':
         paths += [REPO/'tools/register_carton_from_oak.py',
                   REPO.parents[1]/'setup/tracking/models/carton_avocado_v1/reference.npz']
@@ -395,6 +401,8 @@ def staged_approach(flow, args, status, photo):
             raise ValueError(f"The active hardware {name} changed.")
 
     binding = read_json(expected["object_pose"])
+    if binding.get('physical_carton') != read_json(expected['contact_scene']).get('physical_carton'):
+        raise ValueError('Staged pose and approach recipe use different measured carton geometry.')
     source_hashes = set(binding["source_inputs"].values())
     source_paths = registration_source_paths(args,binding)
     registration_source = binding["source"]

@@ -28,17 +28,57 @@ def parse_action(raw):
         raise ValueError('A JSON geometry action is required')
     action = value.get('action')
     keys = {'locate_box': {'action', 'box_2d'}, 'check_geometry': {'action', 'rim_corners_2d'},
+            'check_geometry_detail': {'action', 'tile_points_2d'},
             'submit': {'action', 'measurement_id'}, 'uncertain': {'action', 'reason'}}
     if action not in keys or set(value) != keys[action]:
-        raise ValueError('Only check_geometry, submit or uncertain with exact fields is allowed')
+        raise ValueError('Unknown geometry action or unexpected action fields')
     if action == 'locate_box':
         if not valid_box(value['box_2d']):
             raise ValueError('A normalized carton bounding box is required')
     elif action == 'check_geometry':
         checked_corners(value['rim_corners_2d'])
+    elif action == 'check_geometry_detail':
+        points = value['tile_points_2d']
+        if (not isinstance(points, list) or len(points) != 4 or
+                any(not isinstance(point, list) or len(point) != 2 or
+                    any(type(value) is not int or not 0 <= value <= 1000 for value in point) for point in points)):
+            raise ValueError('Provide one normalized [y,x] pixel in each of the four tiles')
     elif not isinstance(value[next(k for k in keys[action] if k != 'action')], str):
         raise ValueError('The action identifier/reason must be text')
     return value
+
+
+def detail_tiles(image, context, corners):
+    """Crop unannotated native pixels around the last observed points."""
+    from PIL import Image
+
+    origin = np.array(context['image_window'][:2])
+    size = np.array(context['image_window'][2:]) - origin
+    half_size = np.maximum(40, .09 * size).astype(int)
+    image_size = np.array(context['image_size'])
+    windows, blocks = [], []
+    with Image.open(image) as original:
+        for label, yx in zip('ABCD', corners, strict=True):
+            center = np.rint(origin + size * np.array(yx[::-1]) / 1000).astype(int)
+            lower = np.maximum(origin, center-half_size)
+            upper = np.minimum(np.minimum(origin+size, image_size), center+half_size)
+            window = [*lower.tolist(), *upper.tolist()]
+            tile = original.crop(window).convert('RGB')
+            tile.thumbnail((640, 640))
+            buffer = BytesIO()
+            tile.save(buffer, format='JPEG', quality=92, optimize=True)
+            windows.append(window)
+            blocks.extend([{'type': 'text', 'text': f'Originalausschnitt {label}'}, image_block(buffer.getvalue())])
+    return windows, blocks
+
+
+def tile_corners(windows, points, detail_window):
+    origin = np.array(detail_window[:2])
+    size = np.array(detail_window[2:]) - origin
+    lower = np.array(windows)[:, :2]
+    upper = np.array(windows)[:, 2:]
+    picked = lower + (upper-lower) * np.array(points)[:, ::-1] / 1000
+    return np.rint((picked-origin) / size * 1000)[:, ::-1].astype(int).tolist()
 
 
 async def observe(image, context, output, *, client_factory=ACP, evaluator=evaluate):
@@ -71,6 +111,7 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
             blocks = [{'type': 'text', 'text': PROMPT.read_text()}, image_block(jpeg.getvalue())]
             checks = 0
             located = False
+            tiles = None
             for number in range(1, 7):
                 client.text.clear()
                 started = time.monotonic()
@@ -119,10 +160,15 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                         raise ValueError('First locate_box, then measure on the new detailed image')
                     if checks >= 3:
                         raise RuntimeError('Three geometry calls exhausted; no pose accepted')
+                    if action['action'] == 'check_geometry_detail':
+                        if tiles is None:
+                            raise ValueError('Corner tiles are available after a rejected full-image proposal')
+                        corners = tile_corners(tiles, action['tile_points_2d'], context['image_window'])
+                    else:
+                        corners = action['rim_corners_2d']
+                    measurement = evaluator(context, corners)
                     checks += 1
                     key = f'geometry-{checks}'
-                    corners = action['rim_corners_2d']
-                    measurement = evaluator(context, corners)
                     import cv2
                     cv2.imwrite(str(output/f'{key}-proposal.jpg'),overlay(image,context,corners,measurement))
                     entry.update(measurement_id=key, geometry=model_feedback(measurement))
@@ -132,6 +178,12 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                         tool='check_geometry', measurement_id=key, **entry['geometry']), ensure_ascii=False)
                         +'\nMarkiere bei Bedarf erneut anhand der sichtbaren Eckfalten im unveränderten Foto. Submit nur nach bestandener Prüfung.'},
                         image_block(stream.getvalue())]
+                    if not measurement['success'] and checks < 3:
+                        tiles, crops = detail_tiles(image, context, corners)
+                        entry['corner_tile_windows'] = tiles
+                        blocks.extend([{'type': 'text', 'text': 'Darunter folgen vier unveränderte Bildausschnitte um deine zuletzt gewählten Punkte. Markiere je eine sichtbare Eckfalte im jeweiligen Ausschnitt, jeweils in dessen eigenen [y,x]-Koordinaten von 0 bis 1000. Antworte mit {"action":"check_geometry_detail","tile_points_2d":[[yA,xA],[yB,xB],[yC,xC],[yD,xD]]}. Falls eine Ecke dort fehlt, kannst du stattdessen im ganzen Detailbild neu markieren.'}, *crops])
+                    else:
+                        tiles = None
                 except (ValueError, TypeError, KeyError) as error:
                     entry['validation_error'] = str(error)
                     blocks = [{'type': 'text', 'text': 'Aktion verworfen: '+str(error)+

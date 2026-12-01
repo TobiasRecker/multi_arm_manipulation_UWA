@@ -30,6 +30,7 @@ def physical_carton():
     height_centre = sum(height) / 2
     return dict(dimensions_m=[length, width_centre, max(height)],
                 collision_dimensions_m=[length, max(width), max(height)],
+                rim_height_range_m=height,
                 rim_landmarks_m=[[0, 0, height_centre], [length, 0, height_centre],
                                  [length, width_centre, height_centre], [0, width_centre, height_centre]],
                 sha256=hashlib.sha256(source).hexdigest())
@@ -107,11 +108,19 @@ def evaluate(context, corners):
     if np.min(abs(rays[:, 2])) < 1e-5:
         raise ValueError('Viewing rays are parallel to the landmark height plane')
     candidates = []
+    geometry = context.get('physical_carton')
+    models = [model]
+    if geometry:
+        low, high = geometry['rim_height_range_m']
+        models = [model.copy() for _ in range(4)]
+        for side, variant in enumerate(models):
+            variant[:, 2] = high
+            variant[[side, (side+1) % 4], 2] = low
     # Only proper rigid rotations are fitted. Trying both cyclic orders does
     # not declare 90 degree poses equivalent or permit reflected geometry.
-    for reverse, shift in itertools.product([False, True], range(4)):
+    for variant, reverse, shift in itertools.product(models, [False, True], range(4)):
         order = np.roll(np.arange(4)[::-1] if reverse else np.arange(4), shift)
-        p = model[order]
+        p = variant[order]
         distances = (p[:, 2]-Ttc[2, 3]) / rays[:, 2]
         if np.any(distances <= 0):
             continue
@@ -119,11 +128,10 @@ def evaluate(context, corners):
         R, t = rigid_xy(p[:, :2], observed[:, :2])
         predicted_xy = p[:, :2] @ R.T + t
         errors = np.linalg.norm(predicted_xy-observed[:, :2], axis=1)
-        candidates.append((float(np.mean(errors**2)), order, observed, R, t, errors))
+        candidates.append((float(np.mean(errors**2)), order, p, observed, R, t, errors))
     if not candidates:
         raise ValueError('Landmark proposals lie behind the calibrated camera')
-    _, order, observed, R, t, errors = min(candidates, key=lambda c: c[0])
-    p = model[order]
+    _, order, p, observed, R, t, errors = min(candidates, key=lambda c: c[0])
     yaw = np.arctan2(R[1, 0], R[0, 0])
     centre_model = model[:, :2].mean(axis=0)
     centre = R @ centre_model + t
@@ -143,6 +151,7 @@ def evaluate(context, corners):
     return dict(success=bool(success), method='outer_rim_seams_mesh_and_calibrated_table',
                 error=None if success else 'Landmarks disagree with the existing carton geometry',
                 T_table_object=Tto.tolist(), corner_model_indices=order.tolist(),
+                fitted_rim_heights_m=p[:, 2].tolist(),
                 observed_native_xy=pixels.tolist(), projected_native_xy=projected.tolist(),
                 corner_error_mm=(errors*1000).tolist(), corner_pixel_residual=residual_pixels.tolist(),
                 max_corner_error_mm=float(max(errors)*1000),
@@ -151,7 +160,8 @@ def evaluate(context, corners):
                 limits=dict(corner_error_mm=1000*POSITION_LIMIT_M,
                             centre_spread_mm=1000*POSITION_LIMIT_M, angle_spread_deg=ANGLE_LIMIT_DEG),
                 absolute_accuracy_validated=False,
-                limitations=['Mesh and its rim heights are image-based estimates, not precise metrology.',
+                limitations=[('The measured low side is fit among four possible orientations.'
+                              if context.get('physical_carton') else 'Mesh and its rim heights are image-based estimates.'),
                              'Observed deformations remain in the residuals; no print or perfect rim contour is matched.',
                              'Leave-one-out consistency is not an independent physical accuracy measurement.'])
 

@@ -69,12 +69,52 @@ def test_rejects_invalid_image_coordinates(corners):
         geometry.checked_corners(corners)
 
 
-def test_feedback_contains_no_absolute_pose_or_robot_coordinates():
+def test_feedback_contains_no_target_pixels_or_absolute_pose():
     ctx, corners, _ = fixture()
-    feedback = geometry.model_feedback(ctx, geometry.evaluate(ctx, corners))
+    feedback = geometry.model_feedback(geometry.evaluate(ctx, corners))
     assert feedback['success']
     assert 'T_table_object' not in feedback and 'T_camera_table' not in feedback
-    assert len(feedback['projected_rim_corners_2d']) == 4
+    assert 'projected_rim_corners_2d' not in feedback and 'projected_native_xy' not in feedback
+
+
+def test_measured_carton_rim_and_collision_use_the_measured_ranges():
+    measured = geometry.physical_carton()
+    assert measured['dimensions_m'] == pytest.approx([.44, .3425, .18])
+    assert measured['collision_dimensions_m'] == pytest.approx([.44, .345, .18])
+    assert measured['rim_height_range_m'] == pytest.approx([.175, .18])
+    corners = np.asarray(measured['rim_landmarks_m'])
+    np.testing.assert_allclose(np.ptp(corners, axis=0), [.44, .3425, 0.])
+    np.testing.assert_allclose(corners[:, 2], [.1775]*4)
+
+
+def test_measured_rim_fits_a_lower_side_without_knowing_its_label():
+    ctx, _, _ = fixture()
+    measured = geometry.physical_carton()
+    model = np.array(measured['rim_landmarks_m'])
+    ctx.update(model_corners_m=model.tolist(), physical_carton=measured)
+    points = model.copy()
+    points[:, :2] -= [.35, .22]
+    points[:, 2] = [.18, .175, .175, .18]
+    transform = np.array(ctx['T_camera_table'], dtype=float)
+    uv = cv2.projectPoints(points, cv2.Rodrigues(transform[:3, :3])[0], transform[:3, 3],
+                           np.array(ctx['K'], dtype=float), np.zeros(5))[0].reshape(-1, 2)
+    corners = np.rint((uv/ctx['image_size']*1000)[:, ::-1]).astype(int).tolist()
+    result = geometry.evaluate(ctx, corners)
+    assert result['success']
+    heights = result['fitted_rim_heights_m']
+    assert sorted(heights) == pytest.approx([.175, .175, .18, .18])
+    assert any(heights[i] == heights[(i+1) % 4] == .175 for i in range(4))
+
+
+def test_retry_tiles_map_native_pixels_back_to_the_detail_frame(tmp_path):
+    ctx, corners, _ = fixture()
+    image = tmp_path/'image.png'
+    cv2.imwrite(str(image), np.zeros((1200, 1600, 3), np.uint8))
+    windows, crops = agent.detail_tiles(image, ctx, corners)
+    assert len(crops) == 8
+    mapped = agent.tile_corners(windows, [[500, 500]]*4, ctx['image_window'])
+    np.testing.assert_array_equal(mapped, corners)
+
 
 
 def test_mesh_landmarks_preserve_the_real_unequal_corner_height():
@@ -122,6 +162,8 @@ def test_model_must_call_checker_before_submitting(tmp_path, monkeypatch):
     assert 'Submit must reference' in prompts[1][0]['text']
     assert 'check_geometry' in prompts[3][0]['text']
     assert len(prompts[2])==2
+    assert prompts[3][1] == prompts[2][1]
+    assert 'projected_rim_corners_2d' not in prompts[3][0]['text']
     audit=json.loads((tmp_path/'hydrogen-geometry.json').read_text())
     assert all('raw_response' in r for r in audit['rounds'])
 
@@ -177,10 +219,12 @@ def test_live_geometry_mode_does_not_invoke_print_matching(tmp_path,monkeypatch)
 def test_staged_geometry_requires_its_own_sources_and_camera_session(tmp_path):
     import run_carton_cycle as cycle
     args=SimpleNamespace(image=tmp_path/'image',metadata=tmp_path/'metadata',intrinsics=tmp_path/'K',camera_session=tmp_path/'session')
-    paths=cycle.registration_source_paths(args,dict(localization_method='mesh_landmarks',depth_evidence=True))
+    paths=cycle.registration_source_paths(args,dict(localization_method='mesh_landmarks',depth_evidence=True,
+                                                   physical_carton=geometry.physical_carton()))
     names={p.name for p in paths}
     assert {'register_carton_geometry.py','carton_geometry.py','carton_geometry_agent.py',
-            'carton_depth_geometry.py','PROMPT_CARTON_GEOMETRY.md','carton.dae','asset.json'}<=names
+            'carton_depth_geometry.py','PROMPT_CARTON_GEOMETRY.md','carton.dae','asset.json',
+            'physical_dimensions.json'}<=names
     assert 'register_carton_from_oak.py' not in names and 'reference.npz' not in names
     args.camera_session=None
     with pytest.raises(ValueError,match='original camera session'):

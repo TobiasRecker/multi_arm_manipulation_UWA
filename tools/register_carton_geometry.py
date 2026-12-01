@@ -60,8 +60,9 @@ def register(args):
     if geometry:
         context.update(model_corners_m=geometry['rim_landmarks_m'], physical_carton=geometry)
     write(output/'geometry-context.json', context)
+    model_source = 'Measured carton dimensions' if geometry else 'Existing carton mesh'
     report = dict(success=False, method='direct_mesh_landmarks', attempts=[], device_commands=[],
-                  support_prior='Existing carton mesh upright on fixed table; current image landmarks')
+                  support_prior=model_source + ' upright on the table; current image landmarks')
     try:
         if args.landmarks:
             observation=read(args.landmarks)
@@ -113,7 +114,7 @@ def register(args):
             sources.append(args.landmarks)
         elif (output/'hydrogen-geometry.json').is_file():
             sources.append(output/'hydrogen-geometry.json')
-        binding.update(source='Current mesh corner measurement + calibrated camera + fixed table',
+        binding.update(source='Current carton corner measurement + calibrated camera + table',
                        localization_method='mesh_landmarks', depth_evidence=bool(args.rgbd_directory),
                        focus=context['focus'], support_prior=report['support_prior'],
                        source_inputs={str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
@@ -128,7 +129,7 @@ def register(args):
         # Existing library preview consumer, with actual connected raster marks.
         cv2.imwrite(str(output/'pose-preview.jpg'), overlay(args.image, context, corners, result))
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, TimeoutError) as error:
-        report['error'] = str(error)
+        report['error'] = str(error) or type(error).__name__
     write(output/'geometry-context.json', context)
     write(output/'registration.json', report)
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
