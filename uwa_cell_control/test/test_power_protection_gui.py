@@ -1,4 +1,5 @@
 """Software stop uses an independent transport and reports acknowledgements truthfully."""
+import fcntl
 import json
 import os
 import shlex
@@ -6,6 +7,7 @@ from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
+from urllib.request import urlopen
 
 import pytest
 
@@ -17,7 +19,8 @@ for directory in ('scripts', 'uwa_cell_control', 'uwa_cell_tasks'):
 from PySide6 import QtCore, QtWidgets
 from protection_bridge import response_packet
 from motion_review_panel import ReviewPanel, remote_runtime_command
-from ur_power_gui import ProtectionControls, Window, protection_command, instance_address, present
+from ur_power_gui import (RESTART_PORT_ENV, ProtectionControls, Window, instance_address,
+                          present, protection_command, run_window)
 
 
 def wait_for(app, condition):
@@ -236,4 +239,56 @@ def test_candidate_ipc_identity_is_separate_and_stable_without_changing_default(
     assert first==instance_address(uid=1000)
     with pytest.raises(ValueError,match='absolute'):
         instance_address(uid=1000,candidate='relative/minimal')
+
+
+def test_restart_relaunches_the_library_at_the_same_address(tmp_path, monkeypatch, app):
+    monkeypatch.setenv('UWA_WS', str(tmp_path))
+    transport, requests = bridge_command(tmp_path)
+    args = dict(review_mock=tmp_path / 'review', protection_transport=transport, program_library=True)
+    previous = Window(**args)
+    reopened = None
+    try:
+        wait_for(app, lambda: previous.library_url is not None and previous.review.status is not None)
+        url = previous.library_url.toString()
+        server_pid = previous.library_process.processId()
+        with urlopen(url + '/api/cell', timeout=5) as response:
+            assert response.status == 200
+
+        with (previous.library_runs / '.run.lock').open('a') as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            previous.restart_button.click()
+            assert 'Finish the current Program Library run' in previous.library_feedback.text()
+            assert previous.library_process.processId() == server_pid
+
+        previous.review.status['pending'].append({'status': 'approved'})
+        previous.restart_button.click()
+        assert 'Finish the current Motion Review' in previous.library_feedback.text()
+        assert previous.restart_port is None
+        previous.review.status['pending'].clear()
+
+        launch = {}
+        monkeypatch.setattr(os, 'execve', lambda executable, argv, env: launch.update(env))
+        QtCore.QTimer.singleShot(0, previous.restart_button.click)
+        timeout = QtCore.QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(app.quit)
+        timeout.start(5000)
+        assert run_window(app, previous) == 0
+        timeout.stop()
+        assert previous.library_process.state() == QtCore.QProcess.ProcessState.NotRunning
+        assert launch[RESTART_PORT_ENV] == url.rsplit(':', 1)[1]
+        assert not requests.exists()
+
+        reopened = Window(**args, library_port=int(launch[RESTART_PORT_ENV]))
+        wait_for(app, lambda: reopened.library_url is not None)
+        assert reopened.library_url.toString() == url
+        assert reopened.library_process.processId() != server_pid
+        assert reopened.library_feedback.text() == 'RESTARTED · Program library is ready.'
+        with urlopen(url + '/cell-registry.js', timeout=5) as response:
+            assert response.status == 200
+    finally:
+        for window in (previous, reopened):
+            if window is not None and not window.protection.closed:
+                window.exiting = True
+                window.close()
 

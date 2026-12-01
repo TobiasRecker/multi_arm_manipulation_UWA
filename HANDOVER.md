@@ -96,6 +96,13 @@
   und die vorhandene Kollisionssignatur sind weiterhin gültig.
   [Aufbau und Referenz](docs/physical_cell_offline.md#right-table-edge-mount)
   · [Arbeitsprotokoll](work/right-table-mount-twin-20261201.md).
+- Die Montageansicht vom 01.12. zeigt eine CAD-Kollision zwischen Schieber
+  und Anlagefinger der inneren Schelle. Die Überlappung in der unteren
+  Endlage beträgt 1015 mm³. Ein mittiger Freischnitt im Schieber war im CAD
+  bei 0–28 mm Hub in 1-mm-Schritten überlappungsfrei. Die bestehenden
+  Druckdateien und das virtuelle Modell verwenden weiterhin den bisherigen
+  Stand. [Montageansicht](hardware/oak_4d_right/charuco-montage.png)
+  · [Prüfdetails](work/charuco-holder-assembly-view-20261201.md).
 
 ## Beschleunigung von Supported carton grasp, 01.12.2026
 
@@ -200,6 +207,23 @@
   [Arbeitsprotokoll](work/carton-rgbd-retry-20261201.md).
 
 ## Return to Home nach dem Karton-Wiegehub, 01.12.2026
+
+- Auf Nutzerwunsch wählt **Use recorded carton lift** die Greifarme aus
+  und setzt **Put down** sowie **Bounded drop** im Formular. Die
+  Fallhöhenobergrenze liefert das Profil des ausgewählten Hubs. Lokal
+  im Browser Klick, erzeugte Programmanfrage und änderbare Werte geprüft.
+
+- Der neue Hub vom 01.12. um 17:03 AWST war erfolgreich. Return to Home
+  fand um 17:39 AWST den richtigen Hub und brach vor Ausführung ab. Für
+  die neue Greiflage fehlte das laufgebundene Fallprofil. Prüfung mit
+  isoliertem Profil ergab 19,92 mm nominalen Fallspalt und eine bestandene
+  parallele Rückzugs- und Homefahrt. 5 mm Vertikalzugabe modelliert.
+  Keine Freigabe oder Befehle aus diesem Versuch. Danach genehmigte der
+  Nutzer bis zu 50 mm für diesen Karton an dieser Auflage. Gebundenes
+  Profil hinterlegt und mit aktuellen N100-Daten in **Plan only** geprüft.
+  Nominaler Spalt 19,95 mm mit 5 mm Planungszugabe. Folge mit gemeinsamem
+  Rückzug und paralleler Homefahrt vollständig geplant. Die reguläre
+  Motion Review vor dem Öffnen steht aus. [Planungsnachweis](../../setup/tasks/return-home-20261201/recheck-1703/accepted-profile-plan/progress.json).
 
 - Erneuter Lauf nach dem bestätigten Hub von 15:20 AWST erfolgreich.
   Freigaben für Öffnen, Rückzug und Home einzeln erfolgt. Beide

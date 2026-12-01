@@ -2,6 +2,19 @@
 
 The **Cell Registry** is the third main section in the `UWA Robot Power` web server (`scripts/skill_library_server.py`), alongside **Program library** and **Asset Library**.
 
+## Reload the local server
+
+Use **Restart UWA Robot Power** next to **Program library** in the desktop
+window. When **RESTARTED · Program library is ready** appears, reload the
+Cell Registry browser tab. The local address stays the same when restarting
+an available server. A pending Motion Review, an ongoing power or stop/resume
+action, or a running Library program must finish before the window restarts.
+
+On versions without the button, **Quit** in the UWA Robot Power status icon
+menu exits the app. The dock's close action can hide the window in the tray.
+Open UWA Robot Power again from the applications menu and use **Program
+library** to open the new server's address.
+
 ## Features
 
 1. **Cell Revisions & Recent Changes**

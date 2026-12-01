@@ -1,5 +1,3 @@
-import { cellRoute, leaveCellView, renderCellView } from "./cell-registry.js";
-
 const content = document.querySelector("#content");
 const main = document.querySelector("main");
 const navigation = document.querySelector("#program-navigation");
@@ -14,6 +12,8 @@ const assetSubnav = document.querySelector("#asset-subnav");
 const cellSubnav = document.querySelector("#cell-subnav");
 const cellInputBadge = document.querySelector("#cell-input-badge");
 let scanUI;
+let cellUI = null;
+let cellLoadFailed = false;
 const cameraProgramId = "oak4-camera-calibration-v1";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
 const timestamp = new Intl.DateTimeFormat("en-AU", {
@@ -402,6 +402,8 @@ function homeForm(program) {
       ["force", "Force-based placement"],
     ]));
     if (recorded) {
+      group.querySelector('[name="action"]').value = "place";
+      group.querySelector('[name="release"]').value = "drop";
       const label = element("label", "");
       const probe = element("input", "");
       probe.type = "checkbox";
@@ -771,10 +773,30 @@ function updateStatus() {
   }
 }
 
+function parseCellRoute(hash) {
+  if (cellUI?.cellRoute) return cellUI.cellRoute(hash);
+  if (hash === "#cell") return { section: "overview" };
+  if (hash === "#cell/assets") return { section: "assets" };
+  if (hash === "#cell/programs") return { section: "programs" };
+  return null;
+}
+
+async function ensureCellUI() {
+  if (cellUI) return cellUI;
+  try {
+    cellUI = await import("./cell-registry.js");
+    cellLoadFailed = false;
+    return cellUI;
+  } catch {
+    cellLoadFailed = true;
+    return null;
+  }
+}
+
 function renderSidebar() {
   const program = selectedProgram();
   const scan = scanUI?.scanRoute(window.location.hash);
-  const cell = cellRoute(window.location.hash);
+  const cell = parseCellRoute(window.location.hash);
   const inAssets = scan?.kind === "assets" || scan?.kind === "session";
   const inProgramScan = scan?.kind === "program";
   const inCell = Boolean(cell);
@@ -951,6 +973,8 @@ async function loadAssets() {
 }
 
 async function loadCellSummary() {
+  const loaded = await ensureCellUI();
+  if (!loaded) return;
   try {
     const result = await request("/api/cell");
     state.cellInputCount = Number(result.needs_input_count || 0);
@@ -963,7 +987,7 @@ async function loadCellSummary() {
 function render(syncNav = false) {
   const program = selectedProgram();
   const scan = scanUI?.scanRoute(window.location.hash);
-  const cell = cellRoute(window.location.hash);
+  const cell = parseCellRoute(window.location.hash);
   if (syncNav) {
     if (cell) state.nav.cellOpen = true;
     else if (scan?.kind === "assets" || scan?.kind === "session") state.nav.assetsOpen = true;
@@ -972,13 +996,43 @@ function render(syncNav = false) {
   renderSidebar();
   if (cell) {
     scanUI?.leaveScanView();
-    renderCellView(content, cell, request, summary => {
-      state.cellInputCount = Number(summary?.needs_input_count || 0);
-      renderSidebar();
-    });
+    if (cellUI) {
+      cellUI.renderCellView(content, cell, request, summary => {
+        state.cellInputCount = Number(summary?.needs_input_count || 0);
+        renderSidebar();
+      });
+    } else if (cellLoadFailed) {
+      document.title = "Cell Registry · UWA Robot Power";
+      const intro = heading("Cell Registry", "", ["#library", "Program library"]);
+      const panel = element("section", "panel");
+      const msg = element(
+        "p",
+        "feedback",
+        "Cell Registry requires restarting the local library server. Restart UWA Robot Power, then reload this page."
+      );
+      msg.setAttribute("role", "alert");
+      const retry = element("button", "button secondary", "Try again");
+      retry.type = "button";
+      retry.addEventListener("click", async () => {
+        cellLoadFailed = false;
+        await ensureCellUI();
+        if (parseCellRoute(window.location.hash)) render(false);
+      });
+      panel.append(msg, retry);
+      content.replaceChildren(intro, panel);
+    } else {
+      document.title = "Cell Registry · UWA Robot Power";
+      const intro = heading("Cell Registry", "", ["#library", "Program library"]);
+      const msg = element("p", "feedback pending", "Loading Cell Registry…");
+      msg.setAttribute("role", "status");
+      content.replaceChildren(intro, msg);
+      ensureCellUI().then(() => {
+        if (parseCellRoute(window.location.hash)) render(false);
+      });
+    }
     return;
   }
-  leaveCellView();
+  cellUI?.leaveCellView();
   if (scan) {
     scanUI.renderScanView(content, scan, request, assets => {
       state.assets = Array.isArray(assets) ? assets : [];

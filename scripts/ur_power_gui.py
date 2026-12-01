@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -48,6 +49,7 @@ GUIDANCE = {
     'state_changed': 'Robot status changed during preparation. Review it before retrying.',
 }
 ACTIONS = {'standby': 'Standby', 'start': 'Start + ROS'}
+RESTART_PORT_ENV = 'UWA_ROBOT_POWER_RESTART_PORT'
 
 
 def instance_address(uid=None, candidate=None):
@@ -319,7 +321,7 @@ def present(row):
 
 class Window(QtWidgets.QWidget):
     def __init__(self, backend=None, *, n100=False, review_mock=None, program_library=False,
-                 protection_backend='minimal', protection_transport=None):
+                 protection_backend='minimal', protection_transport=None, library_port=None):
         super().__init__()
         self.n100 = n100
         self.mock = review_mock is not None
@@ -329,6 +331,7 @@ class Window(QtWidgets.QWidget):
         self.log_view = None
         self.library_process = None
         self.library_url = None
+        self.restart_port = None
         self.log_command = report_command(n100, review_mock, backend=protection_backend)
         self.logged = {}
         try:
@@ -397,10 +400,26 @@ class Window(QtWidgets.QWidget):
         self.protection.audit.connect(self.record)
         page.addWidget(self.protection)
         if program_library:
+            self.library_runs = (review_mock.resolve() / 'program-runs' if self.mock else
+                                 ROOT.parents[1] / 'setup/tasks/uwa_program_library')
+            self.library_feedback = QtWidgets.QLabel(objectName='feedback')
+            self.library_feedback.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            self.library_feedback.setWordWrap(True)
+            self.library_feedback.hide()
             self.library_button = QtWidgets.QPushButton('Starting program library…')
             self.library_button.setEnabled(False)
             self.library_button.clicked.connect(self.open_program_library)
-            page.addWidget(self.library_button, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
+            self.restart_button = QtWidgets.QPushButton('Restart UWA Robot Power')
+            self.restart_button.setToolTip('Reload this window and its local program library server.')
+            self.restart_button.clicked.connect(self.request_restart)
+            library_actions = QtWidgets.QHBoxLayout()
+            library_actions.addStretch()
+            library_actions.addWidget(self.restart_button)
+            library_actions.addWidget(self.library_button)
+            page.addLayout(library_actions)
+            page.addWidget(self.library_feedback)
+            if library_port is not None:
+                self.show_library_feedback('RESTARTING · Starting the local program library server…')
 
         power = QtWidgets.QWidget()
         power_page = QtWidgets.QVBoxLayout(power)
@@ -483,19 +502,18 @@ class Window(QtWidgets.QWidget):
             self.refresh_timer.start()
             QtCore.QTimer.singleShot(0, lambda: self.launch('status'))
         if program_library:
-            self.start_program_library(review_mock)
+            self.start_program_library(library_port)
         self.refresh.setFocus()
 
-    def start_program_library(self, review_mock):
+    def start_program_library(self, port):
         self.library_stdout = bytearray()
         self.library_process = QtCore.QProcess(self)
         self.library_process.readyReadStandardOutput.connect(self.read_library_url)
         self.library_process.finished.connect(self.program_library_closed)
         self.library_process.errorOccurred.connect(self.program_library_closed)
-        args = [str(ROOT / 'scripts/skill_library_server.py'), '--port', '0']
-        if review_mock is not None:
-            args += ['--runs', str(review_mock.resolve() / 'program-runs')]
-        elif self.n100:
+        args = [str(ROOT / 'scripts/skill_library_server.py'), '--port', str(port or 0),
+                '--runs', str(self.library_runs)]
+        if self.n100:
             args += ['--live-config', str(ROOT.parents[1] / 'setup/skill_library/live-carton.json')]
         self.library_process.start(sys.executable, args)
 
@@ -511,6 +529,8 @@ class Window(QtWidgets.QWidget):
             self.library_button.setText('Program library')
             self.library_button.setToolTip(url.toString())
             self.library_button.setEnabled(True)
+            if self.library_feedback.text().startswith('RESTARTING'):
+                self.show_library_feedback('RESTARTED · Program library is ready.')
 
     def program_library_closed(self, *_):
         self.library_url = None
@@ -518,6 +538,38 @@ class Window(QtWidgets.QWidget):
         self.library_button.setEnabled(False)
         error = self.library_process.readAllStandardError().data().decode(errors='replace').strip()
         self.library_button.setToolTip(error.splitlines()[-1] if error else self.library_process.errorString())
+        if self.library_feedback.text().startswith('RESTARTING') and self.restart_port is None:
+            self.show_library_feedback('RESTART INCOMPLETE · Program library could not start.')
+
+    def show_library_feedback(self, message):
+        self.library_feedback.setText(message)
+        self.library_feedback.show()
+
+    def request_restart(self):
+        if self.mode in ACTIONS or self.protection.pending:
+            self.show_library_feedback('RESTART WAITING · Finish the current robot power or stop/resume action.')
+            return
+        review = self.review
+        if review and (review.revoking or review.next_action or
+                       (review.current and review.current[0] not in ('status', 'export')) or
+                       (review.status or {}).get('pending')):
+            self.show_library_feedback('RESTART WAITING · Finish the current Motion Review.')
+            return
+        try:
+            self.library_runs.mkdir(parents=True, exist_ok=True)
+            with (self.library_runs / '.run.lock').open('a') as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.restart_port = self.library_url.port() if self.library_url else 0
+                self.show_library_feedback('RESTARTING · Closing the local window and program library…')
+                self.exiting = True
+                if self.close():
+                    QtCore.QCoreApplication.quit()
+                else:
+                    self.restart_port = None
+        except BlockingIOError:
+            self.show_library_feedback('RESTART WAITING · Finish the current Program Library run.')
+        except OSError as error:
+            self.show_library_feedback(f'RESTART FAILED · {error}')
 
     def open_program_library(self):
         if self.library_url and not QtGui.QDesktopServices.openUrl(self.library_url):
@@ -724,6 +776,23 @@ class Window(QtWidgets.QWidget):
         event.accept()
 
 
+def run_window(app, window, peer=None):
+    window.show()
+    try:
+        result = app.exec()
+    finally:
+        if peer is not None:
+            peer.close()
+    if window.restart_port is not None:
+        environment = {**os.environ, RESTART_PORT_ENV: str(window.restart_port)}
+        try:
+            os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], environment)
+        except OSError as error:
+            QtWidgets.QMessageBox.critical(None, 'UWA Robot Power', f'RESTART FAILED · {error}')
+            return 1
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     host = parser.add_mutually_exclusive_group()
@@ -736,6 +805,8 @@ def main():
                         default=os.environ.get('UWA_PROTECTION_BACKEND', 'minimal'),
                         help='Use the minimal protection API; unavailable endpoints never fall back to the old guard.')
     args, qt_args = parser.parse_known_args()
+    restart_port = os.environ.pop(RESTART_PORT_ENV, None)
+    library_port = int(restart_port) if restart_port is not None else None
     use_host_desktop_libraries()
     app = QtWidgets.QApplication([sys.argv[0], *qt_args])
     app.setDesktopFileName('uwa-robot-power')
@@ -751,9 +822,8 @@ def main():
             dialog.shutdown()
     if args.review_mock is not None:
         window = Window(review_mock=args.review_mock, program_library=True,
-                        protection_backend=args.protection_backend)
-        window.show()
-        return app.exec()
+                        protection_backend=args.protection_backend, library_port=library_port)
+        return run_window(app, window)
     # An abstract Unix socket is released by the kernel when the app exits.
     address = instance_address()
     requested_host = b'n100' if args.n100 else b'local'
@@ -768,7 +838,8 @@ def main():
             peer.sendto(requested_host, address)
         return 0
     peer.setblocking(False)
-    window = Window(n100=args.n100, program_library=True, protection_backend=args.protection_backend)
+    window = Window(n100=args.n100, program_library=True, protection_backend=args.protection_backend,
+                    library_port=library_port)
     notifier = QtCore.QSocketNotifier(peer.fileno(), QtCore.QSocketNotifier.Type.Read, window)
 
     def activate(*_):
@@ -782,8 +853,7 @@ def main():
         window.raise_window()
 
     notifier.activated.connect(activate)
-    window.show()
-    return app.exec()
+    return run_window(app, window, peer)
 
 
 if __name__ == '__main__':

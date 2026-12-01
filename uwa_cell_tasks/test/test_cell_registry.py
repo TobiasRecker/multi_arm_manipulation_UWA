@@ -371,3 +371,9 @@ def test_http_cell_registry_endpoints_and_origin_guard(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_app_js_uses_dynamic_cell_registry_import():
+    app_js = (REPO / "scripts/skill_library/app.js").read_text(encoding="utf-8")
+    assert 'from "./cell-registry.js"' not in app_js
+    assert 'import("./cell-registry.js")' in app_js

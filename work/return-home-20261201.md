@@ -102,3 +102,42 @@
   Bedienerwartezeiten. Eigene Dateien, Library-Workflow, OAK4-Lease und
   Hardwarezugriff wieder freigegeben.
   [Programmlauf](../../../setup/tasks/uwa_program_library/b3b583e1f4e7472284429067e8ea8050/progress.json).
+
+## Fehlendes Ablageprofil nach dem Hub von 17:03 AWST
+
+- Codex, Offline-Diagnose abgeschlossen. Beansprucht waren nur die
+  Return-to-Home-Planung für diesen Hub und der zugehörige Ergebnisordner.
+  Hardware, Kamera und parallele Zeichen-Demo bleiben verfügbar.
+- Der Return-to-Home-Lauf um 17:39 AWST wählte korrekt den abgeschlossenen
+  20-mm-Hub `f860eb079d13429fa65ae2b96200df74`. Modell und Halterstellungen
+  waren plausibel. Abbruch vor Ausführung beim fehlenden an diesen Hub
+  gebundenen Fallprofil. Das allgemeine Profil stammt vom 26.11.
+- Der erneute lesende N100-Abgleich um 18:13 AWST bestätigt Armstellungen
+  innerhalb 0,061 mrad des Planungsstarts, vollständige Kollisionsdaten
+  und keine bekannte Kollision. Offline mit provisorischem Profil
+  stationäres Öffnen bei 19,92 mm nominellem Spalt, anschließend paralleler
+  Rückzug und parallele Homefahrt bestanden. Die 5 mm Vertikalzugabe sind
+  eine Modellannahme. Plan ausdrücklich für Live-Ausführung gesperrt.
+  Freigabe der konkreten Fallhöhe und Ablage steht aus. Dateien, Workflow
+  und alle beanspruchten Bereiche wieder freigegeben.
+  [Offline-Ergebnis](../../../setup/tasks/return-home-20261201/recheck-1703/summary.json).
+
+### Ablageprofil nach Nutzerfreigabe
+
+- Codex, abgeschlossen. Der Nutzer erlaubt bis zu 50 mm Fallhöhe für den
+  aktuellen Karton an seiner ursprünglichen Auflage. Das Profil ist an
+  den Hub `f860eb079d13429fa65ae2b96200df74`, seine Geometrie und die
+  Auflage gebunden. Der normale **Plan only**-Lauf mit aktuellem N100-Start
+  bestand. Nominell 19,95 mm mit 5 mm Planungszugabe. Geprüfte Folge:
+  stationäres Öffnen, gemeinsamer Rückzug und parallele Homefahrt.
+  Öffnen und Rückzug erfordern die regulären Motion Reviews. Keine
+  Befehle gesendet. Profil, Workflow und beanspruchte Dateien freigegeben.
+  [Planungsnachweis](../../../setup/tasks/return-home-20261201/recheck-1703/accepted-profile-plan/progress.json).
+
+### Vorauswahl für gespeicherten Kartonhub
+
+- Codex, abgeschlossen. **Use recorded carton lift** setzt **Put down**
+  und **Bounded drop** für die erfasste Griffgruppe. In einem isolierten
+  Chrome-Test wurden Klick, beide Arm-IDs, erzeugte Anfrage, änderbare
+  Optionen und das manuelle Formular geprüft. JavaScript-Syntaxprüfung
+  bestanden. Formular und beanspruchte Dateien wieder freigegeben.

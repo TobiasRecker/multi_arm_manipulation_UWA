@@ -44,6 +44,8 @@ Tischmitte, in der Nähe der heutigen OAK4.
 
 ## Boardführung
 
+[Montageansicht mit Drauf- und Seitenschnitt](charuco-montage.png)
+
 Das mobile Board **450 × 360 × 3 mm**, ChArUco PRO v1 mit IDs 100–130,
 steht quer. Seine bedruckte Seite zeigt nach innen zur Zelle. Die
 Rückseite liegt 31 mm weiter innen als die Rohrachse. Zwei untere
@@ -56,9 +58,17 @@ wählen und im weißen Rand halten.
 
 Die zweiteilige obere Schelle lässt sich seitlich am Rohr anbringen.
 Ihre Höhe und Drehstellung werden einmal am eingelegten Board gewählt.
-Zum Entnehmen beide M4-Knöpfe am **Schieber** lösen, den Schieber 28 mm
-anheben, das Board mindestens 17 mm anheben und zur Tischinnenseite
-herausnehmen. Die Schelle bleibt am Rohr. Zum Einsetzen umkehren.
+In der vorgesehenen Endposition greift die Lippe des Schiebers von der
+bedruckten Seite über die Board-Oberkante. Beim Entnehmen bleibt die
+Schelle am Rohr. Vorgesehener Ablauf: Beide M4-Knöpfe lösen, den Schieber
+28 mm anheben, das Board mindestens 17 mm anheben und zur Tischinnenseite
+herausnehmen. Zum Einsetzen umkehren.
+
+**Offener CAD-Befund vom 01.12.2026:** Der aktuelle Schieber überlappt in
+der unteren Endlage mit dem Anlagefinger der inneren Schelle. Ein
+mittiger Freischnitt im Schieber wurde im CAD über den Sollhub geprüft.
+Die Korrektur steht für die Druckdateien noch aus.
+
 Seitlichen Anschlag separat montieren. Vor Verwendung als Referenz
 die wiederholte Sitzpose mit der vorgesehenen dritten Kamera messen.
 

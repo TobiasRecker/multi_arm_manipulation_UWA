@@ -166,6 +166,10 @@
 
 ## Return to Home, Nutzerentscheidung 26.11.2026
 
+- Nutzerwunsch vom 01.12.2026. **Use recorded carton lift** wählt die
+  beteiligten Greifarme aus und setzt **Put down** und **Bounded drop** als
+  änderbare Vorgaben. Die zulässige Fallhöhe stammt aus dem Profil des
+  gewählten Hubs und seiner Ablage.
 - Nutzermessung 19 mm Restspalt für den aktuell gehaltenen Avocado-Karton.
   Bis zu 50 mm Fallhöhe für diesen Karton und die stabile aktuelle Ablage
   freigegeben. Fallen/Kippen hier niedriges Hardwarerisiko. Für weitere

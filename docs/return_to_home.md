@@ -3,6 +3,9 @@
 In **UWA Robot Power → Program library → Return to Home**, select the arms
 that should return. List every held object in the work area. The latest
 completed joint carton lift is available under **Use recorded carton lift**.
+That button selects the holder arms and preselects **Put down** and
+**Bounded drop**. You can change both choices before starting the program.
+The selected lift's placement profile supplies its maximum drop height.
 If the Library was already open when the lift completed, reload the page
 before adding the recorded lift. The planner verifies the saved model and
 holder joints and reads the exact hash-bound pose used for the grasp,
@@ -57,7 +60,8 @@ arm motion. The task waits for controller completion and excludes software
 pauses from its deadline. If the deadline expires, it requests cancellation
 of its own goals for that group and records any acknowledged cancellations.
 
-A release onto verified support is the default. **Bounded drop** uses the
+For manually registered objects, the default is **Supported release**.
+**Bounded drop** uses the
 operator's maximum drop height for a newly entered object and a bound profile in
 `setup/skill_library/return-home-profiles/<id>.json` and the corresponding
 `<id>-evidence.json`. The profile binds the arm IDs, table, collision model
