@@ -18,6 +18,17 @@
   der Kameras aus der vorhandenen Montagegeometrie ableiten und im Offline-
   und Simulationsmodell rund 40 mm radial aufschlagen.
 
+## Gelenkdaten beim Start der URs, Nutzerentscheidung 01.12.2026
+
+- Der Nutzer hat die Umsetzung und Offlineprüfung eines Filters für die
+  Schutzbeobachtung freigegeben. RTDE-Gelenkdaten aus `BOOTING`, `POWER_OFF`
+  und `POWER_ON` gelten in diesem Pfad als fehlend. Der Filter liest den
+  Betriebsmodus aus demselben Paket und lässt den regulären Controllerpfad,
+  die Frischegrenze von 200 ms und den Stopp bei gültigen Daten unverändert.
+- Nullwinkel aus gültigen Betriebsmodi weiterhin verwenden. Ein gültiger
+  Zeitstempel allein belegt beim Einschalten keine gültige Armstellung.
+  Offlinefreigabe und Übernahme in den laufenden N100-Betrieb getrennt halten.
+
 ## Planungsstart aus ruhender Szene, Nutzerkorrektur 30.11.2026
 
 - Für reine Offlineplanung dürfen gespeicherte ROS-/Istgelenkdaten verwendet
@@ -788,6 +799,11 @@ angezeigten Arme und die Revision gebunden.
   beliebige Stoppgrenzen zu lockern. NeueProfilbindung vor realer Fahrt prüfen.
 
 ## Geschwindigkeiten für reale Roboter: dauerhafte Nutzervorgabe (2026-11-18)
+
+- Am 01.12.2026 bestätigte der Nutzer das beobachtete Tempo der parallelen
+  Karton-Hochanfahrt. Für vergleichbare Fahrten bei 33⅓ % bleiben
+  0,1 rad/s und 83⅓ mm/s TCP die Grenzen. Weitere Erfahrung sammeln, bevor
+  der Nutzer über ein höheres Tempo entscheidet.
 
 - **Keine weitere Geschwindigkeitsreduktion ohne ausdrückliche Aufforderung
   des Nutzers.** Die zuletzt vereinbarte Geschwindigkeitsgrenze beibehalten;

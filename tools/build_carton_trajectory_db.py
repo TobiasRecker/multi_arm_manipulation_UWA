@@ -249,6 +249,10 @@ def plan_grid_item(item, observations: Path, empty_catalog: Path, runs_root: Pat
     }
     if ok:
         record.update(inspect_plan(plan_dir))
+        tr = (workflow or {}).get("trajectory_reuse", {})
+        high_rows = tr.get("phases", {}).get("high", {}).get("groups", [])
+        record["seed_high_kinds"] = [g["kind"] for g in high_rows]
+        record["seed_reference_runs"] = sorted({g["reference_run"] for g in high_rows if g.get("reference_run")})
     return record
 
 
@@ -327,6 +331,8 @@ def main() -> int:
     parser.add_argument("--weigh", action="store_true", help="Also verify the 20 mm weighing lift per pose")
     parser.add_argument("--pro-offline-layout", action="store_true",
                         help="Bind all phases to cell_layout_pro_offline.yaml via an isolated package prefix")
+    parser.add_argument("--seed-catalog", type=Path, default=None,
+                        help="Optional existing TrajectoryCatalog to re-verify 1:1 against the current model first")
     parser.add_argument("--quick", action="store_true", help="Run a 2-pose smoke test per program")
     parser.add_argument("--skip-benchmark", action="store_true")
     args = parser.parse_args()
@@ -370,6 +376,7 @@ def main() -> int:
 
     empty_catalog = out / "empty-catalog"
     empty_catalog.mkdir()
+    seed_catalog = args.seed_catalog.resolve(strict=True) if args.seed_catalog else empty_catalog
     db_catalog = out / "trajectory-catalog"
     runs_root = out / "grid-runs"
     runs_root.mkdir()
@@ -397,7 +404,7 @@ def main() -> int:
     t_start = time.monotonic()
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {
-            pool.submit(plan_grid_item, item, observations, empty_catalog, runs_root,
+            pool.submit(plan_grid_item, item, observations, seed_catalog, runs_root,
                         dims_m, anchor_T, args.path_budget_s, args.weigh, extra_env): item
             for item in items
         }
@@ -406,7 +413,8 @@ def main() -> int:
             results.append(rec)
             status = "PASS" if rec["success"] else "FAIL"
             extra = (f"parallel={rec['parallel_high']}/{rec['parallel_entry']} weigh={rec.get('weigh_verified')} "
-                     f"dur={rec['total_duration_s']}s clear={rec['high_clearance_mm']}/{rec['entry_clearance_mm']}mm"
+                     f"seed={rec.get('seed_high_kinds')} dur={rec['total_duration_s']}s "
+                     f"clear={rec['high_clearance_mm']}/{rec['entry_clearance_mm']}mm"
                      if rec["success"] else f"err={rec['error']}")
             print(f"[{done_count:02d}/{len(items):02d}] {status} {rec['run_id']} ({rec['planning_s']}s) {extra}",
                   flush=True)

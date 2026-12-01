@@ -3,6 +3,10 @@
 In **UWA Robot Power → Program library → Return to Home**, select the arms
 that should return. List every held object in the work area. The latest
 completed joint carton lift is available under **Use recorded carton lift**.
+If the Library was already open when the lift completed, reload the page
+before adding the recorded lift. The planner verifies the saved model and
+holder joints and reads the exact hash-bound pose used for the grasp,
+including a selected 180° carton orientation.
 For other objects, enter the member arms, a measured position and enclosing
 geometry in the shared world frame. One group can have one to four arms.
 Choose **Put down** or **Keep holding** for each object. Kept loads and their
@@ -63,6 +67,17 @@ the ID `avocado-carton`. Record the qualified `position_error_m`,
 profile for a drop. The fall path and release gap including uncertainty are
 checked for this revision. A qualified stable drop can be rated low and use
 the existing task trust. Other contact approvals still require current images.
+An earlier placement profile needs a new qualification if the model,
+geometry, or support changes. The current supported placement solver
+requires horizontal support geometry.
+
+An operator-confirmed return to the original grasp support can use a
+run-specific `avocado-carton-<run-id>.json` profile and matching evidence.
+For this stationary release, the planner checks the recorded lift endpoint,
+the original support, the physical carton footprint on the measured plane,
+the gripper opening, and the vertical fall. It also checks withdrawal and
+Home with the profiled landing allowance. Opening and withdrawal are rated
+high and each requires approval with a current photo.
 
 **Force-based placement** is a preview option pending qualification of a
 real force-based task. The contact criteria need a measured carried-load

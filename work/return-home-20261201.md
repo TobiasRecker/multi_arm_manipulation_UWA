@@ -1,0 +1,52 @@
+# Return to Home nach dem Karton-Wiegehub, 01.12.2026
+
+- Codex, Diagnose und Katalogkorrektur abgeschlossen. Beansprucht waren die Return-to-Home-Planung und die
+  Registrierung des heutigen abgeschlossenen Hubs in der Program Library.
+  Gespeicherte N100-Nachweise werden lesend geprüft. Offline-Katalogarbeit,
+  Kamera-Leases und Hardware bleiben für andere Arbeiten verfügbar.
+- Die Anfrage um 11:39 AWST bezog den abgeschlossenen Hub vom 26.11. ein.
+  Die damalige Layoutsignatur passt nicht zum eingemessenen Modell. Der
+  heutige Fortsetzungslauf liegt außerhalb des regulären Library-Laufordners.
+- Den heutigen Hub um 11:32:22 AWST als `7d4aec8d5934437184acb8574d040d9d`
+  eingetragen. Hash des ausgeführten N100-Hubreviews gegen den lokalen
+  Staging-Beleg und dessen Controllergruppen gegen den ROSmini-Nachweis
+  geprüft. Die passgenaue Griffpose und Geometrie sind archiviert.
+- Der Katalog liefert den neuen Datensatz. Dieselbe Anfrage mit dem heutigen
+  Hub besteht den Modell- und Startabgleich. Der alte Fallprofilnachweis ist
+  an die frühere Ablage gebunden. Das Modell ergibt 20,0 mm vertikalen Spalt
+  und einen Überstand der Kartonhülle von rund 109 mm über der um 0,44°
+  geneigten rechten Tischplatte. Der vorhandene Ablegeplaner setzt eine
+  horizontale Auflage voraus. Keine Ablagebewegung oder Öffnung vorbereitet.
+- 24 Return-to-Home-Tests bestanden. Browseroberfläche aus der Sitzung nicht
+  erreichbar. Katalogaufruf und Compiler mit den gespeicherten Eingaben
+  lokal geprüft. Eigene Dateien, Program-Library-Planung und alle
+  beanspruchten Bereiche sind wieder freigegeben.
+  [Ablageprüfung](../../../setup/tasks/return-home-20261201/placement-audit.json) ·
+  [Hubnachweis](../../../setup/tasks/uwa_program_library/7d4aec8d5934437184acb8574d040d9d/recovered-lift.json).
+
+## Fortsetzung nach Nutzerbestätigung
+
+- Nutzer bestätigt die aktuelle Greifstelle als Ablage einschließlich
+  kurzen Fallens aus der aktuellen Halteposition. Codex arbeitet an der
+  Programmplanung, dem an diesen Hub gebundenen Profil und der Vorbereitung
+  der Motion Review. Der Schutzdienst und andere Arbeitsbereiche bleiben
+  für laufende Arbeiten verfügbar.
+- Aktuelle N100-Beobachtung mit vollständigen Kollisionsdaten, ohne bekannte
+  Kollision und bei freigegebenem Arbeitsraum. Fall aus der Halteposition
+  nominell 19,97 mm. Geometrisch projizierte Kontaktfläche 0,100 m²,
+  geometrische Kartonmitte ca. 76 mm innerhalb des Patches. Der
+  5-mm-Vertikalzuschlag und die 5-mm-Landestreuung sind Planannahmen.
+- Armbewegung vor dem Öffnen entfällt. Öffnen, Fall, paralleler 150-mm-Rückzug
+  und parallele Homefahrt mit Landestreuung offline bestanden. Erster
+  Versuch mit der vergrößerten Hülle meldete ChArUco-Kontakt. Überlappung
+  auf dieses Paar und Höhenband beschränkt, nachdem der horizontale
+  Freiraum der physischen Modellhaut mit Streuung geprüft war.
+- Start des Live-Runners für die Motion Review durch die automatische
+  Berechtigungsprüfung abgelehnt. Keine Öffnung und keine Bewegung während
+  dieser Fortsetzung.
+- Regulärer **Plan only**-Aufruf mit erneutem N100-Iststart und Hydrogen
+  erfolgreich. Gemeinsamer Rückzug in 6,84 s und gemeinsame Homefahrt über
+  `upright_then_base` in 44,77 s. Keine offenen Planungsblocker.
+  24 Return-to-Home-Tests bestanden. Eigene Dateien und Planungsworkflow sind
+  freigegeben. Die Bedienerfreigabe in der Program Library steht aus.
+  [Planungsergebnis](../../../setup/tasks/return-home-20261201/plan-only-verified/progress.json).

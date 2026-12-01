@@ -19,7 +19,7 @@ WORKSPACE = REPO.parents[1]
 sys.path.insert(0, str(REPO / "uwa_cell_tasks"))
 
 from prepare_carton_open_entry import shell_boxes
-from prepare_carton_weigh import separating_supports
+from prepare_carton_weigh import BOX_FACES, minimum_support_clearance, separating_supports, support_boxes
 from prepare_carton_return import home_near
 from return_home_model import model_identity
 from return_home_request import ARMS, CARTON_ARMS, PLACEMENT_ROUTES, recorded_carton, validate_request
@@ -83,25 +83,31 @@ def tool_matrix(xyz_yaw):
 
 def matching_input(evidence, key, directory):
     entry = evidence["inputs"][key]
-    path = Path(entry["path"])
+    paths = [Path(entry["path"])]
     if key == "object_pose":
-        path = directory / "multiview/object-pose.json"
-    if file_hash(path) != entry["sha256"]:
-        raise ValueError(f"Recorded carton {key} changed.")
-    return read(path)
+        paths = [directory / "carton-near-ends.json", directory / "multiview/object-pose.json",
+                 directory / "registration/object-pose.json"]
+    elif key == "contact_scene":
+        paths.insert(0, directory / "held-carton-scene.json")
+    for path in paths:
+        if path.is_file() and file_hash(path) == entry["sha256"]:
+            return read(path)
+    raise ValueError(f"Recorded carton {key} is missing or differs from the lift evidence.")
 
 
 def recorded_object(row, directory, problem, start):
     recorded_carton(directory)
     plan = directory / "plan"
     evidence = read(plan / "high-plan/evidence.json")
-    binding = matching_input(evidence, "object_pose", directory)
-    scene = matching_input(evidence, "contact_scene", directory)
     proof = read(plan / "weigh-plan/proof.json")
     reviewed = read(plan / "weigh-plan/review.json")
-    if (proof["success"] is not True or reviewed["model_signature"] != problem.signature
-            or reviewed["hardware_binding"] != problem.binding):
-        raise ValueError("The archived lift and current planning model differ.")
+    if proof["success"] is not True:
+        raise ValueError("The recorded carton lift has no successful offline proof.")
+    if reviewed["model_signature"] != problem.signature or reviewed["hardware_binding"] != problem.binding:
+        raise ValueError("The selected carton lift belongs to a different cell model. "
+                         "Refresh the Program Library and select the current completed lift.")
+    binding = matching_input(evidence, "object_pose", directory)
+    scene = matching_input(evidence, "contact_scene", directory)
     support = np.asarray(binding["T_world_object_candidate"])
     raised = support.copy()
     raised[2, 3] += proof["height_m"]
@@ -137,6 +143,9 @@ def recorded_object(row, directory, problem, start):
                 bottom_points=raw_points, tolerance=None,
                 nominal_jaws=proof["nominal_contact_joints"], support_sides=["left", "right"],
                 evidence_run=row["run_id"], commissioning=row.get("commissioning", False),
+                lift_proof_sha256=file_hash(plan / "weigh-plan/proof.json"),
+                lift_supports=proof["support"]["links"], carton_scene=scene,
+                original_lift_end=prior is None,
                 measured_initial_gap_m=prior["measured_gap_m"] if prior else None)
 
 
@@ -158,17 +167,92 @@ def bottom(obj, pose):
 
 def load_profile(obj, problem):
     path = HELD_DIR / (obj["profile"] + ".json")
+    if obj.get("evidence_run") and obj["action"] == "place" and obj["release"] == "drop" and not obj["commissioning"]:
+        specific = path.with_stem(f"{path.stem}-{obj['evidence_run']}")
+        if specific.is_file():
+            path = specific
     if not obj["profile"] or not path.is_file():
         return {}
     data = read(path)
     geometry = json.dumps(obj["boxes"], sort_keys=True, allow_nan=False).encode()
     if (data.get("model_signature") != problem.signature or data.get("arms") != obj["arms"]
             or data.get("table") != obj["table"] or data.get("geometry_sha256") != sha256(geometry).hexdigest()):
+        if obj.get("evidence_run") and obj["action"] == "place" and obj["release"] == "drop":
+            raise ValueError(f"{obj['name']}: bounded drop needs a profile qualified for the current "
+                             "lift geometry and support. The saved profile is for an earlier placement.")
         raise ValueError(f"{obj['name']}: profile does not match arm, object, table and model binding.")
     evidence = path.with_name(path.stem + "-evidence.json")
     if not evidence.is_file() or data.get("evidence_sha256") != file_hash(evidence):
         raise ValueError(f"{obj['name']}: object profile qualification evidence is missing or changed.")
     return dict(data, sha256=file_hash(path))
+
+
+def recorded_drop_support(problem, obj):
+    profile = obj["qualification"]
+    plate = f"{obj['table']}_table_plate"
+    if (obj["release"] != "drop" or not obj["original_lift_end"]
+            or profile.get("lift_proof_sha256") != obj["lift_proof_sha256"]
+            or set(obj["lift_supports"]) != {plate}):
+        raise ValueError("The in-place drop requires the original lift endpoint and its single recorded support.")
+    margin = profile["position_error_m"]
+    drift = profile["landing_xy_error_m"]
+    maximum = profile["max_release_gap_m"]
+    if any(type(v) not in (int, float) or not np.isfinite(v) or v <= 0 for v in (margin, drift, maximum)):
+        raise ValueError("Invalid bounds for the in-place drop.")
+    supports = {name: (top, half_size) for name, top, half_size, _
+                in support_boxes(problem.original_description)}
+    top, half_size = supports[plate]
+    held = obj["pose"]
+    original = obj["support"]
+    if (np.linalg.norm(held[:2, 3] - original[:2, 3]) > margin
+            or np.linalg.norm(held[:3, 2] - top[:3, 2]) > .002):
+        raise ValueError("The held carton does not align with the recorded support.")
+
+    def world(points):
+        return np.asarray(points) @ held[:3, :3].T + held[:3, 3]
+
+    shapes = obj["carton_scene"]["shapes"]
+    skin = [face for shape in shapes for face in world(shape["vertices"])[np.asarray(shape["triangles"])]]
+    gap = minimum_support_clearance(skin, top, half_size) / top[2, 2]
+    if not position_in_drop_range(gap, margin, maximum):
+        raise ValueError("The current clearance and planning allowance exceed the bounded drop range.")
+    landed = held.copy()
+    landed[2, 3] -= gap
+    bottom_vertices = obj["bottom_points"]
+    floor = bottom_vertices[bottom_vertices[:, 2] <= bottom_vertices[:, 2].min() + 1e-8]
+    local_floor = (floor @ landed[:3, :3].T + landed[:3, 3] - top[:3, 3]) @ top[:3, :3]
+    hull = cv2.convexHull(local_floor[:, :2].astype("float32"))
+    table = np.array(list(itertools.product(*zip(-half_size, half_size))), dtype="float32")
+    area, patch = cv2.intersectConvexConvex(hull, cv2.convexHull(table))
+    centre = tuple((local_floor[:, :2].min(axis=0) + local_floor[:, :2].max(axis=0)) / 2)
+    if area <= 0 or cv2.pointPolygonTest(patch, centre, True) <= margin + drift:
+        raise ValueError("The nominal carton centre lacks a bounded contact patch on the recorded table.")
+
+    shell = []
+    for box in obj["boxes"]:
+        padding = np.array([drift, drift, 0.])
+        vertices = world(corners(dict(lo=np.asarray(box["lo"]) - padding,
+                                      hi=np.asarray(box["hi"]) + padding)))
+        shell.extend(vertices[list(face)] for face in BOX_FACES)
+    shell_gap = minimum_support_clearance(shell, top, half_size) / top[2, 2]
+    shell_contacts = {plate: float(gap - shell_gap)}
+    marker_link = f"{obj['table']}_charuco_plate"
+    if marker_link in supports:
+        marker, marker_half = supports[marker_link]
+        displacement = held[:3, :2].T @ marker[:3, :3]
+        projected = displacement[:, :2] - displacement[:, 2, None] * (marker[2, :2] / marker[2, 2])
+        expanded_half = marker_half + drift * np.abs(projected).sum(axis=0)
+        # A thin registered plate can intersect the artificially thick shell
+        # when the entire physical skin stays laterally clear for all offsets.
+        # Keep the ordinary collision test for every other pair.
+        if np.isposinf(minimum_support_clearance(skin, marker, expanded_half)):
+            marker_gap = minimum_support_clearance(shell, marker, marker_half) / marker[2, 2]
+            if marker_gap < gap:
+                shell_contacts[marker_link] = float(gap - marker_gap)
+    obj.update(support=landed, tolerance=margin, reported_gap_m=gap, support_sides=[obj["table"]],
+               recorded_drop=dict(link=plate, shell_contacts_m=shell_contacts, support_area_m2=float(area),
+                                  centre_margin_m=float(cv2.pointPolygonTest(patch, centre, True))))
+    return held.copy(), None, gap, drift
 
 
 def footprint_inside_table(points, table, dimensions, padding):
@@ -178,6 +262,8 @@ def footprint_inside_table(points, table, dimensions, padding):
 
 
 def support_check(problem, obj):
+    if obj["qualification"].get("recorded_vertical_drop") is True:
+        return recorded_drop_support(problem, obj)
     side = obj["table"]
     pose = obj["support"]
     table = Chain(problem.original_description, "world", side + "_table_top").forward({})
@@ -342,6 +428,13 @@ def actual_scene(model, objects, state, *, moving=None, pose=None):
         position = pose if obj is moving else obj["pose"]
         combined.update({f"{obj['link']}_{axis}": float(value)
                          for axis, value in enumerate(position[:3, 3])})
+        if support := obj.get("recorded_drop"):
+            remaining = position[2, 3] - obj["support"][2, 3]
+            if remaining < -1e-7:
+                raise ValueError(f"{obj['name']}: modelled skin passes below the recorded support.")
+            for link, extension in support["shell_contacts_m"].items():
+                model.scene.allowed_collision_matrix.set_entry(
+                    obj["link"] + "_body", link, remaining <= extension + 1e-7)
         top = obj.get("table_height")
         if top is not None:
             extension = max(0., bottom(obj, position) - world_points(obj["boxes"], position)[:, 2].min())
@@ -767,7 +860,8 @@ def assemble(args):
         obj["placed"] = True
         release_risk = "low" if (obj["release"] == "drop"
                                   and obj["qualification"].get("release_hardware_risk") == "low") else "high"
-        landing_envelope = {obj["link"]: obj["landing_drift"]} if release_risk == "low" else None
+        landing_envelope = ({obj["link"]: obj["landing_drift"]}
+                            if release_risk == "low" or obj.get("recorded_drop") else None)
         retreat_model = scene_model(problem, objects, carried, folder / "retreat", open_arms=obj["arms"])
         for item in carried:
             allow_pads(retreat_model, item, True)
@@ -789,8 +883,10 @@ def assemble(args):
             for item in carried:
                 allow_pads(spread, item, True)
             spread_proof, obstruction = prove_group(problem, state, trajectories, speed, StaticScene(spread, objects, jaws))
+            if obstruction and obj.get("recorded_drop"):
+                raise ValueError(f"{obj['name']}: withdrawal with the landing allowance: {obstruction}")
             if not obstruction:
-                withdraw_risk = "low"
+                withdraw_risk = release_risk
                 retreat["landing_envelope_proof"] = spread_proof
                 obj["placed_padding_m"] = obj["landing_drift"]
         reports.append(dict(name=obj["name"], arms=obj["arms"], link=obj["link"], loaded=groups, retreat=[retreat],
@@ -800,6 +896,7 @@ def assemble(args):
                             gap_m=obj["gap"], position_error_m=obj["tolerance"],
                             reported_gap_m=obj.get("reported_gap_m", obj["gap"]),
                             release_risk=release_risk, withdraw_risk=withdraw_risk,
+                            recorded_drop=obj.get("recorded_drop"),
                             commissioning=obj.get("commissioning", False),
                             qualification_sha256=obj["qualification"].get("sha256")))
         state = endpoints(state, trajectories)

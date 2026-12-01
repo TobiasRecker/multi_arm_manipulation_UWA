@@ -63,6 +63,30 @@ def test_real_admission_binds_completed_motion_and_current_local_payload(tmp_pat
     assert reference["context"]["evidence"] == source_file(root / "plan/high-plan/evidence.json")
 
 
+@pytest.mark.parametrize('same_high', [True, False])
+def test_resumed_entry_binds_both_reviews_to_the_same_checked_run(tmp_path, same_high):
+    root, catalog = tmp_path / 'run', tmp_path / 'catalog'
+    motion = recorded_run(root)
+    high, entry = motion['events']
+    initial = dict(motion, phase='STOPPED_NO_AUTOMATIC_RECOVERY', events=[high,
+                   dict(phase='prepare_grippers', returncode=1)])
+    write(root, 'n100-initial-motion-workflow.json', initial)
+    if not same_high:
+        high['command'][1] = 'different-staged-high'
+    entry['command'][3] = 'entry-only-review'
+    motion.update(previous_motion_review=motion['motion_review'], motion_review='entry-only-review')
+    write(root, 'n100-motion-workflow.json', motion)
+    write(root, 'n100-contact-workflow.json', dict(motion, phase='CARTON_LIFTED_AND_WEIGHED',
+                                                  success=True, contact_review='contact-id'))
+    if same_high:
+        assert record_completed(catalog, root, status='real_executed', completed_at=STAMP) == {
+            'high': True, 'entry': True}
+    else:
+        with pytest.raises(ValueError, match='original executed high approach'):
+            record_completed(catalog, root, status='real_executed', completed_at=STAMP)
+        assert not TrajectoryCatalog(catalog).candidates(PROGRAM, 'high')
+
+
 @pytest.mark.parametrize("corruption", ["failed_entry", "wrong_review", "local_payload"])
 def test_incomplete_or_different_real_motion_does_not_enter_catalog(tmp_path, corruption):
     root, path = tmp_path / "run", tmp_path / "catalog"

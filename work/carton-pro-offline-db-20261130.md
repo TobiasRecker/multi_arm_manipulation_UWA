@@ -1,13 +1,10 @@
 # Kombinierte Karton-Trajektorien-Datenbank auf eingemessenem PRO-Offline-Layout
 
-- Agent: Antigravity, 30.11.2026, 17:29 AWST (Australia/Perth). Status: in Arbeit.
-- Grundlage: Nutzerwunsch + abgeschlossene Codex-Umsetzung [physical_cell_offline.md](../docs/physical_cell_offline.md) (`cell_layout_pro_offline.yaml`, rechter Basisabstand `1,400215 m`) + [carton-grid-extension-gemini-20261130.md](carton-grid-extension-gemini-20261130.md).
-- Auftrag:
-  - `tools/build_carton_trajectory_db.py` um `--pro-offline-layout` (über `prepare_carton_pro_offline.isolated_prefix`) sowie exakte 4×4-Posen auf der eingemessenen rechten Tischoberfläche (`T_world_table_top['right']`) erweitern.
-  - Kombiniertes 29-Posen-Raster (14 innere PRO-Board-Posen Richtung Tischspalt `U ∈ {140, 190, 240} mm × V ∈ {530, 590, 650, 710} mm` plus `±10°`, sowie 15 voll aufliegende rechte Tischposen `V ∈ {150, 270, 390} mm` inkl. `±30°`) für `carton-supported-weigh-v1` und `carton-supported-simulation-v1` ab UR-Home rechnen (Hochanfahrt + offene Einfahrt; ausdrücklich ohne `--weigh`, da der aktuelle Wiegeprüfer im geneigten `0,44°`-Tischmodell noch nicht freigegeben ist).
-  - Benchmark an 6 ungesehenen Posen (inkl. der echten archivierten Kartonlage `carton-near-side.offline-pose.json`) sowie getrennte Iststart-Prüfung (`observations-before-plan.json`).
-  - Ablage strikt im eigenen Katalog-Namespace `setup/tasks/carton-pro-offline-db-20261130/` (Standard-Produktivkatalog und N100-Schutzstand bleiben unberührt).
-- Betroffene Dateien/Bereiche:
-  - `tools/build_carton_trajectory_db.py`
-  - `setup/tasks/carton-pro-offline-db-20261130/`
-- Geplante Dienstneustarts / Hardwareaktionen: keine (reine Offline-Rechnung).
+- Agent: Antigravity, 01.12.2026, 10:19 AWST (Australia/Perth). Status: **abgeschlossen (Zwischenstand gesichert, Ressourcen freigegeben)** — wartet auf Nutzerentscheidung für Neuberechnung/Nachprüfung auf neuer Standard-Signatur `3f1960812ef0…`.
+- Stand `setup/tasks/carton-pro-offline-db-20261130/home-start/` (vor Server-Neustart auf `model_signature f22027e26918…` ohne Kamerastangen und ohne `--weigh`):
+  - Alle **58/58** Rasterposen (29 je Programm) abgeschlossen; **54 parallele Trajektorien** in `home-start/trajectory-catalog/` aufgenommen (`26 carton-supported-weigh-v1` + `28 carton-supported-simulation-v1`).
+  - Benchmark `carton-supported-weigh-v1` (6/6 abgeschlossen): **6/6 `REUSED 1:1`**, `68,6–82,0 %` Fahrzeit übernommen, **1,42×–3,37×** schneller (archivierte reale Kartonlage `U=191, V=647`: `82,0 %`, `48,2 s → 14,3 s`, **3,37×**). Die 6 `simulation-v1`-Benchmarks wurden durch den Server-Neustart unterbrochen.
+- Zwischenzeitliche Modelländerung durch Codex (`work/measured-layout-and-tilted-support-20261130.md`):
+  - `cell_layout_calibrated.yaml` enthält nun die zwei Kamerastangen-Kollisionszylinder (USB-OAK-Stange + OAK4-Mittelsäule) und geneigte Wiegehübe -> neue Standard-Signatur `3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`.
+  - `work/measured-layout-n100-cutover-20261130.md` ist noch als `In Arbeit` vermerkt; keine N100-/Hardware-/Standardlayout-Zugriffe durchgeführt.
+- Alle eigenen Datei- und Workflow-Ansprüche ausdrücklich freigegeben.

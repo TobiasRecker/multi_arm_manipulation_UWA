@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -14,7 +15,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / name) for name in ("tools", "uwa_cell_motion", "uwa_cell_tasks")]
 
 import execute_return_home as executor
-from prepare_return_home import coupled_qualification, support_check, vertical_placement_legs, footprint_inside_table
+from prepare_return_home import (
+    coupled_qualification, footprint_inside_table, matching_input, support_check, vertical_placement_legs,
+)
 from return_home_request import ARMS, PLACEMENT_ROUTES, ROUTES, parse_advice, validate_request
 from uwa_cell_tasks.motion_review import ReviewStore, START_PERCENT
 
@@ -24,6 +27,22 @@ def object_request(arms, *, action="place"):
                 size_m=[.1, .12, .04], pose_xyz_yaw_deg=[.2, .3, .47, 0.],
                 position_error_m=.002, table="right", target_xy_m=[.25, .25],
                 profile="", release="support")
+
+
+def test_recorded_carton_pose_uses_the_hash_bound_grasp_orientation(tmp_path):
+    raw = tmp_path / "multiview/object-pose.json"
+    raw.parent.mkdir()
+    raw.write_text('{"pose": "camera"}')
+    selected = tmp_path / "carton-near-ends.json"
+    selected.write_text('{"pose": "grasp"}')
+    entry = dict(path=str(selected), sha256=sha256(selected.read_bytes()).hexdigest())
+    evidence = dict(inputs=dict(object_pose=entry))
+    assert matching_input(evidence, "object_pose", tmp_path) == {"pose": "grasp"}
+    selected.write_text('{"pose": "changed"}')
+    with pytest.raises(ValueError, match="differs from the lift evidence"):
+        matching_input(evidence, "object_pose", tmp_path)
+    entry["sha256"] = sha256(raw.read_bytes()).hexdigest()
+    assert matching_input(evidence, "object_pose", tmp_path) == {"pose": "camera"}
 
 
 @pytest.mark.parametrize("members", range(1, 5))

@@ -81,7 +81,8 @@ def test_actual_upload_and_frozen_approach_transfer_use_candidate_destinations(t
         calls.append(args)
         if args[0] == '/usr/bin/ssh':
             return json.dumps(dict(share='/home/rosmatch/uwa-ur-runtime/install_lyrical/uwa_cell_description/share/uwa_cell_description',
-                                   source='/home/rosmatch/uwa-ur-runtime/src/multi_arm_manipulation_UWA/uwa_cell_description'))
+                                   source='/home/rosmatch/uwa-ur-runtime/src/multi_arm_manipulation_UWA/uwa_cell_description',
+                                   tasks='/home/rosmatch/shared-runtime/setup/tasks'))
         if 'stage_carton_plan.py' in str(args):
             prepared=Path(args[args.index('--output')+1])
             prepared.mkdir(parents=True)
@@ -102,6 +103,7 @@ def test_actual_upload_and_frozen_approach_transfer_use_candidate_destinations(t
     assert Path(staging[staging.index('--target-workspace')+1])==candidate
     assert Path(staging[staging.index('--description-share')+1]) == Path(
         '/home/rosmatch/uwa-ur-runtime/install_lyrical/uwa_cell_description/share/uwa_cell_description')
+    assert Path(staging[staging.index('--target-tasks-root')+1]) == Path('/home/rosmatch/shared-runtime/setup/tasks')
     assert calls[-1][0]=='/usr/bin/scp' and '-r' in calls[-1]
     assert calls[-1][-1]==f'{program.N100_HOST}:{candidate}/{remote}/'
     assert (tmp_path/'handoff/input/standard.png').read_bytes()==b'photo'
@@ -112,7 +114,9 @@ def test_shared_description_assets_use_executor_package_without_rebasing_task_so
     root = Path('/home/rosmatch/minimal candidate')
     shared = Path('/home/rosmatch/uwa-ur-runtime/install_lyrical/uwa_cell_description/share/uwa_cell_description')
     source_root = Path('/home/rosmatch/uwa-ur-runtime/src/multi_arm_manipulation_UWA/uwa_cell_description')
-    mapper = staging.Staging(tmp_path, tmp_path, tmp_path, root/'setup/tasks/test/prepared', root, shared, source_root)
+    tasks = Path('/home/rosmatch/shared-runtime/setup/tasks')
+    mapper = staging.Staging(tmp_path, tmp_path, tmp_path, root/'setup/tasks/test/prepared', root, shared, source_root, tasks)
+    assert mapper.target_root == tasks/'test/prepared'
     local = staging.WORKSPACE/'install_lyrical/uwa_cell_description/share/uwa_cell_description/meshes/collision/base.stl'
     assert mapper.target_resource(local) == shared/'meshes/collision/base.stl'
     real_mesh = staging.WORKSPACE/'src/multi_arm_manipulation_UWA/uwa_cell_description/meshes/collision/base.stl'

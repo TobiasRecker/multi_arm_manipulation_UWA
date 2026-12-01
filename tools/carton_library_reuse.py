@@ -44,7 +44,21 @@ def real_approach(root, program):
             or any(item["program"]["id"] != program
                    or item["staged_approach"]["receipt_sha256"] != identity for item in (motion, contact))):
         raise ValueError("Matching executed motion and completed carton contact receipts required")
-    return motion, read(handoff)
+    high = motion
+    if previous := motion.get("previous_motion_review"):
+        high = read(root / "n100-initial-motion-workflow.json")
+        if (high["phase"] != "STOPPED_NO_AUTOMATIC_RECOVERY" or high["execute"] is not True
+                or high["motion_review"] != previous or previous == motion["motion_review"]
+                or contact.get("previous_motion_review") != previous
+                or high["scene_session"] != motion["scene_session"] or high["program"]["id"] != program
+                or high["staged_approach"]["receipt_sha256"] != identity
+                or any(item["phase"] == "entry" for item in high["events"])
+                or not any(item["phase"] == "prepare_grippers" and item["returncode"] != 0
+                           for item in high["events"])
+                or [item for item in high["events"] if item["phase"] == "high"] !=
+                   [item for item in motion["events"] if item["phase"] == "high"]):
+            raise ValueError("Resumed entry does not match the original executed high approach")
+    return {"high": high, "entry": motion}, read(handoff)
 
 
 def approach_candidates(root, *, status, completed_at):
@@ -62,7 +76,8 @@ def approach_candidates(root, *, status, completed_at):
         if bundle["phase"] != phase or bundle["source_sha256"] != bound_source["sha256"]:
             raise ValueError(f"{phase}: the review is bound to different source evidence")
         if real:
-            verified_groups(root, phase, bundle, *real)
+            runs, staged = real
+            verified_groups(root, phase, bundle, runs[phase], staged)
         proofs = [group["proof"] for group in bundle["groups"]]
         scope = dict(checker=bundle["checker"]["sha256"], model=bundle["model_signature"],
                      arms=[group["arms"] for group in bundle["groups"]],

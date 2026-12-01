@@ -71,16 +71,19 @@ def model_binding(profiles, model, configuration):
 
 
 class Staging:
-    def __init__(self, plan, recipe, output, target_root, target_workspace, description_share=None, description_source=None):
+    def __init__(self, plan, recipe, output, target_root, target_workspace, description_share=None, description_source=None,
+                 target_tasks_root=None):
         self.plan = plan
         self.recipe = recipe
         self.output = output
-        self.target_root = require_path(target_root)
         self.target_workspace = require_path(target_workspace)
         self.description_share = None if description_share is None else require_path(description_share)
         self.description_source = None if description_source is None else require_path(description_source)
-        if not target_root.is_relative_to(target_workspace / "setup/tasks"):
+        logical_tasks = self.target_workspace / 'setup/tasks'
+        if not require_path(target_root).is_relative_to(logical_tasks):
             raise ValueError("Target plan must be under the executor workspace setup/tasks")
+        canonical_tasks = logical_tasks if target_tasks_root is None else require_path(target_tasks_root)
+        self.target_root = canonical_tasks / target_root.relative_to(logical_tasks)
         self.resources = {}
 
     def copy(self, source, relative):
@@ -136,7 +139,8 @@ class Staging:
         return ET.tostring(robot, encoding="unicode")
 
 
-def stage(plan, output, target_root, target_workspace, description_share=None, description_source=None):
+def stage(plan, output, target_root, target_workspace, description_share=None, description_source=None,
+          target_tasks_root=None):
     workflow = read_json(plan / "workflow.json")
     if (workflow.get("phase") != "OFFLINE_APPROACH_PREPARED" or workflow.get("success") is not True
             or workflow.get("execute") is not False):
@@ -158,7 +162,9 @@ def stage(plan, output, target_root, target_workspace, description_share=None, d
             or Path(program.get("path", "")) != source_recipe / PROGRAM.name):
         raise ValueError("Plan does not use a bound named carton recipe")
     verify_file(source_recipe / PROGRAM.name, program["sha256"])
-    staging = Staging(plan, source_recipe, output, target_root, target_workspace, description_share, description_source)
+    staging = Staging(plan, source_recipe, output, target_root, target_workspace, description_share,
+                      description_source, target_tasks_root)
+    target_root = staging.target_root
 
     base = (plan / BASE_MODEL).read_text()
     frozen = (plan / COLLISION_MODEL).read_text()
@@ -319,6 +325,8 @@ def main():
                         help='Executor-resolved shared uwa_cell_description package directory')
     parser.add_argument('--description-source', type=Path,
                         help='Executor-resolved source directory of symlink-installed description meshes')
+    parser.add_argument('--target-tasks-root', type=Path,
+                        help='Canonical executor path for the workspace setup/tasks directory')
     args = parser.parse_args()
     output = args.output.resolve()
     if output.exists():
@@ -327,7 +335,7 @@ def main():
     with TemporaryDirectory(dir=output.parent, prefix=".carton-stage-") as temporary:
         work = Path(temporary) / "plan"
         receipt = stage(args.plan.resolve(strict=True), work, args.target_root, args.target_workspace,
-                        args.description_share, args.description_source)
+                        args.description_share, args.description_source, args.target_tasks_root)
         os.rename(work, output)
     print(json.dumps({"staged": str(output), "checker_sha256": receipt["checker_sha256"],
                       "files": len(receipt["files"])}))

@@ -819,6 +819,32 @@ def register_multiview(config, progress, recipe, image, metadata, *, window_cach
     return Path(result['pose'])
 
 
+def select_near_carton_ends(pose_path, output):
+    """Resolve the measured carton's 180-degree symmetry for the two holders."""
+    import numpy as np
+    from carton_multiview import half_turn
+
+    pose = load_json(pose_path)
+    if pose.get('binding_kind') != 'per_arm_camera':
+        return pose_path
+    frames = pose['T_world_base_by_arm']
+    front_to_rear = np.asarray(frames['right_rear'])[:3, 3] - np.asarray(frames['right_front'])[:3, 3]
+    if np.asarray(pose['T_world_object_candidate'])[:3, 0] @ front_to_rear >= 0.:
+        return pose_path
+
+    asset = REPO / 'uwa_cell_description/assets/carton_avocado_v1/asset.json'
+    rotation = half_turn(load_json(asset)['dimensions_m'])
+    for key in ('T_camera_object', 'T_world_object_candidate'):
+        pose[key] = (np.asarray(pose[key]) @ rotation).tolist()
+    pose['world_object_by_arm'] = {
+        arm: (np.asarray(transform) @ rotation).tolist() for arm, transform in pose['world_object_by_arm'].items()
+    }
+    pose['grasp_orientation_selection'] = 'Equivalent 180 degree representation; each right arm uses the nearer carton end.'
+    pose['source_inputs'][str(pose_path.resolve())] = hashlib.sha256(pose_path.read_bytes()).hexdigest()
+    write_session(output, pose)
+    return output
+
+
 def prepare_local_approach(program, progress, config, observations, status, checker_prefix, camera, *, window_cache=None):
     out = progress.output
     progress.update("oak_capture", "Capturing a current native OAK4 photo for carton registration.")
@@ -834,6 +860,7 @@ def prepare_local_approach(program, progress, config, observations, status, chec
         pose = register_multiview(config, progress, recipe, image, metadata, window_cache=window_cache)
     else:
         pose = register_current_carton(config, progress, recipe, image, metadata, window_cache=window_cache)
+    pose = select_near_carton_ends(pose, out / 'carton-near-ends.json')
 
     progress.update("offline_plan", "Planning and checking both arm paths on ROSmini.")
     plan = out / "plan"
@@ -861,14 +888,16 @@ def transfer_approach(remote, target_workspace, plan, image, metadata, config, o
     if os.environ.get('UWA_PROTECTION_BACKEND') == 'minimal':
         query = ("import json; from pathlib import Path; from ament_index_python.packages import get_package_share_directory; "
                  "p=Path(get_package_share_directory('uwa_cell_description')); "
-                 "print(json.dumps(dict(share=str(p),source=str((p/'meshes/collision/2f_85/robotiq_base.stl').resolve(strict=True).parents[3]))))")
+                 "print(json.dumps(dict(share=str(p),source=str((p/'meshes/collision/2f_85/robotiq_base.stl').resolve(strict=True).parents[3]), "
+                 "tasks=str(Path('setup/tasks').resolve(strict=True)))))")
         locations = json.loads(logged_command(n100('source "$1/scripts/control_env.bash"\npython3 -c "$2"\n', CELL, query),
                                              out/'n100-description-share.log', 20, separate_stdout=True))
-        for kind in ('share', 'source'):
+        for kind, option in (('share', '--description-share'), ('source', '--description-source'),
+                             ('tasks', '--target-tasks-root')):
             path = Path(locations[kind])
             if not path.is_absolute() or '..' in path.parts:
-                raise ValueError('N100 description package returned an invalid path')
-            resources.extend(['--description-'+kind, path])
+                raise ValueError('N100 returned an invalid model or task path')
+            resources.extend([option, path])
     command = offline_tool("stage_carton_plan.py", "--plan", plan, "--output", prepared,
                            "--target-root", target_workspace / remote / "prepared",
                            "--target-workspace", target_workspace, *resources, checker_prefix=checker_prefix)

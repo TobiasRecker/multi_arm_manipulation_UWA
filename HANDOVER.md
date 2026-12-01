@@ -1,5 +1,107 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Return to Home nach dem Karton-Wiegehub, 01.12.2026
+
+- Die Program Library wählte um 11:39 AWST den Hub vom 26.11. aus. Der heutige
+  Hub vom Fortsetzungslauf war nur im Arbeitsordner und in der Aufnahme der
+  vorausgegangenen Bahnen nachgewiesen. Den heutigen abgeschlossenen Hub
+  nach Vergleich von N100-Ausführungsbeleg, Staging-Prüfsummen und lokalen
+  Controllergruppen in den Library-Laufkatalog aufgenommen. Der Katalog
+  liefert jetzt den Abschluss vom 01.12. um 11:32:22 AWST.
+- Die Rückkehrplanung verwendet die per SHA256 gebundene Griffpose auch
+  nach Wahl der äquivalenten 180°-Kartonausrichtung. Modellabgleich und
+  Halterstellungen aus der N100-Aufnahme um 11:39 AWST wurden akzeptiert.
+  Die maximale Abweichung zum geplanten Hubende betrug rechts vorne
+  0,061 mrad und rechts hinten 0,027 mrad bei 0,5 mrad Toleranz. 24
+  Return-to-Home-Tests bestanden.
+- Die nachgestellte Planung stoppt jetzt beim Fallprofil vom 26.11. Die
+  heutige projizierte Kartonhülle übersteht die rechte Tischkante im Modell
+  um rund 109 mm. Der vertikale Mindestspalt zur Platte beträgt nominell
+  20,0 mm. Die eingemessene Platte ist um 0,44° geneigt. Der vorhandene
+  Ablageplaner erfordert eine horizontale Auflage. Ablage und Öffnung
+  für die aktuelle Pose sind offen. Kein Arm- oder Greiferkommando.
+  [Arbeitsprotokoll](work/return-home-20261201.md) ·
+  [Offline-Prüfung](../../setup/tasks/return-home-20261201/placement-audit.json).
+
+- Der Nutzer bestätigte anschließend den kurzen Fall an der ursprünglichen
+  Greifstelle. Für den konkreten Hub wurde ein gebundenes Profil mit
+  5 mm modelliertem Vertikalzuschlag und 5 mm horizontaler Landestreuung
+  angelegt. Der neue Plan prüft die geneigte Originalauflage und legt die
+  modellierte Kartonmitte mit ca. 76 mm Abstand in die Auflagefläche.
+  N100-Iststart akzeptiert. Stationäres Öffnen bei nominell 20,0 mm Spalt,
+  danach beide rechten Arme parallel 150 mm nach oben in 6,84 s und
+  anschließend parallel direkt nach Home in 35,38 s.
+- Die vergrößerte Modellhülle berührt beim Fallen die rechte ChArUco-Platte.
+  Die physische Modellhaut liegt auch mit der angenommenen horizontalen
+  Streuung seitlich außerhalb der Platte. Nur die Modellhülle des Kartons
+  darf dieses konkrete Paar im begrenzten Höhenband überlappen. Die
+  übrigen Kontakte bleiben Teil der Kollisionsprüfung. Der automatische
+  Berechtigungsprüfer hat den Start des Live-Runners abgelehnt. Öffnung
+  und Rückzug bleiben separate Bedienerfreigaben mit jeweils aktuellem
+  Foto. Der reguläre **Plan only**-Aufruf mit frischem N100-Iststart und
+  Hydrogen bestand ebenfalls. Diese Variante fährt nach dem gemeinsamen
+  6,84-s-Rückzug beide Arme parallel über die Aufrichtungsroute in 44,77 s
+  nach Home. [Planungsergebnis](../../setup/tasks/return-home-20261201/plan-only-verified/progress.json).
+
+## Karton real gegriffen und gewogen, 01.12.2026
+
+- `carton-supported-weigh-v1` um 11:32 AWST erfolgreich abgeschlossen. Die
+  beiden rechten Arme fuhren die Hochanfahrt und offene Einfahrt parallel.
+  Nach der Kontaktfreigabe schlossen beide Greifer. Die Arme hoben den
+  Karton zusammen um 20 mm an und hielten ihn dort. Beide Kraftsensoren
+  lieferten einen plausiblen Lastzuwachs. Die Wägeschätzung beträgt 443 g.
+- Für die Hochanfahrt und die anschließende Einfahrt lagen getrennte
+  Freigaben vor. Nach der wiederholten Öffnung rechts hinten wurde nur die
+  Einfahrt gefahren. Die Bildprüfung vor dem Schließen akzeptierte das
+  unveränderte Einfahrbild, nachdem die N100-Zeit dessen Abschlusszeit
+  erreicht hatte. Das Arbeitsprotokoll hält beide Unterbrechungen fest.
+- Hochanfahrt und Einfahrt sind anhand ihrer jeweiligen Freigabe und der
+  identischen Controllerdaten als `real_executed` im Bahnkatalog der
+  Program Library aufgenommen. Der Wiegehub ist im Laufnachweis dokumentiert.
+  [Arbeitsprotokoll](work/carton-live-grasp-20261201.md) ·
+  [Aufnahme in den Bahnkatalog](../../setup/tasks/carton-live-grasp-20261201/catalog-evidence/carton-live-grasp-20261201/catalog-admission.json) ·
+  [N100-Laufnachweis](../../setup/tasks/carton-live-grasp-20261201/contact-after-clock-check/n100-contact-workflow.json).
+
+## N100-Geometrie übernommen und RTDE-Einschaltbefund, 01.12.2026
+
+- Um 10:17:27 AWST Schutzpause während mehrerer RTDE-Wiederverbindungen.
+  Das erste gesicherte Schutzfenster enthielt für alle 24 Gelenke exakt null.
+  Das alte und das eingemessene Modell melden dafür links vorne Tischkontakt.
+  Der Nutzer bestätigt, dass die Tischplatte physisch nicht berührt wurde.
+  Direkte RTDE-Ausgabe bestätigte später für rechts vorne `BOOTING` (2) und
+  rechts hinten `POWER_OFF` (3) je sechs Nullwerte mit fortlaufendem
+  Gerätetakt. Laufende linke Arme lieferten reguläre Werte. Das Paket, das
+  die Pause ursprünglich auslöste, wurde nicht aufgezeichnet. Mit gültigen
+  Gelenkwerten verschwanden die Kollisionsmeldungen. Der Status zeigte
+  danach `OPERATOR RESUME` und keine aktiven Ziele.
+- Der Nutzer genehmigte Umsetzung und Offlineprüfung der RTDE-Modusprüfung.
+  Die URCL-Schutzbeobachtung ignoriert Pakete in `BOOTING`, `POWER_OFF`,
+  `POWER_ON`. Reguläre Controllerleser, Paketformat, Frischegrenze und
+  Kollisionsschwellen bleiben unverändert. Vier Tests gegen lokalen
+  Fake-RTDE-Server bestanden mit Wiedereintritt in `IDLE`, `BACKDRIVE` und
+  `RUNNING` sowie gültigen Nullwinkeln. Filter lokal gebaut, keine Installation
+  oder Treiberneustarts auf dem N100 für diese Änderung.
+- Separat ausdrücklich freigegebenes eingemessenes Modell auf dem N100
+  aktiviert. Vier ruhende Arme ohne Ziele und vollständige Kollisionsdaten
+  vor und nach Umschalten. Modellkörper, Mesh-Prüfsummen, Kollisionspaare und
+  Hüllkugeln stimmen mit ROSmini überein. N100-Modellsignatur
+  `c3b777bdd1b266a861953f32feb3e062745ccbd55148fa30a95b6d6a0c673be9`,
+  Invocation `4255eed0d7344fa6a19b3befd1520608`. Gemessene Zyklusintervalle
+  im Stillstand im Median 49,99 ms vor und 50,01 ms nach dem Wechsel.
+  Kein Bewegungskommando. Rücksicherung in `tasks/measured-layout-cutover.TQJkucVv/`
+  der aktiven Runtime. Die Kollisionsmeldungen aus den Nullwerten lagen vor
+  dem Modellwechsel.
+- OAK4 und USB-OAK am 01.12. um etwa 10:19 AWST neu referenziert. Die USB-OAK
+  lieferte die aktuelle Kartonpose mit 4,74 mm maximalem Eckrest. OAK4
+  bestätigte die Lage im Gegenbild. Der eigenständige OAK4-Fit überschritt
+  die Einzelbildgrenze. N100-Vorabgleich der Program Library nach Abgleich
+  der drei PRO-Registrierungsdateien erfolgreich. Die äquivalente
+  180°-Kartonrepräsentation mit dem jeweils näheren Greifende bestand aus
+  den aktuellen vier Armstellungen parallel 35,43 s Hochanfahrt, 7,74 s
+  offene Einfahrt und 1,18 s für den 20-mm-Wiegehub. Neu geplant, keine
+  passende bestehende Bahn übernommen. Kein Ausführungsticket.
+  [Laufdaten](../../setup/tasks/measured-layout-n100-cutover-20261130/) · [Arbeitsprotokoll](work/measured-layout-n100-cutover-20261130.md).
+
 ## Inneres Kartonraster Richtung Tischspalt (PRO-Board-Stichprobe), 30.11.2026
 
 - Nach Nutzerwunsch und Codex-Übergabe [carton-grid-extension-gemini-20261130.md](work/carton-grid-extension-gemini-20261130.md)
