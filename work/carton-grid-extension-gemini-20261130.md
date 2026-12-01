@@ -38,3 +38,13 @@ Hardware-Leases.
    auch bei anderem Armstart verwendet werden.
 
 [Vorheriger Rastervergleich](../../../setup/tasks/carton-pro-frame-correction-20261130/shared-frame-and-catalog-check.json) · [Vorhandenes Raster](../../../setup/tasks/carton-trajectory-db-20261130/summary.json) · [Zellmodell-Audit](../../../setup/tasks/physical-cell-model-20261130/board-graph-candidate.json)
+
+Das [eingemessene Layout](../docs/physical_cell_offline.md) ist jetzt der
+Offline-Standard und berücksichtigt die Kamerastangen. Für die Neuberechnung
+Modellsignatur `3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`
+aus dem aktuellen Standardmodell verwenden. Gemischte Runs von früheren
+Signaturen neu prüfen. Die ungefähr 3°
+sind auf die U-Achse des Boards bezogen. Die rund 86,8° sind ein Winkel im
+alten Weltbezug. Der Wiegeprüfer prüft jede Auflage für sich und akzeptiert
+geneigte Platten. Qualifizierte Wiegehübe je Rasterpunkt mit `--weigh`
+separat nachweisen. Der gespeicherte reale Iststart besteht den Offline-Hub.

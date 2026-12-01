@@ -74,16 +74,37 @@ def test_changed_lift_is_rejected_before_reference_or_grasp(tmp_path,monkeypatch
     assert not calls
 
 
-@pytest.mark.parametrize('height,thickness,tilt,expected',[
-    (.00145,.003,0,True),(.010,.003,0,False),(.00145,.012,0,False),(.00145,.003,.05,False)])
-def test_marker_support_is_bounded_by_existing_shell_and_horizontal_plate(height,thickness,tilt,expected):
+@pytest.mark.parametrize('offset,thickness,relative_tilt,expected',[
+    (.00295,.003,0,True),(.010,.003,0,False),(.00295,.012,0,False),(.00295,.003,.05,False)])
+def test_marker_support_is_bounded_by_shell_and_parallel_to_local_plate(offset,thickness,relative_tilt,expected):
     import prepare_carton_weigh as planner
     import numpy as np
     from scipy.spatial.transform import Rotation
-    T=np.eye(4);T[2,3]=.9+height;T[:3,:3]=Rotation.from_euler('x',tilt).as_matrix()
-    top=planner.flat_support_top(T,np.array([.32,.24,thickness]),.9,.005)
+    table = np.eye(4)
+    table[:3, :3] = Rotation.from_euler('x', 5., degrees=True).as_matrix()
+    marker = table.copy()
+    marker[:3, 3] += table[:3, 2] * offset
+    marker[:3, :3] @= Rotation.from_euler('x', relative_tilt).as_matrix()
+    top=planner.thin_marker_offset(marker,np.array([.32,.24,thickness]),table,.005)
     assert (top is not None)==expected
-    if expected:assert top==pytest.approx(.00295)
+    if expected:assert top==pytest.approx(offset)
+
+
+def test_tilted_support_checks_only_carton_part_over_finite_plate():
+    import prepare_carton_weigh as planner
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    table = np.eye(4)
+    table[:3, :3] = Rotation.from_euler('y', 5., degrees=True).as_matrix()
+    face = np.array([[.40, 0., -.003], [.60, 0., -.013], [.40, .20, -.003]])
+    vertical = table[2, :3]
+    face[:, :2] += face[:, 2, None] * (vertical[:2] / vertical[2])
+    world_face = face @ table[:3, :3].T
+    assert planner.minimum_support_clearance([world_face], table, [.50, .50]) == pytest.approx(-.008)
+    assert planner.minimum_support_clearance([world_face], table, [.20, .50]) == float('inf')
+    dz = .008 / vertical[2]
+    assert planner.minimum_support_clearance([world_face + [0, 0, dz]], table, [.50, .50]) == pytest.approx(0.)
 
 
 @pytest.mark.parametrize('inner_knuckle_first',[False,True])

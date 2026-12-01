@@ -7,9 +7,7 @@ import tempfile
 
 import numpy as np
 from scipy.spatial.transform import Rotation
-import yaml
-
-from uwa_cell_description.configuration import default_layout_path
+from uwa_cell_description.configuration import default_layout_path, write_layout_reference
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.candidates import enumerate_candidates
 from uwa_cell_motion.common import ROBOT_IDS, config, dump, joint_names, nominal_state
@@ -21,14 +19,8 @@ def main():
     parser.add_argument('--output-dir', required=True)
     args = parser.parse_args(); out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=False)
-    path = default_layout_path().resolve(); layout = yaml.safe_load(path.read_text())
-    if 'base_layout' in layout:
-        profile = layout.get('calibration_profile')
-        layout = yaml.safe_load((path.parent/layout['base_layout']).read_text())
-        if profile: layout['calibration_profile'] = str((path.parent/profile).resolve())
-    elif layout.get('calibration_profile'):
-        layout['calibration_profile'] = str((path.parent/layout['calibration_profile']).resolve())
-    snapshot = out/'layout.yaml'; snapshot.write_text(yaml.safe_dump(layout, sort_keys=False))
+    snapshot = out/'layout.yaml'
+    write_layout_reference(default_layout_path(), snapshot)
     with tempfile.TemporaryDirectory(prefix='uwa-selection-demo-') as temporary:
         problem = Problem(temporary, config(), snapshot)
         (out/'model.urdf').write_text(problem.description)

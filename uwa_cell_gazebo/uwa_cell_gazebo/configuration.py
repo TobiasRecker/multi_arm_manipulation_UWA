@@ -21,6 +21,32 @@ def without_image_sensors(description):
     return ET.tostring(root,encoding='unicode')
 
 
+def add_camera_support_collisions(description, layout, inflation):
+    """Include the same fixed supports in Gazebo and offline collision models."""
+    from .overview import camera_keys, support_collision
+
+    root = ET.fromstring(description)
+    for camera in camera_keys(layout):
+        centre, radius, length = support_collision(layout, camera)
+        radius += inflation
+        name = f'{camera}_support_collision'
+        link = ET.SubElement(root, 'link', name=name)
+        geometry = ET.SubElement(ET.SubElement(link, 'collision'), 'geometry')
+        ET.SubElement(geometry, 'cylinder', radius=str(radius), length=str(length))
+        # Gazebo discards world-fixed links with no inertia during URDF import.
+        # The link remains fixed to the world, so this mass is never simulated as a load.
+        inertial = ET.SubElement(link, 'inertial')
+        ET.SubElement(inertial, 'mass', value='1')
+        transverse = (3 * radius**2 + length**2) / 12
+        ET.SubElement(inertial, 'inertia', ixx=str(transverse), iyy=str(transverse),
+                      izz=str(radius**2 / 2), ixy='0', ixz='0', iyz='0')
+        joint = ET.SubElement(root, 'joint', name=f'{name}_joint', type='fixed')
+        ET.SubElement(joint, 'parent', link='world')
+        ET.SubElement(joint, 'child', link=name)
+        ET.SubElement(joint, 'origin', xyz=' '.join(map(str, centre)))
+    return ET.tostring(root, encoding='unicode')
+
+
 def render_description(layout, directory, *, image_sensors=True):
     """Generate only temporary launch artifacts, never edit the source layout."""
     import xacro
@@ -39,5 +65,8 @@ def render_description(layout, directory, *, image_sensors=True):
     }).toxml()
     from uwa_cell_description.calibration_profile import apply_description
     description = apply_description(description, layout)
+    inflation = layout.get('physical_geometry', {}).get('camera_support_radial_inflation_m')
+    if inflation is not None:
+        description = add_camera_support_collisions(description, layout, inflation)
     if not image_sensors:description=without_image_sensors(description)
     return description, controllers_file

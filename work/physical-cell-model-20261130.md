@@ -16,3 +16,9 @@
   Richtung und Rasterpunkten gespeichert. Ablauf- und Geometrieumstellung
   stehen bis zur Prüfung der Tisch-/Umgebungsgeometrie aus. Kein Zugriff
   auf laufende Antigravity-Rechnungen, Kataloge oder die echte Zelle.
+- Nach Nutzerfrage zum Vorgehen: isoliertes Diagnose-URDF mit übernommener
+  rechter Basisrelation verifiziert. Abstand 1,400215 m; Board und Karton
+  schließen aus beiden rechten Basen. Kameradifferenz der Tischverbindung
+  rund 20,39 mm normal zur Boardfläche und 10,16 mm in der Ebene. Keine
+  Standard-, Hardware-, Fremdworkflow- oder Schutzänderung; eigene Dateien
+  und Arbeitsansprüche freigegeben.

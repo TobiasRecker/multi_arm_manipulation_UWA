@@ -1,10 +1,9 @@
 # UWA four-arm laboratory cell
 
-The installed fixed [ChArUco PRO boards](docs/pro_board_commissioning.md) use
-a separate physical-board definition. Their new frame-to-base registration
-is pending; nominal simulation and adopted historical base references remain.
-The [adapted automatic wrist acquisition](docs/automatic_pro_board_reference.md)
-retains existing optics and measures only the replacement board frames.
+The installed fixed [ChArUco PRO boards](docs/pro_board_commissioning.md) have
+registered frame-to-base measurements. The [shared cell layout](docs/physical_cell_offline.md)
+is the ROSmini default for Gazebo and offline planning, including the
+physical base relation, separate tabletop planes and camera support geometry.
 
 **Program library → [Object scan](docs/object_scan_library.md)** records OAK
 and wrist views, uses Gemini to propose grips and presentation views, and
@@ -161,16 +160,13 @@ See [two-camera carton perception and calibration](docs/carton_multiview.md).
 
 ROS 2 **Lyrical**, Ubuntu 26.04 and **Gazebo Jetty**. This repository models
 two tables carrying one UR5, one UR7e and two UR5e robots. It starts simulated
-hardware by default. The layout is provisional, not a calibrated digital twin.
+hardware by default. Table edges and camera support envelopes are approximate.
 Separate, explicit local hardware preparation is available in the UWA Arms app.
 
-Updated2026-11-18, the default model applies
-[hardware_20261118_base_fixed_v1](docs/applied_calibrations.md).
-All four measured robot base-to-board bindings, including left front, are
-fixed working references by explicit user adoption. Revisit them when an
-actual issue is observed. Existing wrist optics, factory kinematics and the
-previous OAK registration are preserved. The newly calculated OAK pose is
-saved separately as a candidate. The original nominal layout remains available.
+The default model applies the PRO wrist calibration and the four adopted
+base-to-board bindings, including left front. Factory kinematics and the two
+external camera references share the measured layout. The original nominal
+layout remains available for historical comparisons.
 The external camera stays world-fixed when a table moves. See
 [OAK adoption, frames and renderer limits](docs/oak_preliminary_adoption_2026-11-12.md).
 Named parking/capture joint references are saved without automatic execution.

@@ -129,8 +129,9 @@ def write_home_observations(path: Path, model_signature: str) -> None:
     })
 
 
-def write_synthetic_pose(path: Path, cx: float, cy: float, yaw_deg: float, dims_m, anchor_T) -> None:
-    T = pose_matrix(cx, cy, yaw_deg, dims_m)
+def write_synthetic_pose(path: Path, cx: float, cy: float, yaw_deg: float, dims_m, anchor_T,
+                         transform: list[list[float]] | None = None) -> None:
+    T = transform if transform is not None else pose_matrix(cx, cy, yaw_deg, dims_m)
     atomic_json(path, {
         "binding_kind": "synthetic_table_grid",
         "executable": False,
@@ -144,11 +145,15 @@ def write_synthetic_pose(path: Path, cx: float, cy: float, yaw_deg: float, dims_
 
 def run_planner(program: str, observations: Path, object_pose: Path, catalog: Path,
                 plan_out: Path, log_path: Path, path_budget_s: float | None = None,
+                weigh: bool = False, extra_env: dict | None = None,
                 timeout_s: int = 240) -> tuple[bool, float, dict | None, str | None]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = f"{REPO / 'uwa_cell_motion'}:{REPO / 'uwa_cell_tasks'}:{REPO / 'tools'}:{env.get('PYTHONPATH', '')}"
+    if extra_env:
+        env.update(extra_env)
+    env["PYTHONPATH"] = f"{REPO / 'uwa_cell_description'}:{REPO / 'uwa_cell_gazebo'}:{REPO / 'uwa_cell_motion'}:{REPO / 'uwa_cell_tasks'}:{REPO / 'tools'}:{env.get('PYTHONPATH', '')}"
     env["ROS_DOMAIN_ID"] = "74"
     env["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+    env["UWA_PROTECTION_BACKEND"] = "minimal"
     env["OPENBLAS_NUM_THREADS"] = "1"
     env["OMP_NUM_THREADS"] = "1"
     cmd = [
@@ -159,6 +164,8 @@ def run_planner(program: str, observations: Path, object_pose: Path, catalog: Pa
         "--trajectory-catalog", str(catalog),
         "--output", str(plan_out),
     ]
+    if weigh:
+        cmd.append("--weigh")
     if path_budget_s is not None:
         cmd.extend(["--path-budget-s", str(path_budget_s)])
     t0 = time.monotonic()
@@ -189,6 +196,11 @@ def inspect_plan(plan_dir: Path) -> dict:
     high_clear_mm = min(g["proof"]["min_clearance_m"] - g["proof"]["model_margin_m"] for g in high_groups) * 1000.0
     entry_clear_mm = min(g["proof"]["min_clearance_m"] - g["proof"]["model_margin_m"] for g in entry_groups) * 1000.0
     has_cert = all("reusable_high" in g.get("proof", {}) for g in high_groups) if parallel_high else False
+    weigh_path = plan_dir / "weigh-plan/proof.json"
+    weigh_verified = None
+    if weigh_path.is_file():
+        weigh_data = json.loads(weigh_path.read_text())
+        weigh_verified = weigh_data.get("success", True) is not False
     return {
         "parallel_high": parallel_high,
         "parallel_entry": parallel_entry,
@@ -200,29 +212,37 @@ def inspect_plan(plan_dir: Path) -> dict:
         "high_clearance_mm": round(high_clear_mm, 2),
         "entry_clearance_mm": round(entry_clear_mm, 2),
         "has_reusable_high_cert": has_cert,
+        "weigh_verified": weigh_verified,
         "model_signature": high["model_signature"],
     }
 
 
 def plan_grid_item(item, observations: Path, empty_catalog: Path, runs_root: Path,
-                   dims_m, anchor_T, path_budget_s: float | None) -> dict:
-    program, cx, cy, yaw_deg = item
-    run_id = f"{program}_{pose_tag(cx, cy, yaw_deg)}"
+                   dims_m, anchor_T, path_budget_s: float | None, weigh: bool = False,
+                   extra_env: dict | None = None) -> dict:
+    program, cx, cy, yaw_deg, meta = item
+    suffix = meta.get("tag") or pose_tag(cx, cy, yaw_deg)
+    run_id = f"{program}_{suffix}"
     run_dir = runs_root / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    pose_path = run_dir / "object-pose.json"
-    write_synthetic_pose(pose_path, cx, cy, yaw_deg, dims_m, anchor_T)
+    if meta.get("pose_file"):
+        pose_path = Path(meta["pose_file"]).resolve(strict=True)
+    else:
+        pose_path = run_dir / "object-pose.json"
+        write_synthetic_pose(pose_path, cx, cy, yaw_deg, dims_m, anchor_T,
+                             transform=meta.get("T_world_object"))
     plan_dir = run_dir / "plan"
     ok, elapsed, workflow, error = run_planner(
         program, observations, pose_path, empty_catalog, plan_dir, run_dir / "planner.log",
-        path_budget_s=path_budget_s,
+        path_budget_s=path_budget_s, weigh=weigh, extra_env=extra_env,
     )
     record = {
         "run_id": run_id,
         "run_dir": str(run_dir),
         "program": program,
-        "center_world_m": [cx, cy, TABLE_Z_M],
-        "yaw_deg": yaw_deg,
+        "center_world_m": [round(cx, 6), round(cy, 6), TABLE_Z_M],
+        "yaw_deg": round(yaw_deg, 3),
+        **({k: v for k, v in meta.items() if k not in {"tag", "T_world_object"}}),
         "success": ok,
         "planning_s": round(elapsed, 3),
         "error": error,
@@ -233,17 +253,25 @@ def plan_grid_item(item, observations: Path, empty_catalog: Path, runs_root: Pat
 
 
 def benchmark_pose(program: str, cx: float, cy: float, yaw_deg: float, observations: Path,
-                   db_catalog: Path, empty_catalog: Path, bench_root: Path, dims_m, anchor_T) -> dict:
-    tag = f"{program}_{pose_tag(cx, cy, yaw_deg)}"
+                   db_catalog: Path, empty_catalog: Path, bench_root: Path, dims_m, anchor_T,
+                   weigh: bool = False, meta: dict | None = None, extra_env: dict | None = None) -> dict:
+    meta = meta or {}
+    tag = f"{program}_{meta.get('tag') or pose_tag(cx, cy, yaw_deg)}"
     case_dir = bench_root / tag
     case_dir.mkdir(parents=True, exist_ok=True)
-    pose_path = case_dir / "object-pose.json"
-    write_synthetic_pose(pose_path, cx, cy, yaw_deg, dims_m, anchor_T)
+    if meta.get("pose_file"):
+        pose_path = Path(meta["pose_file"]).resolve(strict=True)
+    else:
+        pose_path = case_dir / "object-pose.json"
+        write_synthetic_pose(pose_path, cx, cy, yaw_deg, dims_m, anchor_T,
+                             transform=meta.get("T_world_object"))
     ok_db, t_db, wf_db, err_db = run_planner(
-        program, observations, pose_path, db_catalog, case_dir / "with-db", case_dir / "with-db.log"
+        program, observations, pose_path, db_catalog, case_dir / "with-db", case_dir / "with-db.log",
+        weigh=weigh, extra_env=extra_env,
     )
     ok_fresh, t_fresh, wf_fresh, err_fresh = run_planner(
-        program, observations, pose_path, empty_catalog, case_dir / "without-db", case_dir / "without-db.log"
+        program, observations, pose_path, empty_catalog, case_dir / "without-db", case_dir / "without-db.log",
+        weigh=weigh, extra_env=extra_env,
     )
     row = {
         "case": tag,
@@ -291,12 +319,33 @@ def main() -> int:
                         default=["carton-supported-simulation-v1", "carton-supported-weigh-v1"])
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--path-budget-s", type=float, default=None)
+    parser.add_argument("--poses-json", type=Path, default=None,
+                        help="Optional JSON file with 'grid' and optional 'benchmarks' pose lists")
+    parser.add_argument("--observations", type=Path, default=None,
+                        help="Optional recorded 4-arm observations JSON (defaults to UR-Home)")
+    parser.add_argument("--start-label", default="UR_HOME")
+    parser.add_argument("--weigh", action="store_true", help="Also verify the 20 mm weighing lift per pose")
+    parser.add_argument("--pro-offline-layout", action="store_true",
+                        help="Bind all phases to cell_layout_pro_offline.yaml via an isolated package prefix")
     parser.add_argument("--quick", action="store_true", help="Run a 2-pose smoke test per program")
     parser.add_argument("--skip-benchmark", action="store_true")
     args = parser.parse_args()
 
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
+
+    extra_env = {}
+    layout_label = "cell_layout_calibrated.yaml"
+    if args.pro_offline_layout:
+        from prepare_carton_pro_offline import PRO_LAYOUT, isolated_prefix
+        prefix = out / "model-prefix"
+        isolated_prefix(prefix)
+        ament = os.pathsep.join((str(prefix), os.environ.get("AMENT_PREFIX_PATH", "")))
+        os.environ["AMENT_PREFIX_PATH"] = ament
+        extra_env["AMENT_PREFIX_PATH"] = ament
+        sys.path.insert(0, str(REPO / "uwa_cell_description"))
+        sys.path.insert(0, str(REPO / "uwa_cell_gazebo"))
+        layout_label = str(PRO_LAYOUT.relative_to(REPO))
 
     # Load model anchor & dimensions once
     from uwa_cell_gazebo.charuco_views import Chain
@@ -313,8 +362,11 @@ def main() -> int:
     for program in args.programs:
         cached_recipe(DEFAULT_ASSET, CONFIG, INVENTORY, load_program(program), recipe_cache)
 
-    observations = out / "home-observations.json"
-    write_home_observations(observations, probe_model.signature)
+    if args.observations is not None:
+        observations = args.observations.resolve(strict=True)
+    else:
+        observations = out / "home-observations.json"
+        write_home_observations(observations, probe_model.signature)
 
     empty_catalog = out / "empty-catalog"
     empty_catalog.mkdir()
@@ -322,9 +374,23 @@ def main() -> int:
     runs_root = out / "grid-runs"
     runs_root.mkdir()
 
-    grid = DEFAULT_GRID[:2] if args.quick else DEFAULT_GRID
-    items = [(program, cx, cy, yaw) for program in args.programs for cx, cy, yaw in grid]
-    print(f"Planning {len(items)} grid poses across {len(args.programs)} program(s) with {args.workers} workers...",
+    pose_spec = json.loads(args.poses_json.read_text()) if args.poses_json else None
+    if pose_spec is not None:
+        grid = [(float(row["x"]), float(row["y"]), float(row["yaw_deg"]),
+                 {k: v for k, v in row.items() if k not in {"x", "y", "yaw_deg"}})
+                for row in pose_spec["grid"]]
+        bench_spec = [(float(row["x"]), float(row["y"]), float(row["yaw_deg"]),
+                       {k: v for k, v in row.items() if k not in {"x", "y", "yaw_deg"}})
+                      for row in pose_spec.get("benchmarks", ())]
+    else:
+        raw_grid = DEFAULT_GRID[:2] if args.quick else DEFAULT_GRID
+        grid = [(cx, cy, yaw, {}) for cx, cy, yaw in raw_grid]
+        raw_bench = DEFAULT_BENCHMARK_POSES[:2] if args.quick else DEFAULT_BENCHMARK_POSES
+        bench_spec = [(cx, cy, yaw, {}) for cx, cy, yaw in raw_bench]
+
+    items = [(program, cx, cy, yaw, meta) for program in args.programs for cx, cy, yaw, meta in grid]
+    print(f"Planning {len(items)} grid poses across {len(args.programs)} program(s) with {args.workers} workers "
+          f"(layout={layout_label}, model={probe_model.signature[:12]}, start={args.start_label}, weigh={args.weigh})...",
           flush=True)
 
     results = []
@@ -332,14 +398,14 @@ def main() -> int:
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         futures = {
             pool.submit(plan_grid_item, item, observations, empty_catalog, runs_root,
-                        dims_m, anchor_T, args.path_budget_s): item
+                        dims_m, anchor_T, args.path_budget_s, args.weigh, extra_env): item
             for item in items
         }
         for done_count, future in enumerate(as_completed(futures), start=1):
             rec = future.result()
             results.append(rec)
             status = "PASS" if rec["success"] else "FAIL"
-            extra = (f"parallel={rec['parallel_high']}/{rec['parallel_entry']} "
+            extra = (f"parallel={rec['parallel_high']}/{rec['parallel_entry']} weigh={rec.get('weigh_verified')} "
                      f"dur={rec['total_duration_s']}s clear={rec['high_clearance_mm']}/{rec['entry_clearance_mm']}mm"
                      if rec["success"] else f"err={rec['error']}")
             print(f"[{done_count:02d}/{len(items):02d}] {status} {rec['run_id']} ({rec['planning_s']}s) {extra}",
@@ -371,17 +437,17 @@ def main() -> int:
     }
 
     benchmarks = []
-    if not args.skip_benchmark and admitted:
+    if not args.skip_benchmark and admitted and bench_spec:
         bench_root = out / "benchmark"
         bench_root.mkdir()
-        bench_poses = DEFAULT_BENCHMARK_POSES[:2] if args.quick else DEFAULT_BENCHMARK_POSES
-        bench_items = [(program, cx, cy, yaw) for program in args.programs for cx, cy, yaw in bench_poses]
+        bench_items = [(program, cx, cy, yaw, meta) for program in args.programs for cx, cy, yaw, meta in bench_spec]
         print(f"\nBenchmarking {len(bench_items)} unseen shifted poses (with DB vs fresh)...", flush=True)
         with ThreadPoolExecutor(max_workers=max(1, min(args.workers, 2))) as pool:
             futures = {
                 pool.submit(benchmark_pose, program, cx, cy, yaw, observations,
-                            db_catalog, empty_catalog, bench_root, dims_m, anchor_T): (program, cx, cy, yaw)
-                for program, cx, cy, yaw in bench_items
+                            db_catalog, empty_catalog, bench_root, dims_m, anchor_T,
+                            args.weigh, meta, extra_env): (program, cx, cy, yaw)
+                for program, cx, cy, yaw, meta in bench_items
             }
             for done_count, future in enumerate(as_completed(futures), start=1):
                 brow = future.result()
@@ -394,9 +460,12 @@ def main() -> int:
 
     summary = {
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "layout": layout_label,
         "model_signature": probe_model.signature,
-        "start_posture": "UR_HOME",
-        "start_q": UR_HOME_Q,
+        "start_posture": args.start_label,
+        "observations_path": str(observations),
+        "weigh_enabled": args.weigh,
+        "poses_json": str(args.poses_json.resolve()) if args.poses_json else None,
         "programs": args.programs,
         "catalog_path": str(db_catalog),
         "total_elapsed_s": round(time.monotonic() - t_start, 2),

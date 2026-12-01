@@ -23,7 +23,6 @@ CELL = REPO.relative_to(WORKSPACE)
 PROGRAM = "carton-supported-v1"
 WEIGH_PROGRAM = "carton-supported-weigh-v1"
 CAMERA_PROGRAM = "oak4-camera-calibration-v1"
-INTRINSICS = Path("setup/calibration/oak_capture_proposal_20261118/calibration_candidate_v1/oak_pose_candidate.json")
 LIVE_PROFILE = CELL / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"
 RECIPE_CACHE = WORKSPACE / "setup/skill_library/carton-recipes"
 CHECKER_PREFIX = WORKSPACE / "setup/skill_library/n100-checker"
@@ -45,15 +44,9 @@ N100_WORKSPACE = """set -e
 test "$(hostname)" = miniminiPC
 cd "$HOME/uwa-ur-runtime"
 """
-DEMO_PHOTO = WORKSPACE / "setup/oak4/photos/20261119-132416-standard-a0bac111"
-DEMO_REFERENCE = WORKSPACE / "setup/tasks/carton_grasp_20261119/registration/object-pose.json"
-DEMO_MODEL = WORKSPACE / "setup/tasks/carton_grasp_20261119/recipe/hardware.urdf"
-DEMO_OBSERVATIONS = WORKSPACE / (
-    "setup/tasks/carton_new_pose_20261119/n100-evidence/setup/tasks/"
-    "carton_new_pose_20261119/cycle/snapshot/observations.json"
-)
+DEMO_REGISTRATION = WORKSPACE / "setup/tasks/physical-cell-model-20261130/verified-pro-layout"
+DEMO_OBSERVATIONS = WORKSPACE / "setup/tasks/carton-pre-motion-continuation-20261130/observations-before-plan.json"
 DEMO_WRISTS = WORKSPACE / "setup/tasks/carton_grasp_20261118_wrist01"
-DEMO_ROI = (2400, 2850, 5000, 5050)
 DRAWING_REPLAY = WORKSPACE / "setup/tasks/carton-air-demo-20261126/input-cache01"
 
 
@@ -117,18 +110,18 @@ def offline_tool(script, *args, checker_prefix=None):
 
 def run_demo(program, progress, *, trajectory_catalog=None):
     out = progress.output
-    progress.update("oak_registration", "Fitting the carton pose from the recorded native OAK4 image.")
+    progress.update("oak_registration", "Loading the checked carton pose from the recorded USB OAK image.")
     registration = out / "registration"
-    command = offline_tool(
-        "register_carton_from_oak.py", "--image", DEMO_PHOTO / "standard.png",
-        "--metadata", DEMO_PHOTO / "metadata.json", "--intrinsics", WORKSPACE / INTRINSICS,
-        "--description", DEMO_MODEL, "--camera-reference-pose", DEMO_REFERENCE,
-        "--roi", *DEMO_ROI, "--face-roi", *DEMO_ROI, "--planar-texture", "--output", registration,
-    )
-    logged_command(command, out / "oak-registration.log", 120)
-    pose = load_json(registration / "registration.json")
-    if pose.get("success") is not True:
-        raise ValueError("OAK4 registration did not confirm the carton pose.")
+    recorded_pose = DEMO_REGISTRATION / "carton-near-side.offline-pose.json"
+    pose = load_json(recorded_pose)
+    evidence = DEMO_REGISTRATION / "carton-registered"
+    fit = load_json(evidence / "registration.json")
+    if fit.get("success") is not True:
+        raise ValueError("The recorded USB OAK image has no checked carton pose.")
+    registration.mkdir()
+    write_session(registration / "registration.json", dict(fit, source="recorded USB OAK carton fit",
+                  T_world_object=pose["T_world_object_candidate"], object_pose=str(recorded_pose)))
+    shutil.copyfile(evidence / "pose-preview.jpg", registration / "pose-preview.jpg")
 
     progress.update("offline_plan", "Preparing and checking the approach from recorded arm observations.")
     plan = out / "plan"
@@ -136,7 +129,7 @@ def run_demo(program, progress, *, trajectory_catalog=None):
         "run_carton_cycle.py", "--plan-only")
     command = offline_tool(
         *planner, "--program", program,
-        "--observations", DEMO_OBSERVATIONS, "--object-pose", registration / "object-pose.json",
+        "--observations", DEMO_OBSERVATIONS, "--object-pose", recorded_pose,
         "--output", plan,
     )
     logged_command(command, out / "offline-plan.log", 240)
@@ -156,11 +149,11 @@ def run_demo(program, progress, *, trajectory_catalog=None):
     command = offline_tool("check_carton_wrist.py", "--fixture-dir", DEMO_WRISTS, "--output", wrist)
     logged_command(command, out / "wrist-diagnostic.log", 90)
     diagnostic = load_json(wrist / "result.json")
-    position = ", ".join(f"{row[3]:.3f}" for row in pose["T_world_object"][:3])
+    position = ", ".join(f"{row[3]:.3f}" for row in pose["T_world_object_candidate"][:3])
     wrist_summary = ", ".join(f"{camera.replace('_', ' ').title()}: {value['status'].replace('_', ' ')}"
                               for camera, value in diagnostic["arms"].items())
     return {
-        "pose": f"OAK4 fit at ({position}) m in world coordinates · {pose['board_corners']} board corners",
+        "pose": f"Recorded USB OAK fit at ({position}) m in world coordinates",
         "plan": f"{'Parallel approach' if parallel else 'Grouped approach'} · {timing:.1f} s nominal motion",
         "wrist": f"Separate recorded images · {wrist_summary} · operator review required",
         "artifacts": {

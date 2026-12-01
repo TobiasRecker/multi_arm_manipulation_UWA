@@ -1,14 +1,9 @@
 # Produktivübernahme weigh-v1-Datenbank + Zero-ALIGN-Fix & simulation-v1-Datenbank
 
-- Agent: Antigravity, 30.11.2026, 16:25 AWST (Australia/Perth). Status: in Arbeit.
-- Auftrag (Nutzerfreigabe 30.11.2026):
-  1. Die 15 geprüften parallelen `carton-supported-weigh-v1`-Trajektorien (aus `setup/tasks/carton-trajectory-db-20261130/`) zusätzlich zu den 2 bestehenden realen Läufen in `setup/tasks/uwa_program_library/trajectory-catalog/` übernehmen.
-  2. Zero-`ALIGN`-Fix in `tools/run_carton_open_entry.py` (bei `entry_inward_shift_m = 0.0` ein 0-s-`ALIGN`-Segment sauber überspringen) inkl. Unit-Test; N100-Prüferabgleich separat prüfen.
-  3. 22-Posen-Datenbank + 6-Posen-Benchmark für `carton-supported-simulation-v1` offline erzeugen (`setup/tasks/carton-trajectory-sim-db-20261130/`) und geprüfte Parallel-Trajektorien in den Produktivkatalog übernehmen.
-- Betroffene Dateien/Bereiche:
-  - `tools/run_carton_open_entry.py`
-  - `uwa_cell_tasks/test/test_carton_open_entry.py`
-  - `setup/tasks/uwa_program_library/trajectory-catalog/`
-  - `setup/tasks/carton-trajectory-db-20261130/` (Re-Zertifizierung auf finalen Prüferhash)
-  - `setup/tasks/carton-trajectory-sim-db-20261130/`
-- Geplante Dienstneustarts / Hardwareaktionen: keine; N100-Schutzprogramm und Hardware unberührt.
+- Agent: Antigravity, 30.11.2026, 16:50 AWST (Australia/Perth). Status: **abgeschlossen** — alle betroffenen Dateien und Ressourcen ausdrücklich freigegeben.
+- Durchgeführte Arbeiten:
+  - `tools/run_carton_open_entry.py`: `reviewed_entry_parts()` ergänzt (überspringt 0-rad-`ALIGN`-Segmente `≤ 1e-9 rad` mit Stetigkeitsprüfung am Übergang); Test in `uwa_cell_tasks/test/test_carton_open_entry.py` ergänzt; 22/22 gezielte Tests bestanden.
+  - Atomare Synchronisation von `tools/run_carton_open_entry.py` (`05dc89ea…`) mit Sicherungskopie (`tasks/zero-align-entry-20261130/run_carton_open_entry.py.bak`, alt `7e425dc9…`) in aktive N100-Runtime `ros-joint.t7QsG7Bj`; `checker_identity`-Vergleich ROSmini (`n100-checker`) vs. N100 bitgenau bestanden (`2be41883…`, `diff_keys=[]`). Kein Dienstneustart, Schutzprogramm unverändert.
+  - 22-Posen-Datenbank + 6-Posen-Benchmark für `carton-supported-simulation-v1` unter `setup/tasks/carton-trajectory-sim-db-20261130/` erzeugt (20/22 parallel bestanden, 6/6 `REUSED 1:1`, 77,6–85,1 % Fahrzeit übernommen, 1,56×–1,72× schneller, 52°-Pose durch DB gerettet).
+  - Produktivkatalog `setup/tasks/uwa_program_library/trajectory-catalog/` befüllt: `carton-supported-weigh-v1` 17/17 (`2 real_executed` + `15 offline_qualified` re-zertifiziert), `carton-supported-simulation-v1` 20/20 (`20 offline_qualified`).
+- Ergebnisse in `HANDOVER.md` eingetragen; alle Dateien/Ressourcen freigegeben.

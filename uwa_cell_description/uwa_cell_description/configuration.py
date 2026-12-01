@@ -32,6 +32,19 @@ def nominal_layout_path():
     return default_layout_path().with_name('cell_layout.yaml')
 
 
+def write_layout_reference(source, destination):
+    """Copy layout selection with paths resolved at the location of the source."""
+    source = Path(source).resolve()
+    layout = yaml.safe_load(source.read_text())
+    for key in ('base_layout', 'calibration_profile', 'physical_geometry'):
+        if layout.get(key):
+            layout[key] = str((source.parent / layout[key]).resolve())
+    for robot in layout.get('robots', {}).values():
+        if robot.get('kinematics_file'):
+            robot['kinematics_file'] = str((source.parent / Path(robot['kinematics_file']).expanduser()).resolve())
+    Path(destination).write_text(yaml.safe_dump(layout, sort_keys=False))
+
+
 def number(value, label, positive=False):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f'{label} must be a number')
@@ -52,8 +65,9 @@ def load_layout(path=None):
     if not isinstance(data, dict):
         raise ValueError('Layout must be a YAML mapping')
     profile_path = data.get('calibration_profile')
+    geometry_path = data.get('physical_geometry')
     if 'base_layout' in data:
-        if set(data) - {'base_layout', 'calibration_profile', 'external_camera_pair'}:
+        if set(data) - {'base_layout', 'calibration_profile', 'external_camera_pair', 'physical_geometry'}:
             raise ValueError('A calibrated layout references its base; edit geometry in the base layout')
         camera_pair = data.get('external_camera_pair')
         base_path = (path.parent / data['base_layout']).resolve()
@@ -64,8 +78,23 @@ def load_layout(path=None):
             raise ValueError('Nested layout inheritance is not supported')
         if profile_path:
             profile_path = str((path.parent / profile_path).resolve())
+        if geometry_path:
+            geometry_path = (path.parent / geometry_path).resolve()
         path = base_path
     data = deepcopy(data)
+    if isinstance(geometry_path, (str, Path)):
+        from .physical_geometry import load_reference
+        geometry_path = path.parent / geometry_path
+        geometry, charuco = load_reference(geometry_path)
+        data['charuco'] = charuco
+        data['physical_geometry'] = geometry
+    if geometry := data.get('physical_geometry'):
+        if 'camera_support_radial_inflation_m' in geometry:
+            geometry['camera_support_radial_inflation_m'] = number(
+                geometry['camera_support_radial_inflation_m'], 'camera support radial inflation', positive=True)
+        data['external_camera_pair'] = geometry['external_camera_pair']
+        for side, dimensions in geometry['table_dimensions_m'].items():
+            data['tables'][side].update({key: dimensions[key] for key in ('width', 'length')})
     if set(data.get('tables', {})) != {'left', 'right'}:
         raise ValueError('Layout must define the left and right tables')
     if set(data.get('robots', {})) != set(ROBOT_IDS):
@@ -98,7 +127,7 @@ def load_layout(path=None):
         table = data['tables'][robot['table']]
         if (abs(robot['mount_xyz'][0]) > table['width'] / 2 or
                 abs(robot['mount_xyz'][1]) > table['length'] / 2 or
-                robot['mount_xyz'][2] < 0):
+                (not geometry and robot['mount_xyz'][2] < 0)):
             raise ValueError(f'{robot_id}: mounting centre is outside its tabletop')
         calibration = robot.get('kinematics_file')
         if calibration:
@@ -183,7 +212,7 @@ def load_layout(path=None):
         table = data['tables'][table_id]
         if (abs(board['center_xyz'][0]) + (width*c+height*s)/2 > table['width']/2 or
                 abs(board['center_xyz'][1]) + (width*s+height*c)/2 > table['length']/2 or
-                board['center_xyz'][2] < charuco['thickness']):
+                board['center_xyz'][2] < charuco['thickness'] - 1e-10):
             raise ValueError(f'{table_id}: ChArUco board is outside or below its tabletop')
     data['charuco'] = charuco
     scan = {**SCAN_DEFAULTS, **data.get('scan', {})}
@@ -224,6 +253,9 @@ def load_layout(path=None):
             profile_path = path.parent / profile_path
         data = apply_layout(data, load_profile(profile_path))
         data['calibration_profile'] = str(profile_path.resolve())
+    if geometry:
+        from .physical_geometry import apply_layout as apply_physical_layout
+        apply_physical_layout(data)
     return data
 
 

@@ -14,7 +14,7 @@ import yaml
 from .configuration import default_layout_path, nominal_layout_path, load_layout, number, vector
 from .charuco import table_board_transform
 from uwa_cell_description.overview_profile import R_SENSOR_OPTICAL
-from .overview_visuals import append_sdf_visuals
+from .overview_visuals import append_sdf_visuals, camera_and_tripod, left_rod_mount
 
 MODEL = 'uwa_oak_overview'
 FRAME = 'oak_overview_rgb_optical_frame'
@@ -121,6 +121,29 @@ def transforms(cfg):
     optical = sensor.copy()
     optical[:3, :3] = sensor[:3, :3] @ np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])
     return sensor, optical
+
+
+def support_collision(layout, camera):
+    """Use the existing camera mount model for the axis of its collision cylinder."""
+    cfg = camera_config(layout, camera)
+    sensor, _ = transforms(cfg)
+    if camera == 'oak_usb':
+        parts = left_rod_mount(sensor, cfg['mount_tabletop'])
+        rod = parts[-1]
+        bottom = parts[2].pose[2, 3]
+        top = parts[0].pose[2, 3]
+    else:
+        parts = {part.name: part for part in camera_and_tripod(sensor)}
+        rod = parts['centre_column']
+        bottom = rod.pose[2, 3] - rod.size[1] / 2
+        top = parts['quick_release_plate'].pose[2, 3]
+    # Keep the enlarged post out of the optical head, including when the
+    # tilted mount pivot is higher than the calibrated RGB centre.
+    top = min(top, sensor[2, 3] - .025)
+    if top <= bottom:
+        raise ValueError(f'{camera}: camera support must be below the camera')
+    centre = [*rod.pose[:2, 3], (bottom + top) / 2]
+    return centre, rod.size[0], top - bottom
 
 
 def intrinsic(cfg):

@@ -1,5 +1,162 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Inneres Kartonraster Richtung Tischspalt (PRO-Board-Stichprobe), 30.11.2026
+
+- Nach Nutzerwunsch und Codex-Übergabe [carton-grid-extension-gemini-20261130.md](work/carton-grid-extension-gemini-20261130.md)
+  [build_carton_trajectory_db.py](tools/build_carton_trajectory_db.py) um `--poses-json`,
+  `--weigh`, `--observations` und `--start-label` erweitert und die innere PRO-Board-Stichprobe
+  Richtung Tischspalt (+V, kleineres U) im aktuellen Offline-Modell (`1,350 m` nominaler
+  Basisabstand, `model_signature 151dfe08…`) als separaten Kandidatenkatalog unter
+  `setup/tasks/carton-inner-grid-20261130/` gerechnet (Produktivkatalog bewusst unverändert,
+  bis das physische `1,400 m`-Gesamtmodell samt Tischkanten bestätigt ist).
+- **Rasterabdeckung (14 Posen je Programm, inkl. Wiegehub `--weigh`, ab UR-Home):**
+  `U ∈ {140, 190, 240} mm` × `V ∈ {530, 590, 650, 710} mm` bei `Yaw = 86,8°` (reale
+  Kartonausrichtung, inkl. 3 Brückenposen bei `V = 530 mm` zum bisherigen Raster bei
+  `V ≈ 469 mm`) plus `±10°` am Mittelpunkt `(U = 190 mm, V = 650 mm)`:
+  - **`carton-supported-weigh-v1`:** **14/14 bestanden** (alle `weigh-plan/proof.json`
+    gültig), **13/14 vollständig parallel** (`43,8–52,0 s`, Einfahrt-Reserve
+    `123,5–127,8 mm`); nur die Extrem-Ecke `(U = 240 mm, V = 710 mm)` fiel auf seriell
+    (`76,2 s`) zurück.
+  - **`carton-supported-simulation-v1`:** **11/14 vollständig parallel** (`66,4–71,2 s`,
+    Einfahrt-Reserve `149,7–153,3 mm`, alle `weigh-plan/proof.json` gültig). **3/14**
+    scheiterten an der echten 40-mm-Nachbararmgrenze `left_front/right_front` im
+    `+1`-Ellenbogenzweig (`(140, 650)` mit `32,6 mm`, `(190, 710)` mit `29,5 mm`,
+    `(140, 710)` ohne Pfad).
+  - **Tischrand-/Auflagehinweis:** Alle `V ≥ 590 mm`-Posen (inkl. der realen Lage
+    `U = 192,1 mm, V = 648,2 mm`, Welt `(0,040; +0,114) m`) überragen im nominalen
+    `1,350 m`-Weltlayout die nominale rechte Innenkante (`X = 0,0955 m`) rechnerisch
+    um `179–299 mm` Richtung Tischspalt (Modellabweichung vs. physischer Aufbau;
+    in `inner-grid-poses.json` je Punkt protokolliert).
+- **Benchmark an 4 ungesehenen inneren Posen inkl. realer Kartonlage `(U = 192, V = 648)`:**
+  - `carton-supported-weigh-v1`: **4/4 `REUSED 1:1`** (**77,9–81,8 %** Fahrzeit),
+    Planung + Wiegehub von **40,0–44,5 s** auf **14,5–14,9 s** (**2,77×–3,07×** schneller;
+    reale Lage `81,8 %`, `42,1 s → 14,6 s`, **2,88×**).
+  - `carton-supported-simulation-v1`: **4/4 `REUSED 1:1`** (**85,9–88,8 %** Fahrzeit),
+    Planung + Wiegehub von **55,9–57,1 s** auf **14,8–15,9 s** (**3,55×–3,78×** schneller;
+    reale Lage `88,8 %`, `55,9 s → 14,8 s`, **3,78×**).
+- **Getrennte Prüfung ab gespeichertem Iststart (`observations-before-plan.json`):**
+  Unter `setup/tasks/carton-inner-grid-20261130/recorded-start/` bestanden beide
+  Programme direkt an der realen Kartonlage `(U = 192,1 mm, V = 648,2 mm)` parallel
+  inkl. Wiegehub (`weigh-v1` `45,6 s`, `simulation-v1` `68,3 s`), getrennt von den
+  `UR_HOME`-Kandidaten abgelegt.
+- Reine Offline-Rechnung; keine Hardware-, Kamera-, N100- oder Produktivkatalogänderung.
+  [Home-Auswertung](../../setup/tasks/carton-inner-grid-20261130/home-start/summary.json) · [Iststart-Prüfung](../../setup/tasks/carton-inner-grid-20261130/recorded-start/summary.json) · [Arbeitsprotokoll](work/carton-inner-grid-extension-20261130.md).
+
+## Produktivübernahme Trajektorien-Datenbank, Zero-ALIGN-Fix & `simulation-v1`-Datenbank, 30.11.2026
+
+- **Zero-`ALIGN`-Fix & N100-Prüferabgleich:** In [run_carton_open_entry.py](tools/run_carton_open_entry.py)
+  `reviewed_entry_parts()` ergänzt, das bei `entry_inward_shift_m = 0.0` ein 0-rad-`ALIGN`-Segment
+  (`≤ 1e-9 rad` mit Stetigkeitsprüfung am Übergang) auslässt statt mit `Zero entry primitive`
+  abzubrechen. 22/22 gezielte Tests bestanden (`test_carton_open_entry.py`,
+  `test_carton_trajectory_catalog.py`, `test_carton_approach_reuse.py`,
+  `test_carton_library_reuse.py`).
+  Datei atomar mit Sicherungskopie (`tasks/zero-align-entry-20261130/run_carton_open_entry.py.bak`)
+  in die aktive N100-Runtime `ros-joint.t7QsG7Bj` übernommen (kein Dienstneustart,
+  Schutzprogramm unverändert). `checker_identity` auf ROSmini (mit `n100-checker`-Präfix)
+  und N100 stimmt bitgenau überein (`2be41883…`, `diff_keys=[]`).
+- **`carton-supported-simulation-v1` (22-Posen-Raster + Benchmark):** Offline-Durchlauf
+  unter `setup/tasks/carton-trajectory-sim-db-20261130/` (ab UR-Home, `0,1 rad/s`,
+  `83,33 mm/s` TCP, `model_signature 151dfe08…`):
+  - **20/22** Rasterposen mit simultaner paralleler Anfahrt + Einfahrt bestanden
+    (`10/10` bei `90°`, `5/5` bei `120°`, `3/5` bei `60°`, `1/1` bei `45°`, `1/1` bei `135°`;
+    Fahrzeit `57,1–71,3 s`, Einfahrt-Reserve `144–153 mm`). `1/22` seriell (`(0,54; 0; 60°)`),
+    `1/22` fehlgeschlagen (`(0,42; 0,12; 60°)` an Controller-Zeitauflösung).
+  - **Benchmark an 6 ungesehenen verschobenen Posen:** **6/6** sofort `REUSED 1:1`,
+    **77,6–85,1 %** Fahrzeit übernommen, Offline-Planung **11,8–13,5 s** gegenüber
+    **20,0–20,9 s** (**1,56×–1,72×** schneller). Bei `(0,41; 0,01) m, 52°` scheiterte
+    die direkte Neuplanung (`prepare_high`), während die Datenbank die Pose mit
+    **85,1 % `REUSED 1:1`** in **13,49 s** erfolgreich löste.
+- **Produktivkatalog aktualisiert** (`setup/tasks/uwa_program_library/trajectory-catalog/`):
+  - `carton-supported-weigh-v1`: **17 `high` / 17 `entry`** (`2 real_executed` `7d124f9a…`
+    & `7004b3c7…` erhalten + `15 offline_qualified` aus `carton-trajectory-db-20261130`,
+    re-zertifiziert auf den neuen Prüferhash).
+  - `carton-supported-simulation-v1`: **20 `high` / 20 `entry`** (`20 offline_qualified`
+    aus `carton-trajectory-sim-db-20261130`).
+- Keine Hardware-/Roboterbewegung, kein Dienstneustart, kein Eingriff ins N100-Schutzprogramm.
+  [Auswertung `simulation-v1`](../../setup/tasks/carton-trajectory-sim-db-20261130/summary.json) · [Arbeitsprotokoll](work/carton-db-promotion-sim-20261130.md).
+
+## Eingemessenes Standardlayout auf ROSmini und geneigte Auflagen, 30.11.2026
+
+- `cell_layout_calibrated.yaml` ist der gemeinsame Standard für neue
+  Gazebo-/RViz-Modelle und ROSmini-Offlineplanung. Die Library-Demo verwendet
+  die zur Geometrie passende gespeicherte USB-OAK-Kartonpose und den
+  zugehörigen Armstart. `cell_layout_pro_offline.yaml` ist ein Alias.
+  Die Historie bleibt versionsgebunden. Die offline geplanten Wege gehören
+  zur neuen Modellversion und brauchen für reale Fahrten ein dazu passendes
+  Ausführungs- und Schutzmodell.
+- Tische dienen beim Kartongriff als untere Arbeitsgrenze. Der Spalt und
+  beide getrennten Auflagen bleiben modelliert. Tischkanten sind vorerst
+  Bildschätzungen. Zwei feste Kollisionszylinder bilden USB-OAK-Stange und
+  OAK4-Mittelsäule samt Bereich unter den Halterungen ab. Ihre Achsen kommen
+  aus den vorhandenen Montagemodellen. Radiuszugabe 40 mm, beide Oberkanten
+  25 mm unterhalb der RGB-Referenz. Die Zylinder wurden auch nach Gazebos URDF-zu-SDF-
+  Konvertierung verifiziert. Das mobile Board war eine temporäre Messhilfe.
+- Die Greifpunkte bleiben an der gemessenen Kartonpose gebunden. Der
+  Offline-Hubprüfer bestimmt die vertikale Trennung an jedem überlappten
+  Tisch und an bündigen dünnen Markerplatten separat. Geneigte und
+  höhenversetzte Flächen sind zulässig. Die Haut und die bisherige Hülle
+  werden unabhängig freigegeben. Für die anfängliche Auflageprüfung wird
+  ein Modell-/Poseversatz bis 1 mm berücksichtigt. Der Archivfall bestand
+  Hochanfahrt, offene Einfahrt und 20-mm-Hub. Die Flächenrechnung wurde
+  zusätzlich mit 5° geprüft. 59 gezielte Offline-Tests bestanden.
+- Das Schutzmodell wurde lokal als Mock-Datei exportiert. Gerätezugriffe,
+  reale Bewegungen und Umschalten der aktiven N100-Laufzeit stehen außerhalb
+  dieses Nachweises. Der aktive Schutz benötigt für die zusätzlichen
+  Kollisionskörper die gesonderte Nutzerfreigabe wegen möglicher Rechenzeit.
+  [Modellabgleich](../../setup/tasks/measured-layout-and-tilted-support-20261130/verification.json) · [Library-Demo](../../setup/tasks/measured-layout-and-tilted-support-20261130/library-demo-final/progress.json) · [Archiv-Hub](../../setup/tasks/measured-layout-and-tilted-support-20261130/archived-carton-final/weigh-plan/proof.json) · [Bedienung](docs/physical_cell_offline.md).
+
+## Erster Kandidat des eingemessenen Zelllayouts, 30.11.2026
+
+Der Nutzer hat die Übernahme der eingemessenen Sockelrelation und die
+gemeinsame Geometrie für Simulation und Offlineplanung freigegeben. Das
+mobile PRO-Board lag für die Zweikameraaufnahme auf beiden Seiten des
+Tischspalts. Aus seiner Neigung ergeben sich lokal links ungefähr
+0,64 mm (USB-OAK über 131 mm) beziehungsweise 1,74 mm (OAK4 über 145 mm)
+Höhenzunahme. Die Rechnung setzt flachen Kontakt auf beiden Seiten voraus.
+Alle drei USB-Boardfits waren unter 2 px. OAK4 rechts lag bei 2,259 px und
+dient hier nur zur Diagnose. Die frühere Differenz von 10,13 mm ist die
+V-Komponente zwischen zwei Schätzungen quer zum Spalt in der Boardebene.
+
+`cell_layout_pro_offline.yaml` verknüpft die vier übernommenen
+Basisanbindungen mit der USB-Relation zwischen den festen PRO-Boards und
+den Kamerareferenzen. Abstand der rechten Sockel 1,400215 m. Die Tischkanten
+sind Bildschätzungen. Stärke, Beine und Boden sind weiterhin Näherungen.
+Feste Gegenstände vor der Verwendung im realen Betrieb vermessen. Der
+statische Vergleich von Gazebo- und Offlineplanungsmodell bestätigt alle
+Basen, Tischoberflächen und Boards bis zur numerischen Toleranz. Das
+Standardlayout der aktiven Program Library und der N100-Schutzstand sind
+unverändert.
+
+Die aufgezeichnete Kartonszene mit damaligem Armstart besteht Hochanfahrt
+und offene Einfahrt jeweils mit beiden rechten Armen gleichzeitig. Der
+separate Offline-Ablauf ohne Wiegen wurde vollständig vorbereitet
+(45,504 s geplante Fahrzeit, null ausgeführte Bewegung). Der
+Wiegehub wird vom vorhandenen Offlineprüfer abgelehnt, weil er exakt
+waagerechte, koplanare Platten voraussetzt. Die rechte Platte liegt im
+Messmodell um rund 0,44° gegen die bisherige Welt-Z-Achse geneigt. Der
+archivierte Karton ragt im Bild über den Spalt. Die Auflage muss vor einer
+Hubqualifikation physisch zugeordnet werden. Die gezielte Testsuite hat
+67 bestandene und in der Gegenprobe mit unverändertem Lader dieselben
+drei fehlgeschlagenen Alttests.
+[Bedienung](docs/physical_cell_offline.md) · [Messbefund](../../setup/tasks/physical-cell-model-20261130/table-bridge-usb-measurement.json) · [Modellvergleich](../../setup/tasks/physical-cell-model-20261130/verified-pro-layout/verification.json) · [Anfahrt und Einfahrt](../../setup/tasks/physical-cell-model-20261130/archived-carton-pro-entry/plan/workflow.json) · [Ergebnis mit Wiegehub](../../setup/tasks/physical-cell-model-20261130/archived-carton-pro-plan/plan/workflow.json).
+
+## Frühere Offline-Diagnose für die rechte Basisrelation, 30.11.2026
+
+Isoliertes Diagnose-URDF aus dem verwendeten Kartonmodell erzeugt. Anker
+ist die vorhandene rechte vordere Basis. `right_rear_base_joint` verwendet
+die volle übernommene eingemessene Transformation, nicht bloß einen
+Abstandswert. Basisabstand im Kandidaten 1,400215 m, vorher 1,350000 m.
+Board- und Kartontransformation schließen über beide rechte Basen bis zur
+numerischen Toleranz. Tisch- und Hindernisgeometrie darin noch ungeprüft.
+
+Die Zweikamera-Differenz der Verbindung der beiden Tischboards zerfällt im
+rechten Boardframe in rund −0,69 mm auf U, +10,13 mm auf V und +20,39 mm
+normal zur Musterfläche. Die gemessene Relation innerhalb des rechten
+Armspaars ist davon unabhängig. Nächster unabhängiger Abgleich an der
+realen Zelle: relative Höhe und Spaltbreite an beiden Enden des Tischspalts
+sowie Tischkanten relativ zu den Boards. Kein Standard-/N100-Wechsel.
+[Diagnoseprüfung](../../setup/tasks/physical-cell-model-20261130/right-pair-only-verification.json)
+
 ## Hardwaregeometrie als Quelle für Simulation und Offlineplanung, 30.11.2026
 
 Nutzer stellt klar: Simulation und Offlineplanung dienen ausschließlich

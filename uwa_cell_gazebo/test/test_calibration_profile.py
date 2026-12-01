@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from uwa_cell_gazebo.calibration_profile import load_profile
+from uwa_cell_description.configuration import default_layout_path, write_layout_reference
 from uwa_cell_gazebo.configuration import load_layout, nominal_layout_path, render_description
 from uwa_cell_gazebo.charuco_views import Chain
 
@@ -29,18 +30,24 @@ def test_user_fixed_base_bindings_include_left_front_without_changing_optics(tmp
     assert source['passed'] is False  # Historical measurement remains unchanged.
 
 
-def test_measured_model_preserves_world_anchors_and_housing(tmp_path):
+def test_default_model_renders_measured_world_anchors_and_preserves_housing(tmp_path):
     nominal = load_layout(nominal_layout_path())
     measured = load_layout()
     raw = render_description(nominal, tmp_path)[0]
     calibrated = render_description(measured, tmp_path)[0]
-    assert nominal['tables'] == measured['tables']
+    geometry = measured['physical_geometry']
+    for section, suffix in (('T_world_base', '_base_link'), ('T_world_board', '_charuco'),
+                            ('T_world_table_top', '_table_top')):
+        for name, pose in geometry[section].items():
+            np.testing.assert_allclose(Chain(calibrated, 'world', name+suffix).forward({}), pose, atol=1e-10)
+    bases = geometry['T_world_base']
+    distance = np.linalg.norm(np.asarray(bases['right_rear'])[:3, 3] - np.asarray(bases['right_front'])[:3, 3])
+    assert distance == pytest.approx(1.400215, abs=1e-6)
+    snapshot = tmp_path/'snapshot.yaml'
+    write_layout_reference(default_layout_path(), snapshot)
+    assert load_layout(snapshot) == measured
     for rid in nominal['robots']:
-        for key in ('mount_xyz', 'mount_rpy', 'initial_positions'):
-            assert nominal['robots'][rid][key] == measured['robots'][rid][key]
-        for suffix in ('base_link',):
-            np.testing.assert_allclose(Chain(raw, 'world', rid+'_'+suffix).forward({}),
-                                       Chain(calibrated, 'world', rid+'_'+suffix).forward({}))
+        assert nominal['robots'][rid]['initial_positions'] == measured['robots'][rid]['initial_positions']
         for suffix in ('wrist_camera_link', 'robotiq_85_base_link'):
             np.testing.assert_allclose(Chain(raw, rid+'_tool0', rid+'_'+suffix).forward({}),
                                        Chain(calibrated, rid+'_tool0', rid+'_'+suffix).forward({}))
@@ -49,10 +56,25 @@ def test_measured_model_preserves_world_anchors_and_housing(tmp_path):
         np.testing.assert_allclose(Chain(calibrated, rid+'_tool0',
             rid+'_wrist_camera_optical_frame').forward({}), arm['fit']['T_tool0_camera'], atol=1e-12)
         np.testing.assert_allclose(Chain(calibrated, rid+'_base_link',
-            rid+'_measured_board_frame').forward({}), arm['fit']['T_base_board'], atol=1e-12)
+            rid+'_measured_board_frame').forward({}), arm['base_binding']['T_base_board'], atol=1e-12)
     front = measured['calibration']['robots']['right_front']
     assert front['quality_status']['handeye'] == 'operator_accepted_below_threshold'
     assert front['fit']['passed'] is False
+
+
+def test_camera_support_collision_matches_mount_and_stays_below_camera(tmp_path):
+    from uwa_cell_gazebo.overview import camera_config, camera_keys, support_collision
+
+    layout = load_layout()
+    model, _ = render_description(layout, tmp_path, image_sensors=False)
+    root = ET.fromstring(model)
+    for camera in camera_keys(layout):
+        name = camera + '_support_collision'
+        centre = Chain(model, 'world', name).forward({})[:3, 3]
+        cylinder = root.find(f"link[@name='{name}']/collision/geometry/cylinder")
+        _, radius, _ = support_collision(layout, camera)
+        assert float(cylinder.get('radius')) == pytest.approx(radius + .04)
+        assert camera_config(layout, camera)['xyz'][2] - centre[2] - float(cylinder.get('length')) / 2 >= .025 - 1e-9
 
 
 def test_intrinsics_and_sensor_frame_match_measured_optical_frame(tmp_path):

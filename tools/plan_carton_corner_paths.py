@@ -8,7 +8,7 @@ import time
 
 import yaml
 
-from uwa_cell_description.configuration import default_layout_path
+from uwa_cell_description.configuration import default_layout_path, write_layout_reference
 from uwa_cell_motion.common import ROBOT_IDS, config, dump
 from uwa_cell_motion.carton_paths import (CartonProblem, corner_targets, diagnose_parallel,
                                         independent_paths, pose_goal, upright_start)
@@ -26,11 +26,7 @@ def main():
                         help='Offline geometry policy; stopping reserves remain separate diagnostics')
     args=parser.parse_args()
     out=Path(args.output_dir).resolve();out.mkdir(parents=True,exist_ok=False)
-    path=Path(args.layout or default_layout_path()).resolve();layout=yaml.safe_load(path.read_text())
-    profile=layout.get('calibration_profile')
-    if 'base_layout' in layout:layout=yaml.safe_load((path.parent/layout['base_layout']).read_text())
-    if profile:layout['calibration_profile']=str((path.parent/profile).resolve())
-    (out/'layout.yaml').write_text(yaml.safe_dump(layout,sort_keys=False))
+    write_layout_reference(args.layout or default_layout_path(), out/'layout.yaml')
     cfg=config(args.config);(out/'motion.yaml').write_text(yaml.safe_dump(cfg,sort_keys=False))
     with tempfile.TemporaryDirectory(prefix='uwa-carton-paths-') as d:
         p=CartonProblem(d,cfg,out/'layout.yaml',endpoint_policy=args.endpoint_policy);(out/'model.urdf').write_text(p.description)

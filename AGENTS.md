@@ -11,6 +11,12 @@
   und Bahnnachweise führen. Gespeicherte Bahnen bei geänderter Geometrie
   auf Eignung und aktuellen Nachweis prüfen. Für die Übernahme in den aktiven
   N100-Schutz gelten dessen getrennte Genehmigung und Betriebsprüfung.
+- Für den aktuellen Kartonablauf ist die Tischoberfläche der untere
+  Arbeitsbereich. Unter Tischhöhe liegende Griffe sind vorerst nicht geplant.
+  Die gemessene Kartonpose bestimmt die Greifpunkte. Beim Hub geneigte und
+  unterschiedlich hohe Auflagen geometrisch prüfen. Kamerastangen unterhalb
+  der Kameras aus der vorhandenen Montagegeometrie ableiten und im Offline-
+  und Simulationsmodell rund 40 mm radial aufschlagen.
 
 ## Planungsstart aus ruhender Szene, Nutzerkorrektur 30.11.2026
 

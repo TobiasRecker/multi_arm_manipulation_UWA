@@ -163,6 +163,7 @@ def cache_inputs(asset, config_path, inventory, program):
         share = Path(get_package_share_directory(package))
         for directory in ("config", "urdf", "meshes"):
             paths.update(path for path in (share / directory).rglob("*", recurse_symlinks=True) if path.is_file())
+    layout = load_layout()
     for module in (
         "match_ur_hardware.profiles", "uwa_cell_tasks.scene", "uwa_cell_description.configuration",
         "uwa_cell_description.calibration_profile", "uwa_cell_description.overview_profile",
@@ -171,11 +172,15 @@ def cache_inputs(asset, config_path, inventory, program):
         "uwa_cell_control.view_geometry", "uwa_cell_control.parallel_scan", "uwa_cell_calibration.model",
     ):
         paths.add(Path(find_spec(module).origin))
+    if layout.get("physical_geometry"):
+        for module in ("uwa_cell_description.physical_geometry", "uwa_cell_gazebo.overview",
+                       "uwa_cell_gazebo.overview_visuals"):
+            paths.add(Path(find_spec(module).origin))
     for module in ("xacro", "yaml"):
         paths.update(Path(find_spec(module).origin).parent.glob("*.py"))
     return {
         "files": {str(path.absolute()): file_sha(path) for path in sorted(paths)},
-        "layout": load_layout(),
+        "layout": layout,
         "program": program,
         "versions": [sys.version, numpy.__version__, scipy.__version__, cv2.__version__],
     }
