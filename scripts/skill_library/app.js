@@ -1,12 +1,18 @@
+import { cellRoute, leaveCellView, renderCellView } from "./cell-registry.js";
+
 const content = document.querySelector("#content");
 const main = document.querySelector("main");
 const navigation = document.querySelector("#program-navigation");
 const assetNavigation = document.querySelector("#asset-navigation");
+const cellNavigation = document.querySelector("#cell-navigation");
 const assetNavGroup = document.querySelector("#asset-nav-group");
 const programNavToggle = document.querySelector("#program-nav-toggle");
 const assetNavToggle = document.querySelector("#asset-nav-toggle");
+const cellNavToggle = document.querySelector("#cell-nav-toggle");
 const programSubnav = document.querySelector("#program-subnav");
 const assetSubnav = document.querySelector("#asset-subnav");
+const cellSubnav = document.querySelector("#cell-subnav");
+const cellInputBadge = document.querySelector("#cell-input-badge");
 let scanUI;
 const cameraProgramId = "oak4-camera-calibration-v1";
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
@@ -41,7 +47,8 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  nav: { programsOpen: true, assetsOpen: false },
+  cellInputCount: 0,
+  nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
 
 function element(tag, className, text) {
@@ -767,23 +774,40 @@ function updateStatus() {
 function renderSidebar() {
   const program = selectedProgram();
   const scan = scanUI?.scanRoute(window.location.hash);
+  const cell = cellRoute(window.location.hash);
   const inAssets = scan?.kind === "assets" || scan?.kind === "session";
   const inProgramScan = scan?.kind === "program";
+  const inCell = Boolean(cell);
 
   if (assetNavGroup) assetNavGroup.hidden = !scanUI;
 
-  if (inAssets) {
+  if (inCell) {
     navigation.removeAttribute("aria-current");
+    assetNavigation.removeAttribute("aria-current");
+    cellNavigation?.setAttribute("aria-current", cell.section === "overview" ? "page" : "location");
+  } else if (inAssets) {
+    navigation.removeAttribute("aria-current");
+    cellNavigation?.removeAttribute("aria-current");
     assetNavigation.setAttribute("aria-current", scan.kind === "assets" ? "page" : "location");
   } else {
     navigation.setAttribute("aria-current", program || inProgramScan ? "location" : "page");
     assetNavigation.removeAttribute("aria-current");
+    cellNavigation?.removeAttribute("aria-current");
   }
 
   programNavToggle.setAttribute("aria-expanded", String(state.nav.programsOpen));
   programSubnav.hidden = !state.nav.programsOpen;
   assetNavToggle.setAttribute("aria-expanded", String(state.nav.assetsOpen));
   assetSubnav.hidden = !state.nav.assetsOpen;
+  if (cellNavToggle && cellSubnav) {
+    cellNavToggle.setAttribute("aria-expanded", String(state.nav.cellOpen));
+    cellSubnav.hidden = !state.nav.cellOpen;
+  }
+  if (cellInputBadge) {
+    cellInputBadge.hidden = state.cellInputCount <= 0;
+    cellInputBadge.textContent = String(state.cellInputCount);
+    cellInputBadge.title = `${state.cellInputCount} agent(s) need input`;
+  }
 
   const orderedPrograms = groupedPrograms(state.programs).flatMap(group => group.programs);
   const programItems = [];
@@ -840,6 +864,23 @@ function renderSidebar() {
     assetItems.push(newScanItem);
   }
   assetSubnav.replaceChildren(...assetItems);
+
+  if (cellSubnav) {
+    const cellLinks = [
+      ["#cell", "Overview & revisions", cell?.section === "overview"],
+      ["#cell/assets", "Asset compatibility", cell?.section === "assets"],
+      ["#cell/programs", "Program compatibility", cell?.section === "programs"],
+    ];
+    const cellItems = cellLinks.map(([href, label, active]) => {
+      const li = element("li");
+      const a = link(href, "nav-sublink", "");
+      a.append(element("span", "nav-sublink-label", label));
+      if (active) a.setAttribute("aria-current", "page");
+      li.append(a);
+      return li;
+    });
+    cellSubnav.replaceChildren(...cellItems);
+  }
 }
 
 function updateLibraryBanner() {
@@ -909,14 +950,35 @@ async function loadAssets() {
   }
 }
 
+async function loadCellSummary() {
+  try {
+    const result = await request("/api/cell");
+    state.cellInputCount = Number(result.needs_input_count || 0);
+    renderSidebar();
+  } catch {
+    // Cell summary badge is best-effort when browsing other views.
+  }
+}
+
 function render(syncNav = false) {
   const program = selectedProgram();
   const scan = scanUI?.scanRoute(window.location.hash);
+  const cell = cellRoute(window.location.hash);
   if (syncNav) {
-    if (scan?.kind === "assets" || scan?.kind === "session") state.nav.assetsOpen = true;
+    if (cell) state.nav.cellOpen = true;
+    else if (scan?.kind === "assets" || scan?.kind === "session") state.nav.assetsOpen = true;
     else state.nav.programsOpen = true;
   }
   renderSidebar();
+  if (cell) {
+    scanUI?.leaveScanView();
+    renderCellView(content, cell, request, summary => {
+      state.cellInputCount = Number(summary?.needs_input_count || 0);
+      renderSidebar();
+    });
+    return;
+  }
+  leaveCellView();
   if (scan) {
     scanUI.renderScanView(content, scan, request, assets => {
       state.assets = Array.isArray(assets) ? assets : [];
@@ -1035,6 +1097,7 @@ async function loadCatalog() {
     state.loading = false;
     render(true);
     if (scanUI && !state.assetsLoaded) loadAssets();
+    loadCellSummary();
     poll();
   }
 }
@@ -1048,6 +1111,22 @@ assetNavToggle.addEventListener("click", () => {
   state.nav.assetsOpen = !state.nav.assetsOpen;
   if (state.nav.assetsOpen && scanUI && !state.assetsLoaded) loadAssets();
   renderSidebar();
+});
+
+cellNavToggle?.addEventListener("click", () => {
+  state.nav.cellOpen = !state.nav.cellOpen;
+  renderSidebar();
+});
+
+cellNavigation?.addEventListener("click", event => {
+  const onCellRoot = window.location.hash === "#cell";
+  if (onCellRoot) {
+    event.preventDefault();
+    state.nav.cellOpen = !state.nav.cellOpen;
+    renderSidebar();
+  } else {
+    state.nav.cellOpen = true;
+  }
 });
 
 navigation.addEventListener("click", event => {

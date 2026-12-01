@@ -1,5 +1,28 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Cell Registry, Git-Worktree-Update und N100-TODO-Ablage, Nutzerentscheidung 01.12.2026
+
+- Die Weboberfläche unter `scripts/skill_library_server.py` enthält neben
+  *Program library* und *Asset Library* die Ansicht **Cell Registry** (`#cell`)
+  zur Anzeige der aktiven Zellrevision, Kalibrierhistorie, Asset- und
+  Programmkompatibilität sowie des lesenden N100-Statusvergleichs.
+- **Berechtigungen & Git-Rücknahme:** Prüf-/Update-Agenten der Cell Registry
+  starten mit **Gemini 4 Hydrogen (Low)** (`agy acp`), dürfen bei Bedarf
+  selbstständig oder per Bedienerklick auf ein stärkeres Modell eskalieren und
+  dürfen Asset-Manifeste/Tests im Repo direkt aktualisieren – ausschließlich
+  über einen isolierten Git-Worktree (`cell-registry/<asset>-<id>`) mit
+  selektivem Commit auf dem Hauptstand (ohne Überschreiben fremder uncommitteter
+  Dateien) und direkter Ein-Klick-Revert-Möglichkeit (`git revert --no-edit`).
+- **Offene Forschungsdaten:** Der Nutzer hat ausdrücklich bestätigt, dass dem
+  Cell-Registry-Agenten alle benötigten Projekt-/Assetdaten übergeben werden
+  dürfen (öffentlich geförderte, offene Forschung).
+- **N100-Schutz bleibt geschützt:** Cell-Registry-Agenten dürfen niemals
+  `setup/n100/`, Schutz-/Treiber-/Sicherheitsdateien oder durch aktive
+  `work/*.md` beanspruchte Dateien ändern. N100-Verbesserungsvorschläge werden
+  ausschließlich als TODO-Einträge in
+  [`docs/n100_protection_todos.md`](docs/n100_protection_todos.md) abgelegt
+  und bei der nächsten genehmigten Überarbeitung des N100-Schutzes gesichtet.
+
 ## Versionsbindung für laufende Program-Library-Aufgaben, 01.12.2026
 
 - Aufgabenquellen und Modelle eines laufenden, nach Prüfsumme gebundenen

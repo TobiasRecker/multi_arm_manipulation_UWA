@@ -1,10 +1,67 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten & `right_table_mount`), 01.12.2026
+
+- **Altbestand nicht weiter konform:** Audit von `setup/tasks/house_drill_home_20261120_01/run05` und `carton-air-demo-20261126/qualified-result05` gegen das eingemessene Zellmodell (`3f1960812ef0…`) ergab `~50,1–50,8 mm` Halter-Schließfehler, `12,7–17,3 mm` Stiftabweichung und veraltete Kartonmaße (`404 × 342 × 163 mm`).
+- **Neues 1:1-Paket erstellt (`setup/tasks/carton-drawing-1to1-20261201/`):**
+  - **Konfiguration & Planer:** `tools/plan_carton_drawing_1to1.py`, `uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml`, Erweiterungen in `uwa_cell_tasks` (`core.py`, `operating.py`, `scene.py`, `runtime.py`, `box_drawing.py`, `contact_drawing.py`, rückwärtskompatibel per Opt-in).
+  - **Reales Setup:** `left_rear` (UR7e) führt den Stift mit `pen_grasp_v1`-CAD (`adapter-1.stl`, `adapter-2.stl`, `21 mm` Schaft, Spitze `283,5 mm` entlang `tool0 +Z`, geeignet für ersten Trockenlauf ohne Stift und anschließende Fahrt mit Stift); `right_front` & `right_rear` halten den vermessenen Karton (`440 × 342,5 × 180 mm` nominal / `440 × 345 × 180 mm` Kollisionshülle, Start auf `right_charuco_plate`); `left_front` bleibt geparkt (`max_delta = 2,66e-15 rad`).
+  - **Reine 3-Flächen-Zeichenfolge (ohne Bohrpunkte):** `y_max`-Kreis (`r = 25 mm`) -> `z_min` (*Haus vom Nikolaus* + Bodenkreis `r = 25 mm`) -> `y_min`-Kreis (`r = 25 mm`) -> koordinierte Rückführung -> `set_down`.
+  - **Neue rechte Tischbefestigung (`right_table_mount`) als Hindernis integriert:** `uwa_cell_tasks/scene.py:right_table_mount_obstacles` & `tools/task_obstacles.py` zerlegen `assembly.dae` konservativ in `task_obstacle_right_table_clamp_and_board` (`15 mm` Zuschlag) und `task_obstacle_right_table_tube` (`40 mm` radial / `100 mm` oben) für Planung, FCL und Gazebo.
+- **Verifikation:**
+  - Unabhängige Prüfung über `hardware_0p1/` (`0,1 rad/s`, `1/12 m/s`, `0,2 rad/s²`): `30` Phasen, `378,238 s` Dauer, min. Nachbarabstand `75,299 mm` (`>= 40 mm`), max. Griffschließfehler `0,000008 mm`, Stiftspitzenfehler `0,0 mm`, Spitzen `0,098799 rad/s`, `0,191665 rad/s²`, `0,063339 m/s`, `model_signature = 3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`, `executable: false`.
+  - `pytest` (`42 passed in 0.79s`), `prepare_scene` + `ContactDrawing.compile` (`30` Trajektorien at `1,0 rad/s`, `compile_max_marker_err_mm = 0,0`) und Headless-`gz sim -s -r --iterations 5` bestanden.
+  - [Dokumentation](docs/carton_air_demo.md) · [Arbeitsprotokoll (freigegeben)](work/carton-drawing-sim-to-real-20261201.md).
+
+## Cell Registry im Webserver umgesetzt, 01.12.2026
+
+- **Neuer Hauptbereich Cell Registry (`#cell`, `#cell/assets`, `#cell/programs`)**
+  im lokalen Webserver (`scripts/skill_library_server.py`,
+  `scripts/skill_library/cell-registry.js`, `app.js`, `index.html`,
+  `styles.css`) neben *Program library* und *Asset Library*:
+  - **Zellrevisionen & Diffs (`tools/cell_registry.py`):** Zeigt die aktive
+    Revisions-ID (`62f58770b02a`), aktives Kalibrierprofil
+    (`hardware_20261130_pro_optics_v1`), ROSmini-`model_signature`
+    (`3f1960812ef0…`), `checker_identity` (`2be418838343…`), URDF-Einbau von
+    `right_table_mount`, Git-`HEAD`, die Kalibrierhistorie mit konkreten
+    Änderungen gegenüber dem Vorgängerprofil sowie aktuelle Git-Commits.
+  - **Lesender N100-Abgleich & TODO-Ablage:** Manueller Button *Refresh N100
+    status* (`POST /api/cell/n100/refresh`) liest die N100-Schutzsignatur
+    rein lesend über `protection.sh status --mode hardware` (oder zeigt
+    Snapshot-Cache); offene Vorschläge erscheinen aus
+    `docs/n100_protection_todos.md`.
+  - **Asset- & Programmkompatibilität:** Prüft alle 6 Repo-Assets unter
+    `uwa_cell_description/assets/` (SHA-256, Anchor-Frames, Abgleich gegen
+    `physical_dimensions.json`, URDF/Layout-Bindung) sowie alle
+    *Object-Scan*-Entwürfe und `trajectory-catalog/index.json`.
+  - **Automatisierte Prüf-/Update-Agenten (`tools/cell_registry_agent.py`):**
+    Start per *Check / Update*, startet mit **Gemini 4 Hydrogen (Low)** via
+    `agy acp` in einem isolierten Git-Worktree (`cell-registry/<asset>-<id>`),
+    unterstützt automatische und manuelle Eskalation an **Gemini 4 Hydrogen
+    (High)** (bzw. das stärkste verfügbare Modell), hebt offene Rückfragen
+    kontraststark als `Input needed` hervor (inkl. Sidebar-Zähler-Badge und
+    Chat-Popup) und schützt `setup/n100/`, Sicherheitsdateien sowie durch
+    andere aktive `work/*.md` beanspruchte Dateien. Saubere Änderungen werden
+    selektiv committet und lassen sich per Button (*Revert Git commit*) oder
+    `git revert --no-edit` direkt zurückrollen.
+- **Prüfnachweise:**
+  - `pytest` (17 Tests bestanden in 3,02 s: `test_cell_registry.py`,
+    `test_skill_library_media.py`, `test_object_scan_library.py`,
+    `test_carton_library_reuse.py`).
+  - `node --check` für `app.js`, `object-scan.js`, `cell-registry.js` bestanden.
+  - Headless Google Chrome auf isoliertem Server (`2560×1440` und `1280×900`,
+    `#cell` und `#cell/assets`): Layout, Kontrast, KPI-Karten, Revisionsliste,
+    Asset-Matrix und `Input needed`-Hervorhebung visuell geprüft.
+  - Hinweis: Eine bereits vor der Änderung geöffnete `UWA Robot Power`-Sitzung
+    lädt die neuen Serverrouten nach Neustart von `UWA Robot Power` bzw. des
+    Library-Servers. [Dokumentation](docs/cell_registry.md) ·
+    [Arbeitsprotokoll](work/cell-registry-20261201.md).
+
 ## Beschleunigung von Return to Home, Kamera-Kalibrierung, Pen Grasp und Multi-Camera, 01.12.2026
 
 - Auf Nutzerfreigabe (Punkte 1–6) ohne Berührung von C++-Schutzkern, UR-Treibern, `0,1 rad/s`-Tempo oder `checker_identity()` umgesetzt:
   - `tools/lightweight_hardware_model.py`: gecachter URDF/SRDF/Signatur-Kontext (`0,676 s` kalt, `0,037 s` warm vs. `1,303 s` `HardwareProblem` auf ROSmini; identische `signature`, `binding`, `model_identity` und `mesh_sha256`), genutzt in `run_return_home.py`, `execute_return_home.py`, `observe_calibration_start.py`, `execute_pen_grasp.py` und `execute_calibration_observation_motion.py`.
-  - Return to Home: `observe()`, `strategy()` und OAK4-Start laufen parallel; `phase-*.json` kommt via `PHASE_RESULT_JSON` ohne Extra-`cat`-SSH; `prepare_return_home.py` teilt `carry`- und `release_model`; unbeladenes Return to Home nutzt `local_unloaded` ohne Hydrogen.
+  - Return to Home: `observe()`, `strategy()` (nur für manuelle Objekte) und OAK4-Start laufen parallel; `phase-*.json` kommt via `PHASE_RESULT_JSON` ohne Extra-`cat`-SSH; `prepare_return_home.py` teilt `carry`- und `release_model`; unbeladenes Return to Home (`local_unloaded`) und bekannte In-Place-Kartons (`local_recorded_carton`, Nutzerfreigabe 01.12.2026) überspringen Hydrogen (`test_return_home.py`: 26 bestanden in 0,76 s).
   - Kamera-Kalibrierung (`run_carton_program.py`): OAK4 und OAK Pro kalibrieren parallel; sekundäre Session wird erst nach erfolgreichem OAK4-Abschluss veröffentlicht.
   - Pen Grasp & Multi-Camera (`run_pen_program.py`, `run_multi_camera_program.py`): `observe()` und `capture()` parallel, `speed_percent` im `snapshot.json`, `os.link` und gebündelte Uploads.
 - Verifiziert mit **132 Unit-Tests (3,55 s)** und Offline-Benchmark auf `1b60c74a` (`prepare_return_home.py` **19,290 s** statt 36,92 s bei identischen Routen und Dauern). [Arbeitsprotokoll](work/return-home-pen-calibration-speedup-20261201.md).
@@ -143,6 +200,17 @@
   [Arbeitsprotokoll](work/carton-rgbd-retry-20261201.md).
 
 ## Return to Home nach dem Karton-Wiegehub, 01.12.2026
+
+- Erneuter Lauf nach dem bestätigten Hub von 15:20 AWST erfolgreich.
+  Freigaben für Öffnen, Rückzug und Home einzeln erfolgt. Beide
+  rechten Greifer um 15:34:07 AWST offen bestätigt, beide Arme um
+  15:40:48 AWST gemeinsam zurückgezogen und um 15:41:38 AWST parallel
+  direkt in Home. Aktuelle Ablage auf der ursprünglichen Greifstelle,
+  nominaler Fallspalt 19,9 mm. Tatsächliche Homeabweichung beider Arme
+  unter 0,07 mrad. 42 gezielte Tests für Return to Home und Wiegeablauf
+  bestanden. Der Library-Runner wiederholt nach einem ROS-Discovery-Timeout
+  nur die lesende Statusabfrage einmal. Versionsregel für laufende
+  Program-Library-Aufgaben in AGENTS.md. [Programmlauf](../../setup/tasks/uwa_program_library/b3b583e1f4e7472284429067e8ea8050/progress.json).
 
 - Der Lauf mit der ursprünglichen Ablage endete um 12:11 AWST erfolgreich.
   Beim späteren Kartongriff wurde um 14:49 AWST das Schließen bestätigt.

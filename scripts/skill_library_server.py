@@ -12,12 +12,15 @@ import shutil
 import subprocess
 import sys
 from threading import Thread
+from urllib.parse import unquote
 from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from carton_camera_session import validate_session
+from cell_registry import CellRegistry
+from cell_registry_agent import CellRegistryAgentManager
 from run_carton_program import live_inputs, CAMERA_PROGRAM, DRAWING_REPLAY
 from run_multi_camera_program import PROGRAM as MULTI_CAMERA_PROGRAM
 from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availability
@@ -36,6 +39,7 @@ STATIC = {
     "/app.js": (ROOT / "scripts/skill_library/app.js", "text/javascript; charset=utf-8"),
     "/object-scan.js": (ROOT / "scripts/skill_library/object-scan.js", "text/javascript; charset=utf-8"),
     "/scan-textures.js": (ROOT / "scripts/skill_library/scan-textures.js", "text/javascript; charset=utf-8"),
+    "/cell-registry.js": (ROOT / "scripts/skill_library/cell-registry.js", "text/javascript; charset=utf-8"),
     "/assets/carton.png": (ROOT / "output/images/carton_in_virtual_cell.png", "image/png"),
     "/assets/carton-grasp.mp4": (ROOT / "output/videos/carton_grasp_preview.mp4", "video/mp4"),
     "/assets/carton-grasp-poster.jpg": (ROOT / "output/images/carton_grasp_poster.jpg", "image/jpeg"),
@@ -119,6 +123,10 @@ class Runs:
         self.live_config = live_config
         self.directory.mkdir(parents=True, exist_ok=True)
         self.scans = Scans(self.directory / 'object-scans', self.directory)
+        self.cell = CellRegistry(self.directory / 'cell-registry', self.directory,
+                                 repo=ROOT, workspace=WORKSPACE, live_config=self.live_config)
+        self.cell_agent = CellRegistryAgentManager(self.cell)
+        self.cell.agent_manager = self.cell_agent
 
     def camera_status(self):
         try:
@@ -412,6 +420,14 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, {'assets': self.server.runs.scans.assets()})
         elif self.path == '/api/scans':
             self.json(200, {'scans': self.server.runs.scans.list()})
+        elif self.path == '/api/cell':
+            self.json(200, self.server.runs.cell.overview())
+        elif self.path.startswith('/api/cell/jobs/'):
+            job_id = self.path.removeprefix('/api/cell/jobs/')
+            try:
+                self.json(200, self.server.runs.cell_agent.get_job(job_id))
+            except FileNotFoundError:
+                self.json(404, {"error": "Agent job not found."})
         elif self.path.startswith('/api/scans/'):
             self.scan_get()
         elif self.path.startswith("/api/runs/"):
@@ -456,14 +472,19 @@ class Handler(BaseHTTPRequestHandler):
             self.json(403, {"error": "Start programs from the local library page."})
             return
         is_scan = self.path == '/api/scans' or self.path.startswith('/api/scans/')
-        if self.path != "/api/runs" and not is_scan:
+        is_cell = self.path.startswith('/api/cell/')
+        if self.path != "/api/runs" and not is_scan and not is_cell:
             self.json(404, {"error": "Page not found."})
             return
         try:
+            max_bytes = 16384 if is_cell else 8192
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
-                raise ValueError("Expected a JSON request of at most 8192 bytes.")
+            if not 0 < length <= max_bytes or self.headers.get_content_type() != "application/json":
+                raise ValueError(f"Expected a JSON request of at most {max_bytes} bytes.")
             payload = json.loads(self.rfile.read(length))
+            if is_cell:
+                self.cell_post(payload)
+                return
             if is_scan:
                 self.scan_post(payload)
                 return
@@ -494,6 +515,45 @@ class Handler(BaseHTTPRequestHandler):
             self.json(404, {'error': 'Scan or scan action not found.'})
         else:
             self.json(202 if asynchronous else 200, scan)
+
+    def cell_post(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Expected a JSON object.")
+        cell = self.server.runs.cell
+        agent = self.server.runs.cell_agent
+        try:
+            if self.path == '/api/cell/n100/refresh':
+                self.json(200, cell.refresh_n100_status())
+                return
+            if self.path.startswith('/api/cell/assets/') and self.path.endswith('/check'):
+                raw_id = self.path.removeprefix('/api/cell/assets/').removesuffix('/check')
+                asset_id = unquote(raw_id)
+                if not asset_id or '/' in asset_id:
+                    raise FileNotFoundError
+                job = agent.start_check(
+                    asset_id,
+                    instructions=str(payload.get('instructions') or ''),
+                    start_escalated=bool(payload.get('start_escalated', False)),
+                )
+                self.json(202, job)
+                return
+            if self.path.startswith('/api/cell/jobs/'):
+                rest = self.path.removeprefix('/api/cell/jobs/')
+                job_id, sep, action = rest.partition('/')
+                if not sep or not job_id:
+                    raise FileNotFoundError
+                if action == 'message':
+                    self.json(202, agent.send_message(job_id, payload.get('message')))
+                    return
+                if action == 'escalate':
+                    self.json(202, agent.escalate_job(job_id, payload.get('reason', '')))
+                    return
+                if action == 'revert':
+                    self.json(200, agent.revert_job(job_id))
+                    return
+            raise FileNotFoundError
+        except FileNotFoundError as error:
+            self.json(404, {'error': str(error) or 'Cell Registry resource not found.'})
 
     def log_request(self, code="-", size="-"):
         if str(code) not in {"200", "201", "202", "206"}:

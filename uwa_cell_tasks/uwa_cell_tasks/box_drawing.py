@@ -51,15 +51,22 @@ def presentation_candidates(face, worker=WORKER):
     yield Presentation(nominal)
     if worker == 'left_rear':
         if face == 'y_min':
-            # Prefer rotating/shifting away from the right-edge mount (X < 0.84) and toward left_rear (+Y).
-            for roll_delta, (yaw, offset) in itertools.product(
-                (0., -20., 20., -40., 40.),
-                ((-55., (-.08, .08, .18)), (55., (-.08, .06, .18)),
-                 (-90., (-.10, .10, .18)), (90., (-.10, .06, .18)),
-                 (-135., (-.10, .10, .16)), (135., (-.10, .08, .16)),
-                 (180., (-.10, .08, .16)), (0., (-.08, .08, .16))),
+            # Verified holder-reachable y_min poses (shift +X/-Y toward right_front, away from right_table_mount).
+            for cand in (
+                Presentation(180., -25., (0.08, -0.10, 0.08), False),
+                Presentation(180., -25., (0.04, -0.12, 0.08), False),
+                Presentation(180., -25., (0.10, -0.12, 0.10), False),
+                Presentation(160., -25., (0.06, -0.06, 0.06), False),
             ):
-                yield Presentation(nominal + roll_delta, yaw, offset, True)
+                yield cand
+            for tlt in (False, True):
+                for roll_delta, (yaw, offset) in itertools.product(
+                    (0., -20., 20., -40., 40.),
+                    ((-25., (0.08, -0.10, 0.08)), (-25., (0.04, -0.12, 0.08)),
+                     (-55., (0.06, -0.10, 0.10)), (0., (0.06, -0.10, 0.08)),
+                     (-55., (-0.08, 0.08, 0.18)), (55., (-0.08, 0.06, 0.18))),
+                ):
+                    yield Presentation(nominal + roll_delta, yaw, offset, tlt)
             return
         for roll_delta, (yaw, offset) in itertools.product(
             (0., -20., 20., -40., 40.),
@@ -234,7 +241,7 @@ class DrawingModel:
         probe = getattr(self, 'probe_tool', None)
         length = probe.length_m if probe else getattr(self, 'pen_length', PEN_LENGTH)
         radius = probe.tip_radius_m if probe else getattr(self, 'pen_radius', PEN_RADIUS)
-        tip_length = 2*radius if probe else .006
+        tip_length = max(.006, 2 * radius)
         lengths = np.linspace(.18, length, max(61, int(np.ceil((length-.18)/.002))+1))
         points = tool[:3, 3] + lengths[:, None] * tool[:3, 2]
         radii = radius * np.minimum(1., (length - lengths) / tip_length)

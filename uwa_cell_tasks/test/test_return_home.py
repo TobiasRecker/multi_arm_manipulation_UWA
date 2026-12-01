@@ -403,6 +403,32 @@ def test_unloaded_return_home_skips_hydrogen_and_loaded_runs_in_parallel(tmp_pat
     result = runner.run(args, runner.Progress(out))
     assert result["strategy_source"] == "local_unloaded"
 
+    # Known recorded in-place carton return also skips Hydrogen and uses the fixed local route order.
+    out_carton = tmp_path / "out_carton"
+    out_carton.mkdir()
+    req_carton = tmp_path / "req_carton.json"
+    req_carton.write_text(json.dumps(dict(
+        arms=["right_front", "right_rear"],
+        objects=[dict(source="carton", run_id="1" * 32, arms=["right_front", "right_rear"], action="place", release="drop")],
+        scene_confirmed=True,
+    )))
+
+    def fake_compile_carton(cmd, log, timeout):
+        planning = out_carton / "planning"
+        planning.mkdir(parents=True, exist_ok=True)
+        advice_doc = json.loads((out_carton / "advice.json").read_text())
+        assert advice_doc["home_routes"] == ["upright_then_base", "direct", "rrt_connect"]
+        (planning / "plan.json").write_text(json.dumps(dict(
+            objects=[], home=[], kept_arms=[], live_blockers=[], advice=advice_doc)))
+        return ""
+
+    monkeypatch.setattr(runner, "logged_command", fake_compile_carton)
+    result_carton = runner.run(
+        SimpleNamespace(mode="live", request=req_carton, advice=None, runs=tmp_path, live_config=None),
+        runner.Progress(out_carton),
+    )
+    assert result_carton["strategy_source"] == "local_recorded_carton"
+
     # Loaded run: observe, strategy, and OAK4 warmup overlap concurrently, and camera stops on pre-execute error.
     out2 = tmp_path / "out2"
     out2.mkdir()

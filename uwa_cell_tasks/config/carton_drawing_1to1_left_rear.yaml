@@ -34,9 +34,9 @@ measured_carton: true
 object_anchor:
   frame: right_table_top
   T_anchor_object:
-  - [0.0, -1.0, 0.0, 0.03125]
-  - [1.0, 0.0, 0.0, -0.245]
-  - [0.0, 0.0, 1.0, 0.0]
+  - [0.0, -1.0, 0.0, 0.19125]
+  - [1.0, 0.0, 0.0, -0.200]
+  - [0.0, 0.0, 1.0, 0.003]
   - [0.0, 0.0, 0.0, 1.0]
 object_id: avocado_carton
 pad_load_reference_n: 50.0

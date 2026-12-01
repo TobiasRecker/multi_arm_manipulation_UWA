@@ -1,0 +1,23 @@
+# Cell Registry im UWA-Webserver (Zellrevisionen, Asset-Kompatibilität & Prüf-Agenten), 01.12.2026
+
+- **Agent:** Antigravity
+- **Status:** abgeschlossen und freigegeben (2026-12-01 15:52 Australia/Perth)
+- **Auftrag:** Neuer Hauptbereich **Cell Registry** neben *Program library* und *Asset Library* in `scripts/skill_library_server.py` + `scripts/skill_library/` zur Anzeige von Zellrevisionen, Änderungen, Asset- und Programm-Kompatibilität, automatisierten Prüf-/Update-Agenten (Gemini 4 Hydrogen Low mit Eskalation) über isolierte Git-Worktrees, `Input needed`-Hervorhebung + Chat-Popup, lesendem N100-Signatur-Refresh und N100-Schutz-TODO-Ablage (`docs/n100_protection_todos.md`).
+- **Erstellte / geänderte Dateien (alle wieder freigegeben):**
+  - `tools/cell_registry.py` (neu)
+  - `tools/cell_registry_agent.py` (neu)
+  - `docs/n100_protection_todos.md` (neu)
+  - `docs/cell_registry.md` (neu)
+  - `scripts/skill_library_server.py`
+  - `scripts/skill_library/index.html`
+  - `scripts/skill_library/app.js`
+  - `scripts/skill_library/cell-registry.js` (neu)
+  - `scripts/skill_library/styles.css`
+  - `uwa_cell_tasks/test/test_cell_registry.py` (neu)
+  - `AGENTS.md`, `HANDOVER.md` (sowie `~/UWA_ws/AGENTS.md`, `~/UWA_ws/HANDOVER.md`)
+- **Prüfnachweise:**
+  - `pytest` (17/17 bestanden in 3,02 s: `test_cell_registry.py`, `test_skill_library_media.py`, `test_object_scan_library.py`, `test_carton_library_reuse.py`).
+  - `node --check` (`app.js`, `object-scan.js`, `cell-registry.js`): bestanden.
+  - Visuelle Prüfung per headless Google Chrome gegen isolierten `skill_library_server.py --port 0` (`2560×1440` `#cell` und `#cell/assets`, `1280×900` `#cell`): alle 7 Assets, Kalibrierhistorie, `Input needed`-Markierung und Sidebar-Badge bestätigt.
+- **Unberührt:** Alle von anderen laufenden Agenten beanspruchten Dateien aus `work/return-home-pen-calibration-speedup-20261201.md` und `work/carton-drawing-sim-to-real-20261201.md`, `uwa-minimal-protection.service`, N100-Schutzprogramm und Hardware-Treiber.
+- **Hinweis für laufende GUIs:** Ein bereits geöffnetes `UWA Robot Power`-Fenster lädt die neuen Serverrouten beim nächsten Start von `UWA Robot Power`.

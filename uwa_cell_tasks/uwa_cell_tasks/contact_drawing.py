@@ -180,11 +180,19 @@ class ContactDrawing:
                     pose[:3,3] += fraction*shift
                     ref.update(zip(worker,park))
                 elif phase_id == 'worker_to_drawing_start':
+                    w_idx = [ref_names.index(j) for j in worker]
+                    pos_start = np.asarray(phase['segment']['positions'][0], dtype=float)[w_idx]
+                    pos_end = np.asarray(phase['segment']['positions'][-1], dtype=float)[w_idx]
                     target = np.array([self.branch[j] for j in worker])
-                    ref.update(zip(worker,(1-u)*park+u*target))
+                    ref_w = np.array([ref[j] for j in worker])
+                    ref.update(zip(worker, ref_w + (1 - u) * (park - pos_start) + u * (target - pos_end)))
                 elif phase_id == 'reverse_worker_to_drawing_start':
+                    w_idx = [ref_names.index(j) for j in worker]
+                    pos_start = np.asarray(phase['segment']['positions'][0], dtype=float)[w_idx]
+                    pos_end = np.asarray(phase['segment']['positions'][-1], dtype=float)[w_idx]
                     target = np.array([self.branch[j] for j in worker])
-                    ref.update(zip(worker,(1-u)*target+u*park))
+                    ref_w = np.array([ref[j] for j in worker])
+                    ref.update(zip(worker, ref_w + (1 - u) * (target - pos_start) + u * (park - pos_end)))
                 seeded = dict(state)
                 for arm in ARMS:
                     seeded.update({j:ref[j] for j in joint_names(arm)})

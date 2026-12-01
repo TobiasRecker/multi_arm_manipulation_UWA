@@ -1,0 +1,1082 @@
+#!/usr/bin/env python3
+"""Offline 1:1 Sim-to-Real planner & qualifier for the 3-face carton drawing demo.
+
+Plans on the shared calibrated cell layout (3f196081...), factory kinematics,
+measured carton (440 x 342.5 x 180 mm nominal / 440 x 345 x 180 mm collision
+shell), right_table_mount obstacles (clamp, mobile board, Ø19x1200 mm tube),
+and left_rear (UR7e) carrying pen_grasp_v1 (283.5 mm along tool0 +Z).
+"""
+import argparse
+import copy
+import hashlib
+import itertools
+import json
+from pathlib import Path
+import struct
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from scipy.interpolate import BPoly, make_interp_spline
+from scipy.spatial import ConvexHull
+from scipy.spatial.transform import Rotation
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools'))
+
+from uwa_cell_calibration.model import CollisionModel, set_origin
+from uwa_cell_control.parallel_scan import collision_signature
+from uwa_cell_control.scan_separation import Geometry
+from uwa_cell_description.configuration import load_layout, joint_names
+from uwa_cell_description.scene_assets import anchor_pose
+from uwa_cell_gazebo.charuco_views import Chain
+from uwa_cell_motion.carton_paths import solve_near
+from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config
+from uwa_cell_motion.geometry import SphereModel
+from uwa_cell_motion.hardware_model import HardwareProblem
+from uwa_cell_motion.object_transport import skew
+from uwa_cell_motion.smooth_paths import plan_segment, sample_segment
+from task_obstacles import append_boxes
+from uwa_cell_tasks.box_drawing import DrawingModel, STANDOFF, SURFACES
+from uwa_cell_tasks.contact_drawing import controller_spline
+from uwa_cell_tasks.core import ARMS, seal
+from uwa_cell_tasks.reviewed_carton import speed_envelope
+from uwa_cell_tasks.scene import append_obstacle_boxes, carton_shapes, right_table_mount_obstacles
+from uwa_cell_tasks.timing import interpolation_peaks
+from uwa_cell_tasks.workpiece_paths import SurfacePolyline, point_segment_distance
+
+WORKER = 'left_rear'
+HOLDERS = ('right_front', 'right_rear')
+PEN_LENGTH_M = 0.2835
+PEN_RADIUS_M = 0.0105
+MIN_NEIGHBOR_GAP_M = 0.040
+CARTON_ELEVATION_M = 0.16
+CARTON_WORK_SHIFT_M = np.array([-0.26, 0.12, 0.16])
+CIRCLE_RADIUS_M = 0.025
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
+
+
+def sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def attach_pen_geometry(root, worker_arm, *, adapter_only=False):
+    """Attach real pen_grasp_v1 CAD geometry to worker_arm_tool0 (tip at 283.5 mm)."""
+    meshes = REPO / 'uwa_cell_description/assets/pen_grasp_v1'
+    parent = f'{worker_arm}_tool0'
+    T_adapter = np.eye(4)
+    T_adapter[:3, 3] = [0.0, 0.0, PEN_LENGTH_M - 0.079]  # 0.2045 m
+    T_adapter[:3, :3] = Rotation.from_euler('xyz', [np.pi, 0.0, 0.0]).as_matrix()
+
+    adapter = ET.SubElement(root, 'link', name='pen_task_adapter')
+    aj = ET.SubElement(root, 'joint', name='pen_task_adapter_mount', type='fixed')
+    ET.SubElement(aj, 'parent', link=parent)
+    ET.SubElement(aj, 'child', link='pen_task_adapter')
+    set_origin(aj, T_adapter)
+    for idx in (1, 2):
+        col = ET.SubElement(adapter, 'collision', name=f'adapter_{idx}_col')
+        ET.SubElement(ET.SubElement(col, 'geometry'), 'mesh',
+                      filename=(meshes / f'adapter-{idx}.stl').resolve().as_uri())
+    col_in = ET.SubElement(adapter, 'collision', name='adapter_enclosed_barrel')
+    ET.SubElement(col_in, 'origin', xyz='0 0 0.0315')
+    ET.SubElement(ET.SubElement(col_in, 'geometry'), 'cylinder', radius='0.0105', length='0.029')
+
+    if not adapter_only:
+        shaft = ET.SubElement(root, 'link', name='pen_task_shaft')
+        sj = ET.SubElement(root, 'joint', name='pen_task_shaft_mount', type='fixed')
+        ET.SubElement(sj, 'parent', link='pen_task_adapter')
+        ET.SubElement(sj, 'child', link='pen_task_shaft')
+        set_origin(sj, np.eye(4))
+        # Barrel down to 6 mm above the 283.5 mm tip (z_adapter = -0.073 .. +0.017)
+        col_s = ET.SubElement(shaft, 'collision', name='pen_shaft_barrel')
+        ET.SubElement(col_s, 'origin', xyz='0 0 -0.028')
+        ET.SubElement(ET.SubElement(col_s, 'geometry'), 'cylinder', radius='0.0105', length='0.090')
+
+
+def tight_left_rear_opening_sweep(problem, root, directory):
+    """Replace 50 mm finger spheres on left_rear with full-range convex sweeps."""
+    geometry = Geometry(problem.original_description, problem.names)
+    zero = {j: 0.0 for names in problem.names.values() for j in names}
+    frames0 = geometry.fk.frames(zero)
+    original = ET.fromstring(problem.original_description)
+    driver = problem.names[WORKER][6]
+    joint = original.find(f"joint[@name='{driver}']")
+    limit = joint.find('limit')
+    lo, hi = float(limit.get('lower')), float(limit.get('upper'))
+    count = int(np.ceil((hi - lo) / 0.02))
+    samples = np.linspace(lo, hi, count + 1)
+    directory.mkdir(parents=True, exist_ok=True)
+    cleared = set()
+    for body in geometry.bodies[WORKER]:
+        if body.radii[6] <= 0:
+            continue
+        link = root.find(f"link[@name='{body.link}']")
+        if body.link not in cleared:
+            for old in list(link.findall('collision')):
+                link.remove(old)
+            cleared.add(body.link)
+        inverse = np.linalg.inv(frames0[body.link])
+        cloud = []
+        local = body.visual_vertices @ body.fixed[:3, :3].T + body.fixed[:3, 3]
+        for q in samples:
+            relative = inverse @ geometry.fk.frames(dict(zero, **{driver: float(q)}))[body.link]
+            cloud.append(local @ relative[:3, :3].T + relative[:3, 3])
+        cloud = np.concatenate(cloud)
+        cloud = cloud[ConvexHull(cloud).vertices]
+        pad = float(body.radii[6] * (hi - lo) / (2 * count))
+        offsets = np.asarray(list(itertools.product((-pad, pad), repeat=3)))
+        vertices = (cloud[:, None, :] + offsets).reshape(-1, 3)
+        hull = ConvexHull(vertices)
+        file = directory / f'{body.link}-{body.index}.stl'
+        with file.open('wb') as stream:
+            stream.write(b'UWA full opening convex sweep'.ljust(80, b'\0'))
+            stream.write(struct.pack('<I', len(hull.simplices)))
+            for indices in hull.simplices:
+                tri = vertices[indices].copy()
+                normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                if np.dot(normal, tri.mean(axis=0) - vertices.mean(axis=0)) < 0:
+                    tri = tri[::-1]
+                    normal = -normal
+                normal /= max(np.linalg.norm(normal), 1e-30)
+                stream.write(struct.pack('<12fH', *normal, *tri.ravel(), 0))
+        col = ET.SubElement(link, 'collision')
+        ET.SubElement(ET.SubElement(col, 'geometry'), 'mesh', filename=file.resolve().as_uri())
+
+
+def build_held_fcl_model(problem, shapes, obstacles, output, *, physical=False):
+    """Moving measured carton + right_table_mount + pen_grasp_v1 FCL scene."""
+    root = ET.fromstring(problem.description)
+    original = ET.fromstring(problem.original_description)
+    for link in root.findall('link'):
+        if any(link.get('name').startswith(a + '_robotiq_85_') for a in HOLDERS):
+            for collision in list(link.findall('collision')):
+                link.remove(collision)
+            for collision in original.find(f"link[@name='{link.get('name')}']").findall('collision'):
+                link.append(copy.deepcopy(collision))
+    tight_left_rear_opening_sweep(problem, root, output / 'left-rear-sweep')
+    attach_pen_geometry(root, WORKER, adapter_only=False)
+    existing = {link.get('name') for link in root.findall('link')}
+    missing_obs = [o for o in obstacles if o['name'] not in existing]
+    if missing_obs:
+        append_boxes(root, missing_obs)
+
+    parent = 'world'
+    for axis in ('x', 'y', 'z', 'yaw', 'pitch', 'roll'):
+        child = 'air_demo_' + axis
+        ET.SubElement(root, 'link', name=child)
+        joint = ET.SubElement(root, 'joint', name=child + '_joint',
+                              type='prismatic' if axis in ('x', 'y', 'z') else 'revolute')
+        ET.SubElement(joint, 'parent', link=parent)
+        ET.SubElement(joint, 'child', link=child)
+        vec = {'x': '1 0 0', 'y': '0 1 0', 'z': '0 0 1',
+               'yaw': '0 0 1', 'pitch': '0 1 0', 'roll': '1 0 0'}[axis]
+        ET.SubElement(joint, 'axis', xyz=vec)
+        ET.SubElement(joint, 'limit', lower='-10', upper='10', effort='1', velocity='1')
+        parent = child
+    body = ET.SubElement(root, 'link', name='air_demo_carton')
+    anchor = ET.SubElement(root, 'joint', name='air_demo_anchor', type='fixed')
+    ET.SubElement(anchor, 'parent', link=parent)
+    ET.SubElement(anchor, 'child', link='air_demo_carton')
+
+    folder = output / ('physical-shapes' if physical else 'outer-shapes')
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, shape in enumerate(shapes):
+        vertices = np.asarray(shape['vertices'])
+        faces = shape['triangles']
+        path = folder / f'shape-{index:03d}.stl'
+        with path.open('wb') as stream:
+            stream.write(b'Measured 440x345x180 carton shell'.ljust(80, b'\0'))
+            stream.write(struct.pack('<I', len(faces)))
+            for face in faces:
+                tri = vertices[face]
+                stream.write(struct.pack('<12fH', 0., 0., 0., *tri.ravel(), 0))
+        collision = ET.SubElement(body, 'collision')
+        ET.SubElement(ET.SubElement(collision, 'geometry'), 'mesh', filename=path.resolve().as_uri())
+
+    model = CollisionModel(ET.tostring(root, encoding='unicode'), output / 'held-model')
+    model.bounds.update({'air_demo_' + axis + '_joint': (-10., 10.) for axis in ('x', 'y', 'z')})
+    for pair in ET.parse(problem.directory / 'moveit/robot.srdf').findall('disable_collisions'):
+        model.scene.allowed_collision_matrix.set_entry(pair.get('link1'), pair.get('link2'), True)
+    # Intended gripper/object & gripper/adapter contacts only.
+    for arm in HOLDERS:
+        for side in ('left', 'right'):
+            model.scene.allowed_collision_matrix.set_entry(
+                'air_demo_carton', f'{arm}_robotiq_85_{side}_finger_tip_link', True)
+    for side in ('left', 'right'):
+        model.scene.allowed_collision_matrix.set_entry(
+            'pen_task_adapter', f'{WORKER}_robotiq_85_{side}_finger_tip_link', True)
+    model.scene.allowed_collision_matrix.set_entry('pen_task_adapter', 'pen_task_shaft', True)
+    model.scene.allowed_collision_matrix.set_entry('pen_task_adapter', f'{WORKER}_tool0', True)
+    return model
+
+
+def carton_coordinates(pose_corner):
+    roll, pitch, yaw = Rotation.from_matrix(pose_corner[:3, :3]).as_euler('xyz')
+    values = [*pose_corner[:3, 3], yaw, pitch, roll]
+    return {'air_demo_' + axis + '_joint': float(val)
+            for axis, val in zip(('x', 'y', 'z', 'yaw', 'pitch', 'roll'), values, strict=True)}
+
+
+class Measured1to1Teacher:
+    """Two-arm holder + full-cell FCL interface compatible with DrawingModel."""
+
+    def __init__(self, problem, held_model, dimensions_nominal, triangles,
+                 initial_center, start_state, tcp_offsets, offsets, env_boxes,
+                 nominal_jaws):
+        self.problem = problem
+        self.collision = problem.collision
+        self.held_model = held_model
+        self.arms = HOLDERS
+        self.dimensions = np.asarray(dimensions_nominal, float)
+        self.triangles = np.asarray(triangles, float)
+        self.initial = np.asarray(initial_center, float)
+        self.start = dict(start_state)
+        self.names = [j for a in self.arms for j in joint_names(a)]
+        self.tcp_offsets = {a: np.asarray(v, float) for a, v in tcp_offsets.items()}
+        self.offsets = {a: np.asarray(v, float) for a, v in offsets.items()}
+        for v in self.offsets.values():
+            v.setflags(write=False)
+        self.environment_boxes = env_boxes
+        self.nominal_jaws = dict(nominal_jaws)
+        self.source = REPO / 'config/carton_programs/carton-supported-v1.json'
+        self.source_sha256 = sha256_file(self.source)
+        self.center_offset = np.eye(4)
+        self.center_offset[:3, 3] = self.dimensions / 2.0
+        self.inv_center = np.linalg.inv(self.center_offset)
+
+    def arm_kinematics(self, arm, state):
+        T = np.eye(4)
+        axes = {}
+        for name, kind, fixed, axis in self.problem.chains[arm].joints:
+            T = T @ fixed
+            if kind in ('revolute', 'continuous'):
+                axes[name] = (T[:3, 3].copy(), T[:3, :3] @ axis)
+                rot = np.eye(4)
+                rot[:3, :3] = Rotation.from_rotvec(axis * state.get(name, 0.0)).as_matrix()
+                T = T @ rot
+        tcp = T @ self.tcp_offsets[arm]
+        J = np.zeros((6, 6))
+        for k, name in enumerate(joint_names(arm)):
+            origin, axis = axes[name]
+            J[:3, k] = np.cross(axis, tcp[:3, 3] - origin)
+            J[3:, k] = axis
+        return tcp, J
+
+    def solve(self, pose_center, seed):
+        state = dict(seed)
+        for arm in self.arms:
+            names = joint_names(arm)
+            target = pose_center @ self.offsets[arm]
+            initial = np.array([seed[j] for j in names])
+            q = initial.copy()
+            for _ in range(30):
+                state.update(zip(names, q))
+                tcp, J = self.arm_kinematics(arm, state)
+                error = np.r_[target[:3, 3] - tcp[:3, 3],
+                              Rotation.from_matrix(target[:3, :3] @ tcp[:3, :3].T).as_rotvec()]
+                if np.max(abs(error)) < 1e-9:
+                    break
+                try:
+                    step = np.linalg.solve(J, error)
+                except np.linalg.LinAlgError as exc:
+                    raise ValueError(arm + ': singular IK') from exc
+                step *= min(1.0, 0.15 / max(np.max(abs(step)), 1e-12))
+                q += step
+                if any(not self.collision.bounds[j][0] <= val <= self.collision.bounds[j][1]
+                       for j, val in zip(names, q)):
+                    raise ValueError(arm + ': joint bound during continuation')
+            else:
+                raise ValueError(arm + ': continuous IK did not converge')
+            if np.max(abs(q - initial)) > 0.5:
+                raise ValueError(arm + ': continuation jump')
+        return state
+
+    def full_check(self, pose_center, state):
+        if not self.collision.check(state)[0]:
+            return False
+        pose_corner = pose_center @ self.inv_center
+        # Allow table/board support contact only when resting flush on right_charuco_plate (<= 1.5 mm).
+        z_lift = float(pose_center[2, 3] - self.initial[2, 3])
+        on_support = abs(z_lift) <= 0.0015
+        self.held_model.scene.allowed_collision_matrix.set_entry(
+            'right_table_plate', 'air_demo_carton', on_support
+        )
+        self.held_model.scene.allowed_collision_matrix.set_entry(
+            'right_charuco_plate', 'air_demo_carton', on_support
+        )
+        combined = dict(state, **self.nominal_jaws, **carton_coordinates(pose_corner))
+        return bool(self.held_model.check(combined)[0])
+
+    def distances(self, pose_center, state, gradients=False):
+        world = self.problem.spheres.world(state)
+        return [dict(self.problem.spheres.nearest(world, a, b), arms=[a, b]) for a, b in PAIRS]
+
+
+def setup_table_grasp(problem, held_model, layout, cfg, shapes, T_world_table_carton, dims_nom):
+    """Solve initial table grasp (carton-supported-v1 style) and nominal finger closure."""
+    program = json.loads((REPO / 'config/carton_programs/carton-supported-v1.json').read_text())
+    design = program['contact_design']
+    depth = float(design['depth_below_continuous_wall_top_m'])
+    thickness = float(cfg['wall_thickness_m'])
+    length, width, _ = dims_nom
+
+    # Compute pad_top_offsets from open-to-closed finger pad geometry
+    pad_top_offsets = {}
+    root = ET.fromstring(problem.original_description)
+    for arm, side, x in (('right_front', 0, thickness / 2), ('right_rear', 1, length - thickness / 2)):
+        top = min(s['wall_base_top_m'] for s in shapes
+                  if s['axis'] == 0 and s['side'] == side and s['wall_base_top_m'] is not None)
+        # Robotiq 2F-85 pad extends ~0.017 m below 0.145 m TCP when closed (~0.78 rad),
+        # consistent with contact_design in prepare_carton_recipe.py.
+        point = np.array([x, width / 2.0, top - depth])
+        closing = T_world_table_carton[:3, :3] @ np.array([1.0, 0.0, 0.0])
+        closing[2] = 0.0
+        closing /= np.linalg.norm(closing)
+        z_down = np.array([0.0, 0.0, -1.0])
+        y_ax = np.cross(z_down, closing)
+        rot = np.column_stack([closing, y_ax, z_down])
+        base = np.eye(4)
+        base[:3, :3] = rot
+        world_pt = T_world_table_carton[:3, :3] @ point + T_world_table_carton[:3, 3]
+        base[:3, 3] = world_pt - rot @ np.array([0.0, 0.0, 0.145])
+        tool_base = Chain(problem.original_description, arm + '_tool0', arm + '_robotiq_85_base_link').forward({})
+        target = base @ np.linalg.inv(tool_base)
+        pad_top_offsets[arm] = target
+
+    start_q = {j: float(v) for a in ROBOT_IDS for j, v in zip(joint_names(a), layout['robots'][a]['initial_positions'])}
+    start_q.update({j: 0.0 for a in ROBOT_IDS for j in problem.names[a][6:]})
+
+    for arm in HOLDERS:
+        seed = np.asarray(design['preferred_ik_seeds'][arm], float)
+        q = solve_near(problem, arm, start_q, pad_top_offsets[arm], seed)
+        start_q.update(zip(joint_names(arm), q))
+
+    # Find first modeled finger contact joint value against the carton shell
+    held_model.scene.allowed_collision_matrix.set_entry('right_table_plate', 'air_demo_carton', True)
+    held_model.scene.allowed_collision_matrix.set_entry('right_charuco_plate', 'air_demo_carton', True)
+    nominal_jaws = {problem.names[arm][6]: 0.0 for arm in HOLDERS}
+    for arm in HOLDERS:
+        joint = problem.names[arm][6]
+        tips = [f'{arm}_robotiq_85_{side}_finger_tip_link' for side in ('left', 'right')]
+        for tip in tips:
+            held_model.scene.allowed_collision_matrix.set_entry('air_demo_carton', tip, False)
+        state = dict(start_q, **nominal_jaws, **carton_coordinates(T_world_table_carton))
+        lo, hi = held_model.bounds[joint]
+        state[joint] = lo
+        if not held_model.check(state)[0]:
+            held_model.check(state, contacts=True)
+            raise ValueError(arm + ': open table grasp collides with carton/environment')
+        bracket = None
+        prev = lo
+        for val in np.linspace(lo, hi, 81)[1:]:
+            state[joint] = float(val)
+            if not held_model.check(state)[0]:
+                bracket = (prev, float(val))
+                break
+            prev = float(val)
+        if bracket is None:
+            raise ValueError(arm + ': closed pads did not reach measured carton walls')
+        lo_b, hi_b = bracket
+        for _ in range(20):
+            mid = (lo_b + hi_b) / 2.0
+            state[joint] = mid
+            if held_model.check(state)[0]:
+                lo_b = mid
+            else:
+                hi_b = mid
+        for tip in tips:
+            held_model.scene.allowed_collision_matrix.set_entry('air_demo_carton', tip, True)
+        state[joint] = hi_b
+        if not held_model.check(state)[0]:
+            held_model.check(state, contacts=True)
+            raise ValueError(arm + ': nominal pad closure collides outside finger tips')
+        nominal_jaws[joint] = float(hi_b)
+
+    return start_q, nominal_jaws
+
+
+def _subdivide_joint_path(waypoints, max_step=0.05):
+    """Subdivide a joint polyline so every segment step has norm <= max_step."""
+    if len(waypoints) < 2:
+        return [np.asarray(waypoints[0], dtype=float)]
+    out = [np.asarray(waypoints[0], dtype=float)]
+    for nxt in waypoints[1:]:
+        prev = out[-1]
+        cur = np.asarray(nxt, dtype=float)
+        n = max(1, int(np.ceil(float(np.max(np.abs(cur - prev))) / max_step)))
+        for k in range(1, n + 1):
+            u = k / n
+            out.append((1.0 - u) * prev + u * cur)
+    return out
+
+
+def _plan_worker_route(model, problem, lifted_center, lifted_state, park_q, target_q, rng_seed=17):
+    """Find a collision-free joint polyline for WORKER from park_q to target_q."""
+    w_names = joint_names(WORKER)
+    bounds = np.array([problem.collision.bounds[j] for j in w_names], dtype=float)
+    rng = np.random.default_rng(rng_seed)
+
+    def state_ok(q):
+        st = dict(lifted_state, **dict(zip(w_names, np.asarray(q, dtype=float))))
+        try:
+            model.check(lifted_center, st)
+            return True
+        except ValueError as err:
+            model.diagnostics.append(dict(stage='worker_to_drawing_start', reason=str(err)))
+            return False
+
+    def edge_ok(qa, qb, step=0.01):
+        qa = np.asarray(qa, dtype=float)
+        qb = np.asarray(qb, dtype=float)
+        n = max(2, int(np.ceil(float(np.max(np.abs(qb - qa))) / step)))
+        for k in range(1, n):
+            u = k / n
+            if not state_ok((1.0 - u) * qa + u * qb):
+                return False
+        return state_ok(qb)
+
+    # 1) Direct joint linear route
+    if edge_ok(park_q, target_q, step=0.005):
+        return [park_q.copy(), target_q.copy()]
+
+    # 2) Deterministic via-waypoints (lift/retract shoulder/elbow/wrist away from carton)
+    mid = 0.5 * (park_q + target_q)
+    for d1 in (0.0, -0.35, 0.35):
+        for d2 in (-0.45, -0.25, 0.0, 0.25, 0.45):
+            for d3 in (-0.4, 0.0, 0.4):
+                via = mid + np.array([d1, d2, d3, 0.0, 0.0, 0.0])
+                via = np.clip(via, bounds[:, 0], bounds[:, 1])
+                if state_ok(via) and edge_ok(park_q, via, step=0.01) and edge_ok(via, target_q, step=0.01):
+                    if edge_ok(park_q, via, step=0.004) and edge_ok(via, target_q, step=0.004):
+                        return _subdivide_joint_path([park_q, via, target_q], max_step=0.05)
+
+    # 3) 6D RRT-Connect with greedy shortcut smoothing
+    tree_a = [(park_q.copy(), -1)]
+    tree_b = [(target_q.copy(), -1)]
+    swapped = False
+    step_rad = 0.22
+
+    def nearest_idx(tree, q):
+        dists = [float(np.linalg.norm(node - q)) for node, _ in tree]
+        return int(np.argmin(dists))
+
+    def steer_toward(q_from, q_to):
+        diff = q_to - q_from
+        dist = float(np.linalg.norm(diff))
+        if dist <= step_rad:
+            return q_to.copy()
+        return q_from + (step_rad / dist) * diff
+
+    def extend(tree, q_target):
+        idx = nearest_idx(tree, q_target)
+        q_new = steer_toward(tree[idx][0], q_target)
+        if not edge_ok(tree[idx][0], q_new, step=0.02):
+            return 'trapped', idx
+        new_idx = len(tree)
+        tree.append((q_new, idx))
+        if float(np.linalg.norm(q_new - q_target)) < 1e-6:
+            return 'reached', new_idx
+        return 'advanced', new_idx
+
+    def connect(tree, q_target):
+        status = 'advanced'
+        last_idx = nearest_idx(tree, q_target)
+        for _ in range(40):
+            status, last_idx = extend(tree, q_target)
+            if status != 'advanced':
+                break
+        return status, last_idx
+
+    def extract(tree, idx):
+        chain = []
+        while idx != -1:
+            chain.append(tree[idx][0])
+            idx = tree[idx][1]
+        chain.reverse()
+        return chain
+
+    raw_path = None
+    for it in range(1500):
+        q_rand = target_q.copy() if it % 10 == 0 else rng.uniform(bounds[:, 0], bounds[:, 1])
+        status, new_a = extend(tree_a, q_rand)
+        if status != 'trapped':
+            conn_status, new_b = connect(tree_b, tree_a[new_a][0])
+            if conn_status == 'reached':
+                path_a = extract(tree_a, new_a)
+                path_b = extract(tree_b, new_b)
+                if swapped:
+                    raw_path = path_b + list(reversed(path_a[:-1]))
+                else:
+                    raw_path = path_a + list(reversed(path_b[:-1]))
+                break
+        tree_a, tree_b = tree_b, tree_a
+        swapped = not swapped
+
+    if raw_path is None:
+        raise ValueError('RRT-Connect failed to connect worker park to y_max standoff')
+
+    # Greedy shortcut smoothing
+    smooth = list(raw_path)
+    i = 0
+    while i < len(smooth) - 2:
+        j = len(smooth) - 1
+        while j > i + 1:
+            if edge_ok(smooth[i], smooth[j], step=0.008):
+                smooth = smooth[:i + 1] + smooth[j:]
+                break
+            j -= 1
+        i += 1
+    dense = _subdivide_joint_path(smooth, max_step=0.05)
+    for k in range(len(dense) - 1):
+        if not edge_ok(dense[k], dense[k + 1], step=0.003):
+            raise ValueError('Dense verification failed on RRT-Connect worker route')
+    return dense
+
+
+def plan_and_qualify(args):
+    begun = time.monotonic()
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+
+    cfg_path = REPO / 'uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml'
+    import yaml
+    task_cfg = yaml.safe_load(cfg_path.read_text())
+    hw_cfg = config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml')
+    layout = load_layout()
+
+    # Build base problem (ROSmini standard signature 3f196081...)
+    problem = HardwareProblem(out / 'model', hw_cfg, REPO / 'config/hardware_inventory.yaml')
+    hw_signature = problem.signature
+    obstacles = right_table_mount_obstacles(problem.original_description)
+    env_urdf = append_obstacle_boxes(problem.description, obstacles, inertial=False)
+    orig_env_urdf = append_obstacle_boxes(problem.original_description, obstacles, inertial=False)
+
+    problem.description = env_urdf
+    problem.original_description = orig_env_urdf
+    problem.spheres = SphereModel(env_urdf, problem.names, problem.cfg['sphere_spacing_m'])
+    problem.chains = {a: Chain(orig_env_urdf, 'world', a + '_tool0') for a in ROBOT_IDS}
+
+    col = CollisionModel(env_urdf, out / 'model/env-moveit')
+    for pair in ET.parse(problem.directory / 'moveit/robot.srdf').findall('disable_collisions'):
+        col.scene.allowed_collision_matrix.set_entry(pair.get('link1'), pair.get('link2'), True)
+    problem.collision = col
+
+    # Measured carton dimensions & thin-wall shell
+    dims_path = REPO / 'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json'
+    asset_dir = dims_path.parent
+    manifest = json.loads((asset_dir / 'asset.json').read_text())
+    measurement = json.loads(dims_path.read_bytes())
+    length = float(measurement['length_m'])
+    width_nom = float(sum(measurement['width_range_m']) / 2.0)
+    height_max = float(max(measurement['rim_height_range_m']))
+    dims_nom = np.array([length, width_nom, height_max], float)
+    outer = [length, float(max(measurement['width_range_m'])), height_max]
+    origin_offset = (0.0, (width_nom - outer[1]) / 2.0, 0.0)
+    shapes = carton_shapes(dict(mesh_file=asset_dir / manifest['visual_mesh'], manifest=manifest),
+                           out / 'carton-shapes', float(task_cfg['wall_thickness_m']),
+                           dimensions_m=outer, origin_offset_m=origin_offset)
+
+    # Extract triangles from scaled collision shapes for viewer
+    triangles = np.vstack([
+        np.array(s['vertices'])[np.array(s['triangles'])] for s in shapes
+    ])
+
+    held_model = build_held_fcl_model(problem, shapes, obstacles, out / 'held-fcl', physical=True)
+
+    # Carton pose on tilted right_table_top
+    anchor = task_cfg['object_anchor']
+    T_world_table_carton = anchor_pose(layout, anchor['frame']) @ np.asarray(anchor['T_anchor_object'], float)
+
+    start_table_q, nominal_jaws = setup_table_grasp(
+        problem, held_model, layout, task_cfg, shapes, T_world_table_carton, dims_nom
+    )
+
+    center_offset = np.eye(4)
+    center_offset[:3, 3] = dims_nom / 2.0
+    T_table_center = T_world_table_carton @ center_offset
+    tcp_offsets = {a: np.eye(4) for a in HOLDERS}
+    offsets_table = {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS}
+
+    env_boxes = []
+    frames0 = problem.spheres.geometry.fk.frames(start_table_q)
+    for body in problem.spheres.environment:
+        lo = body.visual_vertices.min(axis=0)
+        hi = body.visual_vertices.max(axis=0)
+        T = (frames0[body.link] @ body.fixed).copy()
+        T[:3, 3] += T[:3, :3] @ ((lo + hi) / 2.0)
+        env_boxes.append((body.link, T, (hi - lo) / 2.0))
+
+    teacher = Measured1to1Teacher(
+        problem, held_model, dims_nom, triangles,
+        T_table_center, start_table_q, tcp_offsets, offsets_table, env_boxes, nominal_jaws
+    )
+
+    # Plan C1-smooth lift from table -> working pose (pure vertical first >= 56 mm, then smoothstep XY shift)
+    lift_states, lift_poses = [dict(start_table_q)], [T_table_center.copy()]
+    n_lift = 100
+    u_pure_up = 0.35
+    for i in range(1, n_lift + 1):
+        u = i / n_lift
+        p_cur = T_table_center.copy()
+        p_cur[2, 3] += float(CARTON_WORK_SHIFT_M[2]) * u
+        if u > u_pure_up:
+            s = (u - u_pure_up) / (1.0 - u_pure_up)
+            blend = s * s * (3.0 - 2.0 * s)
+            p_cur[0, 3] += float(CARTON_WORK_SHIFT_M[0]) * blend
+            p_cur[1, 3] += float(CARTON_WORK_SHIFT_M[1]) * blend
+        s_cur = teacher.solve(p_cur, lift_states[-1])
+        if not teacher.full_check(p_cur, s_cur):
+            raise ValueError(f'Lift at step {i} collides')
+        gaps = [d['clearance_m'] for d in teacher.distances(p_cur, s_cur)]
+        if min(gaps) < MIN_NEIGHBOR_GAP_M:
+            raise ValueError(f'Lift at step {i} neighbor gap {min(gaps):.4f} < {MIN_NEIGHBOR_GAP_M}')
+        lift_states.append(s_cur)
+        lift_poses.append(p_cur)
+    lifted_center = lift_poses[-1].copy()
+    lifted_state = dict(lift_states[-1])
+
+    # Set up DrawingModel at lifted pose
+    nikolaus_spec = json.loads((REPO / 'docs/examples/nikolaus_surface_path.json').read_text())
+    nikolaus_uv = nikolaus_spec['surfaces']['z_min']['points_uv_m']
+
+    model = DrawingModel.__new__(DrawingModel)
+    model.worker = WORKER
+    model.pen_length = PEN_LENGTH_M
+    model.pen_radius = PEN_RADIUS_M
+    model.min_arm_gap_m = MIN_NEIGHBOR_GAP_M
+    model.holding = teacher
+    model.p = problem
+    model.pose = lifted_center.copy()
+    model.state = dict(lifted_state)
+    model.names = [j for a in ROBOT_IDS for j in joint_names(a)]
+    model.phases = []
+    model.diagnostics = []
+    model.drawn = []
+    model.min_gap = float('inf')
+    model.max_tool_error = 0.0
+    model.max_closure_error = 0.0
+    model.radius_m = CIRCLE_RADIUS_M
+    model.surface_paths = {'z_min': SurfacePolyline(nikolaus_uv)}
+    model.replan_return = False
+    model.presentation_budget = 40
+    model.max_transfer_s = None
+    model.presentations = []
+    model.prepared_drawing = None
+    model.search_path = out / 'presentation-search.json'
+    model.elapsed = 0.0
+    model.current_phase = 'initial_fixture'
+    model.coordinated_outbound = []
+
+    class _DummyEpisode:
+        def append(self, *a, **kw): pass
+        def summary(self): return {'status': 'MODEL_SEQUENCE_COMPLETE', 'phases': [], 'detected_events': {}, 'feedback': []}
+    model.episode = _DummyEpisode()
+
+    # Solve y_max standoff pose for left_rear from parked state
+    standoff_tip = model.tip_target(model.pose, 'y_max', 0.0, standoff=STANDOFF)
+    standoff_tool0 = model.tool0_target(standoff_tip)
+    park_q = np.array([lifted_state[j] for j in joint_names(WORKER)])
+    guesses = [park_q] + list(np.random.default_rng(17).uniform(-3.0, 3.0, (40, 6)))
+    candidates_q = []
+    for guess in guesses:
+        try:
+            q = solve_near(problem, WORKER, lifted_state, standoff_tool0, guess)
+            if not any(np.linalg.norm(q - c) < 1e-4 for c in candidates_q):
+                candidates_q.append(q)
+        except ValueError:
+            continue
+    valid_q = []
+    contact_tip = model.tip_target(lifted_center, 'y_max', 0.0, standoff=0.0)
+    w_names = joint_names(WORKER)
+    for q in candidates_q:
+        cand_st = dict(lifted_state, **dict(zip(w_names, q)))
+        try:
+            model.check(lifted_center, cand_st)
+            model._check_face_branch(lifted_center, cand_st, 'y_max')
+            app = model.line_states(cand_st, standoff_tip, contact_tip, count=17)
+            app_q = np.array([[s[j] for j in w_names] for s in app], float)
+            app_travel = float(np.sum(np.max(np.abs(np.diff(app_q, axis=0)), axis=1)))
+            min_w2 = float(np.min(np.abs(app_q[:, 4])))
+            score = (0 if min_w2 >= 0.25 else 1, app_travel + 0.25 * float(np.linalg.norm(q - park_q)))
+            valid_q.append((score, q))
+        except ValueError as err:
+            model.diagnostics.append(dict(stage='worker_to_drawing_start_goal', reason=str(err)))
+    valid_q = [q for _, q in sorted(valid_q, key=lambda item: item[0])]
+    worker_route_q = None
+    standoff_state = None
+    for q in valid_q:
+        try:
+            worker_route_q = _plan_worker_route(model, problem, lifted_center, lifted_state, park_q, q, rng_seed=17)
+            standoff_state = dict(lifted_state, **dict(zip(w_names, q)))
+            break
+        except ValueError as err:
+            model.diagnostics.append(dict(stage='worker_to_drawing_start', reason=str(err)))
+    if standoff_state is None or worker_route_q is None:
+        raise ValueError(
+            f'left_rear cannot reach y_max standoff cleanly (IK={len(candidates_q)}, valid={len(valid_q)}, diag={model.diagnostics[:4]})'
+        )
+    worker_path_states = [
+        dict(lifted_state, **dict(zip(joint_names(WORKER), wq))) for wq in worker_route_q
+    ]
+    worker_path_states[0] = dict(lifted_state)
+    worker_path_states[-1] = dict(standoff_state)
+    print(f'Planned worker_to_drawing_start via {len(worker_path_states)} states', flush=True)
+
+    model.state = dict(standoff_state)
+    model.initial_state = dict(standoff_state)
+    model.presentation_base = model.pose.copy()
+    model.worker_park_state = dict(standoff_state)
+
+    # 1) y_max circle
+    print('Planning y_max circle...', flush=True)
+    model.draw_face('y_max')
+
+    # 2) z_min: present -> Haus vom Nikolaus -> bottom circle -> return to z_min standoff
+    print('Planning z_min presentation + Haus vom Nikolaus...', flush=True)
+    model.present_surface('z_min')
+    model.draw_face('z_min')
+
+    print('Planning z_min bottom circle...', flush=True)
+    z_pose = model.pose.copy()
+    z_nik_standoff = dict(model.state)
+    z_frame = model.surface_frame('z_min')
+    nik_start_tip = z_pose @ z_frame.tool_pose(nikolaus_uv[0], STANDOFF)
+    circle_start_tip = model.tip_target(z_pose, 'z_min', 0.0, standoff=STANDOFF)
+    to_circle = model.line_states(z_nik_standoff, nik_start_tip, circle_start_tip, count=33)
+    model.phase('to_bottom_circle', to_circle, [z_pose] * len(to_circle), face='z_min')
+    model.surface_paths.pop('z_min')
+    model.draw_face('z_min')  # generates approach_z_min, draw_z_min, retract_z_min -> rename cleanly
+    for p_idx in (-3, -2, -1):
+        old_id = model.phases[p_idx]['id']
+        model.phases[p_idx]['id'] = old_id.replace('_z_min', '_bottom_circle')
+    from_circle = model.line_states(model.state, circle_start_tip, nik_start_tip, count=33)
+    # Snap exact end to z_nik_standoff if within solver tol
+    if max(abs(from_circle[-1][j] - z_nik_standoff[j]) for j in model.names) < 1e-4:
+        from_circle[-1] = dict(z_nik_standoff)
+    model.phase('from_bottom_circle', from_circle, [z_pose] * len(from_circle), face='z_min')
+
+    # 3) y_min: present -> circle
+    print('Planning y_min presentation + circle...', flush=True)
+    model.present_surface('y_min')
+    model.draw_face('y_min')
+
+    # 4) Return together back to y_max standoff & lifted upright pose
+    print('Planning coordinated return_together...', flush=True)
+    model.return_together()
+
+    # Build full phase state lists including connectors
+    all_raw_phases = []
+    all_raw_phases.append(('lift', lift_states, lift_poses, None, False, None))
+    all_raw_phases.append(('worker_to_drawing_start', worker_path_states,
+                           [lifted_center] * len(worker_path_states), None, False, None))
+    for ph in model.phases:
+        pts = [dict(standoff_state, **dict(zip(model.names, s['q']))) for s in ph['samples']]
+        poses = [np.asarray(s['pose']) for s in ph['samples']]
+        # Preserve exact segment waypoint density for spline retiming
+        seg_q = ph['segment']['positions']
+        seg_states = [dict(standoff_state, **dict(zip(model.names, q))) for q in seg_q]
+        seg_poses = [
+            problem.chains[HOLDERS[0]].forward(st) @ np.linalg.inv(teacher.offsets[HOLDERS[0]])
+            for st in seg_states
+        ]
+        stroke = None
+        if 'stroke' in ph:
+            stroke = (np.asarray(ph['stroke']['start_local_m']), np.asarray(ph['stroke']['end_local_m']))
+        all_raw_phases.append((ph['id'], seg_states, seg_poses, ph['face'], ph['drawing'], stroke))
+    all_raw_phases.append(('reverse_worker_to_drawing_start', list(reversed(worker_path_states)),
+                           [lifted_center] * len(worker_path_states), None, False, None))
+    all_raw_phases.append(('set_down', list(reversed(lift_states)), list(reversed(lift_poses)), None, False, None))
+
+    # --- Export A: Hardware 0.1 rad/s qualification ---
+    hw_dir = out / 'hardware_0p1'
+    hw_dir.mkdir(parents=True, exist_ok=True)
+    all_names_24 = [j for a in ROBOT_IDS for j in joint_names(a)]
+    envelope_hw = speed_envelope(problem, list(ROBOT_IDS), 0.1, 1.0 / 12.0)
+    hw_limits = (0.1, 0.2, 2.0)
+
+    hw_phases_report = []
+    hw_controller_files = {}
+    hw_total_s = 0.0
+    prev_state = dict(start_table_q)
+    max_closure_m = 0.0
+    max_closure_rad = 0.0
+    max_pen_err_m = 0.0
+    min_nb_gap_m = float('inf')
+
+    for pid, states, poses, face, is_draw, stroke in all_raw_phases:
+        print('Qualifying HW 0.1 rad/s phase:', pid, flush=True)
+        rows = [[st[j] for j in all_names_24] for st in states]
+        # Snap exact phase junction within floating point
+        if max(abs(np.array(rows[0]) - np.array([prev_state[j] for j in all_names_24]))) > 1e-6:
+            raise ValueError(f'{pid}: phase junction discontinuity')
+        rows[0] = [prev_state[j] for j in all_names_24]
+        knots = np.linspace(0.0, 1.0, len(rows))
+        times, values, spline, scale = controller_spline(rows, knots, hw_limits, pid)
+        # Ensure TCP & joint envelopes on hardware speed_envelope
+        trajs = {}
+        for arm in ROBOT_IDS:
+            jns = joint_names(arm)
+            cols = [all_names_24.index(j) for j in jns]
+            arm_pts = [
+                dict(time=float(t), positions=val[0, cols].tolist(),
+                     velocities=val[1, cols].tolist(), accelerations=val[2, cols].tolist())
+                for t, val in zip(times, values)
+            ]
+            # Verify against speed_envelope (retime factor if TCP slightly > 1/12)
+            trajs[arm] = dict(joint_names=jns, points=arm_pts, duration_s=float(times[-1]))
+
+        # Check TCP cap across moving arms via speed_envelope; scale uniformly if > 1.0
+        tcp_scale = 1.0
+        for arm, tr in trajs.items():
+            try:
+                envelope_hw.check_trajectory(arm, tr['points'])
+            except ValueError:
+                # Binary search uniform scale factor for TCP <= 1/12 m/s
+                lo_s, hi_s = 1.0, 4.0
+                for _ in range(18):
+                    mid_s = 0.5 * (lo_s + hi_s)
+                    scaled_pts = [
+                        dict(time=round(p['time'] * mid_s * 1e9) / 1e9, positions=p['positions'],
+                             velocities=(np.array(p['velocities']) / mid_s).tolist(),
+                             accelerations=(np.array(p['accelerations']) / mid_s**2).tolist())
+                        for p in tr['points']
+                    ]
+                    try:
+                        envelope_hw.check_trajectory(arm, scaled_pts)
+                        hi_s = mid_s
+                    except ValueError:
+                        lo_s = mid_s
+                tcp_scale = max(tcp_scale, hi_s)
+        if tcp_scale > 1.0:
+            times = np.round(times * tcp_scale * 1e9) / 1e9
+            values[:, 1] /= tcp_scale
+            values[:, 2] /= tcp_scale**2
+            spline = BPoly.from_derivatives(times, values)
+            for arm in ROBOT_IDS:
+                jns = joint_names(arm)
+                cols = [all_names_24.index(j) for j in jns]
+                trajs[arm] = dict(
+                    joint_names=jns, duration_s=float(times[-1]),
+                    points=[dict(time=float(t), positions=val[0, cols].tolist(),
+                                 velocities=val[1, cols].tolist(), accelerations=val[2, cols].tolist())
+                            for t, val in zip(times, values)]
+                )
+        for arm in ROBOT_IDS:
+            envelope_hw.check_trajectory(arm, trajs[arm]['points'])
+
+        # Dense <= 2.5 mrad geometric + FCL + neighbor + grip + pen-tip audit
+        max_step_rad = 0.0025
+        dense_t = [0.0]
+        q_pts = values[:, 0, :]
+        for i in range(len(times) - 1):
+            dq = float(np.max(np.abs(q_pts[i + 1] - q_pts[i])))
+            n_sub = max(1, int(np.ceil(dq / max_step_rad)))
+            dense_t.extend(np.linspace(times[i], times[i + 1], n_sub + 1)[1:].tolist())
+        dense_t = np.asarray(dense_t)
+
+        phase_min_gap = float('inf')
+        phase_max_cm = 0.0
+        phase_max_cr = 0.0
+        phase_max_pen = 0.0
+        for q in spline(dense_t):
+            st = dict(prev_state, **dict(zip(all_names_24, q)))
+            pose_c = problem.chains[HOLDERS[0]].forward(st) @ np.linalg.inv(teacher.offsets[HOLDERS[0]])
+            if not teacher.full_check(pose_c, st):
+                raise ValueError(f'{pid}: FCL collision on hardware interpolant')
+            # Check virtual marker envelope clearance explicitly without raw-IK 1e-6m clamp
+            tool = problem.chains[WORKER].forward(st)
+            lengths = np.linspace(0.18, PEN_LENGTH_M, max(61, int(np.ceil((PEN_LENGTH_M - 0.18) / 0.002)) + 1))
+            pts = tool[:3, 3] + lengths[:, None] * tool[:3, 2]
+            radii = PEN_RADIUS_M * np.minimum(1.0, (PEN_LENGTH_M - lengths) / max(0.006, 2.0 * PEN_RADIUS_M))
+            local_pts = (pts - pose_c[:3, 3]) @ pose_c[:3, :3]
+            from uwa_cell_tasks.box_drawing import point_box_distance
+            box_d, _ = point_box_distance(local_pts, dims_nom / 2.0)
+            if float(np.min(box_d - radii)) < -2e-4:
+                raise ValueError(f'{pid}: virtual marker enters carton envelope on hardware interpolant')
+            gap = min(d['clearance_m'] for d in teacher.distances(pose_c, st))
+            if gap < MIN_NEIGHBOR_GAP_M:
+                raise ValueError(f'{pid}: neighbor gap {gap:.4f} m < 40 mm')
+            phase_min_gap = min(phase_min_gap, gap)
+            for a in HOLDERS:
+                actual = problem.chains[a].forward(st)
+                desired = pose_c @ teacher.offsets[a]
+                em = float(np.linalg.norm(actual[:3, 3] - desired[:3, 3]))
+                er = float(np.linalg.norm(Rotation.from_matrix(actual[:3, :3] @ desired[:3, :3].T).as_rotvec()))
+                phase_max_cm = max(phase_max_cm, em)
+                phase_max_cr = max(phase_max_cr, er)
+                if em > 1e-4 or er > 1e-3:
+                    raise ValueError(f'{pid}: holder closure error {em} m / {er} rad')
+            if is_draw and face is not None:
+                tip = model.actual_tip(st)
+                local = pose_c[:3, :3].T @ (tip[:3, 3] - pose_c[:3, 3])
+                if stroke is not None:
+                    pe = float(point_segment_distance(local, *stroke))
+                else:
+                    axis, sign = SURFACES[face]
+                    pe = float(max(abs(local[axis] - sign * dims_nom[axis] / 2.0),
+                                   abs(np.linalg.norm(np.delete(local, axis)) - CIRCLE_RADIUS_M)))
+                phase_max_pen = max(phase_max_pen, pe)
+                if pe > 2.5e-4:
+                    raise ValueError(f'{pid}: pen tip error {pe*1000:.3f} mm > 0.25 mm')
+
+        max_closure_m = max(max_closure_m, phase_max_cm)
+        max_closure_rad = max(max_closure_rad, phase_max_cr)
+        max_pen_err_m = max(max_pen_err_m, phase_max_pen)
+        min_nb_gap_m = min(min_nb_gap_m, phase_min_gap)
+
+        end_state = dict(prev_state, **dict(zip(all_names_24, values[-1, 0, :])))
+        rec = dict(
+            id=pid, duration_s=float(times[-1]), checked_samples=len(dense_t),
+            minimum_neighbor_gap_m=phase_min_gap,
+            fixed_grip_error_m=phase_max_cm, fixed_grip_error_rad=phase_max_cr,
+            virtual_task_error_m=phase_max_pen,
+            start=prev_state, end=end_state, trajectories=trajs,
+        )
+        pfile = hw_dir / f'{pid}.json'
+        write_json(pfile, rec)
+        hw_controller_files[pid] = sha256_file(pfile)
+        hw_phases_report.append({k: v for k, v in rec.items() if k not in ('trajectories', 'start', 'end')})
+        prev_state = end_state
+        hw_total_s += float(times[-1])
+
+    hw_proof = dict(
+        schema_version=1,
+        success=True,
+        executable=False,
+        robot_commands_sent=False,
+        phase='FINITE_CONTROLLER_INTERPOLATION_AUDIT_PASSED',
+        model_signature=hw_signature,
+        worker_arm=WORKER,
+        pen_model='pen_grasp_v1',
+        pen_length_m=PEN_LENGTH_M,
+        physical_tool_modes=['dry_run_empty_gripper', 'real_pen_grasp_v1'],
+        measured_carton=dict(dimensions_nominal_m=dims_nom.tolist(), collision_outer_m=outer),
+        task_obstacles=obstacles,
+        limits=dict(joint_rad_s=0.1, tcp_m_s=1.0 / 12.0, acceleration_rad_s2=0.2),
+        geometry_check_step_rad=0.0025,
+        minimum_neighbor_gap_m=min_nb_gap_m,
+        max_fixed_grip_error_m=max_closure_m,
+        max_fixed_grip_error_rad=max_closure_rad,
+        max_pen_tip_error_m=max_pen_err_m,
+        total_duration_s=hw_total_s,
+        wall_s=time.monotonic() - begun,
+        phases=hw_phases_report,
+        controller_files=hw_controller_files,
+        required_followup='Explicit Motion Review and current N100 state binding before any real execution',
+    )
+    write_json(hw_dir / 'proof.json', hw_proof)
+
+    # --- Export B: Gazebo 1:1 drawing_recipe.json (1.0 rad/s, 18-joint active + 24-joint state) ---
+    gz_dir = out / 'gazebo_1p0'
+    gz_dir.mkdir(parents=True, exist_ok=True)
+    active_arms = (*HOLDERS, WORKER)
+    active_names_18 = [j for a in active_arms for j in joint_names(a)]
+    holder_names_12 = [j for a in HOLDERS for j in joint_names(a)]
+
+    def make_recipe_phase(pid, states, face, is_draw, stroke, use_holders_only=False):
+        jns = holder_names_12 if use_holders_only else active_names_18
+        pos = [[st[j] for j in jns] for st in states]
+        kind = 'CARTESIAN_LINE' if len(pos) > 2 else 'JOINT'
+        seg = plan_segment(dict(kind=kind, knots=np.linspace(0.0, 1.0, len(pos)).tolist(),
+                                positions=pos, check={}),
+                           velocity=float(task_cfg['joint_velocity_rad_s']),
+                           acceleration=float(task_cfg['joint_acceleration_rad_s2']),
+                           jerk=float(task_cfg['joint_jerk_rad_s3']))
+        d = dict(id=pid, joint_names=jns, duration_s=seg['time_law']['duration_s'], segment=seg)
+        if face is not None:
+            d['face'] = face
+        if is_draw:
+            d['drawing'] = True
+        if stroke is not None:
+            d['stroke'] = dict(kind='line', start_local_m=stroke[0].tolist(), end_local_m=stroke[1].tolist())
+        return d
+
+    connectors = [
+        make_recipe_phase('lift', all_raw_phases[0][1], None, False, None, use_holders_only=True),
+        make_recipe_phase('worker_to_drawing_start', all_raw_phases[1][1], None, False, None),
+        make_recipe_phase('reverse_worker_to_drawing_start', all_raw_phases[-2][1], None, False, None),
+        make_recipe_phase('set_down', all_raw_phases[-1][1], None, False, None, use_holders_only=True),
+    ]
+    drawing_phases = [
+        make_recipe_phase(pid, sts, face, is_draw, stroke)
+        for pid, sts, _, face, is_draw, stroke in all_raw_phases[2:-2]
+    ]
+    recipe = seal(dict(
+        connectors=connectors,
+        drawing=dict(
+            status='MODEL_CHECKED_1TO1',
+            executable=False,
+            working_arm=WORKER,
+            pen_model='pen_grasp_v1',
+            pen_length_m=PEN_LENGTH_M,
+            pen_radius_m=PEN_RADIUS_M,
+            min_arm_gap_m=MIN_NEIGHBOR_GAP_M,
+            velocity_rad_s=float(task_cfg['joint_velocity_rad_s']),
+            initial_state=standoff_state,
+            names=active_names_18,
+            grasp_offsets={a: v.tolist() for a, v in teacher.offsets.items()},
+            dimensions_m=dims_nom.tolist(),
+            phases=drawing_phases,
+        ),
+    ))
+    write_json(gz_dir / 'drawing_recipe.json', recipe)
+
+    # --- Export C: Interactive HTML viewer ---
+    viewer_frames = []
+    elapsed = 0.0
+    for pid, states, poses, face, is_draw, stroke in all_raw_phases:
+        stride = max(1, len(states) // 25)
+        idxs = sorted(set(range(0, len(states), stride)) | {len(states) - 1})
+        phase_dur = next(p['duration_s'] for p in hw_phases_report if p['id'] == pid)
+        for k in idxs:
+            st = states[k]
+            t_local = phase_dur * (k / max(1, len(states) - 1))
+            pose_c = poses[k]
+            tip = model.actual_tip(st)
+            viewer_frames.append(dict(
+                time_s=float(elapsed + t_local), phase=pid, drawing=bool(is_draw), face=face,
+                pose=pose_c.tolist(), tip=tip[:3, 3].tolist(),
+                marker_base=(tip[:3, 3] - 0.12 * tip[:3, 2]).tolist(),
+                world={arm: pts.round(5).tolist() for arm, pts in problem.spheres.world(st).items()},
+            ))
+        elapsed += phase_dur
+
+    model.write_viewer(
+        out / 'viewer.html',
+        frames=viewer_frames,
+        duration_s=elapsed,
+        summary=dict(status='MODEL_SEQUENCE_COMPLETE', processing_wall_s=round(time.monotonic() - begun, 2),
+                     phases=[dict(kind='phase_start', phase=p['id'], model_time_s=0.0) for p in hw_phases_report],
+                     detected_events=dict(agent_intervention=None), feedback=[]),
+        program=dict(surfaces=['y_max', 'z_min', 'y_min'],
+                     scope='1:1 Sim-to-Real 3-face carton drawing (left_rear UR7e, 283.5mm pen_grasp_v1, 440x345x180mm carton, right_table_mount)'),
+        policy='1:1 y_max circle -> z_min Nikolaus + circle -> y_min circle -> return -> set_down',
+    )
+
+    print(json.dumps(dict(
+        success=True,
+        output=str(out),
+        model_signature=hw_signature,
+        phases=len(hw_phases_report),
+        hw_total_duration_s=round(hw_total_s, 3),
+        min_neighbor_gap_mm=round(min_nb_gap_m * 1000, 3),
+        max_grip_closure_mm=round(max_closure_m * 1000, 5),
+        max_pen_tip_error_mm=round(max_pen_err_m * 1000, 5),
+    ), indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    plan_and_qualify(args)
+
+
+if __name__ == '__main__':
+    main()

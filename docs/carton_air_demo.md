@@ -1,4 +1,30 @@
-# Dreiarmprobe ohne Werkzeug
+# Karton-Bemal-Demo (1:1 Sim-to-Real & Historie)
+
+## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten, 01.12.2026)
+
+Aktiver Nachfolger der veralteten `left_front`-/`run05`-Luftprobe für das eingemessene Zellmodell (`3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`) und das aktuelle Hardware-Inventar (`config/hardware_inventory.yaml`):
+
+- **Arbeits- und Trägerarme:** `left_rear` (UR7e) führt den Stift; `right_front` und `right_rear` (UR5e) halten den Karton; `left_front` (UR5) bleibt geparkt (`max_delta = 2,66e-15 rad`).
+- **Vermessener Karton & Ablage:** `uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json` (`440 × 342,5 × 180 mm` nominal, `440 × 345 × 180 mm` dünnwandige Kollisionshülle), Start auf `right_table_top` (`[0,19125, -0,200, 0,003]`, `Rz(+90°)`, vollständig auf der `400 × 550 mm` `right_charuco_plate` abgestützt und `> 155 mm` frei zur rechten Klemme).
+- **Reales Stift-CAD (`pen_grasp_v1`):** `adapter-1.stl`, `adapter-2.stl`, `21 mm` Schaft (`r = 10,5 mm`), Spitze exakt bei `283,5 mm` entlang `left_rear_tool0 +Z`. Dadurch ist die geplante Bahn **1:1** sowohl für den ersten Trockenlauf **ohne physischen Stift** als auch danach **mit gegriffenem Stift** (`pen-left-rear-v1`) qualifiziert.
+- **Rechte Tischbefestigung (`right_table_mount`):** Konservative FCL- und Gazebo-Hüllboxen aus `uwa_cell_description/assets/right_table_mount/assembly.dae` (`uwa_cell_tasks/scene.py:right_table_mount_obstacles` & `tools/task_obstacles.py`):
+  - `task_obstacle_right_table_clamp_and_board` (`15 mm` allseitiger Sicherheitszuschlag um Klemme, Schraubstock, Schiene und mobiles `450 × 360 × 3 mm` Board)
+  - `task_obstacle_right_table_tube` (`40 mm` radialer Zuschlag und `100 mm` Deckenzuschlag um die `Ø 19 × 1200 mm` Edelstahlstange)
+- **Aufgabenfolge (reine 3-Flächen-Bemalung ohne Bohrpunkte):** `lift` -> `worker_to_drawing_start` -> `y_max`-Kreis (`r = 25 mm`) -> `present_z_min` (`roll 80°`, `yaw -25°`) -> *Haus vom Nikolaus* (`docs/examples/nikolaus_surface_path.json`) + Bodenkreis (`r = 25 mm`) -> `present_y_min` (`roll 180°`, `yaw -25°`) -> `y_min`-Kreis (`r = 25 mm`) -> `return_from_y_min` -> `return_box` -> `reverse_worker_to_drawing_start` -> `set_down`.
+- **Werkzeuge, Konfiguration & Ausgabepaket:**
+  - Planer & Qualifizierer: `tools/plan_carton_drawing_1to1.py`
+  - Gazebo-Konfiguration (`1,0 rad/s`): `uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml`
+  - Qualifiziertes Paket: `setup/tasks/carton-drawing-1to1-20261201/` mit `hardware_0p1/` (`0,1 rad/s`, `1/12 m/s` TCP, `0,2 rad/s²`), `gazebo_1p0/drawing_recipe.json`, `gazebo_scene/` und `viewer.html`.
+- **Verifizierte Prüfnachweise (01.12.2026):**
+  - `hardware_0p1/proof.json`: `30` Phasen, Gesamtdauer `378,238 s` (`executable: false`, `robot_commands_sent: false`), min. Nachbararmabstand `75,299 mm` (`>= 40 mm`), max. Griffschließfehler `0,000008 mm` (`< 0,1 mm`), Stiftspitzenfehler `0,0 mm` (`<= 0,25 mm`), Spitzenwerte `0,098799 rad/s` (`<= 0,1`), `0,191665 rad/s²` (`<= 0,2`), `0,063339 m/s` TCP (`<= 0,083333 m/s`), vollständige SHA-256- und FCL-Prüfung (inkl. `right_table_mount` & Kamerapole).
+  - Gazebo-End-to-End-Prüfung: `prepare_scene(...)`, `ContactDrawing.compile(...)` über alle `30` Trajektorien bei `1,0 rad/s` (`compile_max_marker_err_mm: 0,0`) und Headless-`gz sim -s -r --iterations 5` ohne Kollision bestanden.
+  - Vor realer Ausführung weiterhin erforderlich: explizite Motion Review sowie aktuelle N100-Istzustands- und Objektlagebindung (Hardware-Laden geladener Objekte ist weiterhin separat freizugeben).
+
+---
+
+## Historisch / Überholt (26.–30.11.2026): Dreiarmprobe ohne Werkzeug (`left_front` + `run05`)
+
+> Hinweis: Die folgenden Abschnitte beschreiben den früheren `left_front`-Luftversuch auf Basis des alten `404 × 342 × 163 mm`-Assets und `house_drill_home_20261120_01/run05` (`54` Phasen inkl. Axialbohrungen) und sind durch das obige `1:1`-Paket unter `setup/tasks/carton-drawing-1to1-20261201/` abgelöst.
 
 Nutzerauftrag26.11.2026: Nach abgeschlossenem Kartongriff die bereits in
 Gazebo gezeigte Haus-/Kreis-/Axialfolge für reale Arme vorbereiten. Der

@@ -74,7 +74,7 @@
 
 ## Erneuter Ablauf nach dem bestätigten Hub um 15:20 AWST
 
-- Codex, in Arbeit. Beansprucht sind die Return-to-Home-Planung und bei
+- Codex, abgeschlossen. Beansprucht waren die Return-to-Home-Planung und bei
   erfolgreichem Nachweis die Vorbereitung des vom Nutzer beauftragten
   Live-Laufs über die Bedienerfreigaben. Diagnose und Änderung der
   Aufgabenabfrage betreffen den Library-Runner.
@@ -82,3 +82,23 @@
   N100-Abgleich des neuen Hubendes rechts vorne 0,076 mrad und rechts
   hinten 0,022 mrad. Arbeitsraum freigegeben, keine offenen Reviews,
   vollständige Kollisionsdaten, keine bekannten Kontakte.
+- Wiederholung ausschließlich der lesenden ROS-Statusabfrage nach einem
+  Discovery-Timeout einmalig in den Library-Runner aufgenommen. Der
+  vollständige Hubnachweis wird bereits vor Kontaktfreigabe und
+  unmittelbar vor dem Schließen geprüft. Laufende Aufgabenversionen
+  künftig bis zum Abschluss erhalten.
+- Das neue Hubprofil bindet die rechte Tischplatte und die benachbarte
+  linke Platte aus demselben Hubnachweis. Die rechte Auflage kam in der
+  Modellprüfung zuerst zum Kontakt. Plan only mit Iststart bestanden.
+  Gemeinsame 150-mm-Rückzugsfahrt in 6,89 s. 42 gezielte Tests bestanden.
+- Live-Lauf `b3b583e1f4e7472284429067e8ea8050` regulär gestartet.
+  Öffnungsfreigabe mit aktuellem Bild in Motion Review, ID
+  `cc22dbe9b5c64fe58f13d39f9af64c40`. Beide Greifer um 15:34:07 AWST
+  offen bestätigt, jeweils POS 3. Der Bediener bestätigte die Ablage im
+  nächsten Review. Der N100 bestätigte um 15:40:48 AWST den gemeinsamen
+  Rückzug und um 15:41:38 AWST die gemeinsame direkte Homefahrt.
+  Maximale Abweichung vom Ziel an den rechten Armen je unter 0,07 mrad.
+  Library-Status `done`, Exitcode 0. Reguläre Fahrzeit 42,09 s ohne
+  Bedienerwartezeiten. Eigene Dateien, Library-Workflow, OAK4-Lease und
+  Hardwarezugriff wieder freigegeben.
+  [Programmlauf](../../../setup/tasks/uwa_program_library/b3b583e1f4e7472284429067e8ea8050/progress.json).

@@ -139,6 +139,21 @@ def unloaded_strategy():
     )
 
 
+def local_strategy(request):
+    objects = request["objects"]
+    if not objects:
+        return unloaded_strategy()
+    if all(row.get("source") == "carton" for row in objects):
+        return dict(
+            home_routes=["upright_then_base", "direct", "rrt_connect"],
+            placement_routes=list(PLACEMENT_ROUTES),
+            source="local_recorded_carton",
+            reason="Recorded in-place carton return uses the deterministic local Home route order without an external Hydrogen call.",
+            assumptions=[],
+        )
+    return None
+
+
 def _start_oak4(out, live_config):
     cam = live_inputs(live_config)
     camera = carton_camera(out, cam["focus"])
@@ -332,11 +347,18 @@ def run(args, progress):
             status = {"settings": {"speed_percent": 100 / 3}}
             write(out / "snapshot.json", snapshot)
             write(out / "request.json", request)
-            progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
-            recommendation = load_json(args.advice) if args.advice else strategy(request)
+            fixed = None if args.advice else local_strategy(request)
+            if args.advice:
+                recommendation = load_json(args.advice)
+            elif fixed is not None:
+                recommendation = fixed
+            else:
+                progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
+                recommendation = strategy(request)
         else:
             request = validate_request(load_json(args.request))
-            need_hydrogen = not args.advice and bool(request["objects"])
+            fixed = None if args.advice else local_strategy(request)
+            need_hydrogen = not args.advice and fixed is None
             need_camera = args.mode == "live" and bool(request["objects"]) and args.live_config is not None
             with ThreadPoolExecutor(max_workers=3) as pool:
                 obs_future = pool.submit(observe, out, live=(args.mode == "live"))
@@ -361,7 +383,7 @@ def run(args, progress):
                         progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
                         recommendation = adv_future.result()
                     else:
-                        recommendation = unloaded_strategy()
+                        recommendation = fixed
                 finally:
                     if cam_future is not None:
                         try:
