@@ -10,13 +10,15 @@ processes can remain available for the next Start + ROS.
 | --- | --- |
 | **Standby** | Stops the configured `ros.urp` if active, then switches off power to the arm drives. The control boxes, Teach Pendants and Dashboard stay online. |
 | **Start + ROS** | Uses the [existing UR bringup](ur_bringup.md): reuses or starts the local ROS drivers, enables the arms, releases the brakes and starts the configured `ros.urp`. |
+| **Shut down all four controllers…** | In the **Robot power** tab, opens a confirmation with **Cancel** selected by default. **Shut down all four** calls the four UR ROS dashboard `shutdown` services to switch off the control boxes and Teach Pendants. |
 | **Safety log** | Shows recorded guard events, carton workflow failures and review decisions from the past 24 hours. **Refresh log** reads the sources again. **Save logs** saves a fresh snapshot on ROSmini. |
 
-Finish the experiment before Standby; put down any load that needs powered
-holding. A non-ROS program is left alone and reported. Keep the work area clear
-for Start. These actions are for temporary standby, not emergency stop or
-electrical isolation. The app does not send movement targets, reset stops or
-shut down the control boxes.
+Finish the experiment and put down any load that needs powered holding before
+Standby or controller shutdown. Standby leaves a non-ROS program alone and
+reports it. Keep the work area clear for Start. For controller shutdown the
+app reports success, rejection, or missing confirmation separately for each
+arm. **SHUTDOWN ACKNOWLEDGED** records the controller's reply. To use the
+cell again, power on the controllers at the Teach Pendants, then use **Start + ROS**.
 
 Each arm is reported independently. **DRIVES OFF** requires Dashboard
 confirmation of `POWER_OFF` and a stopped program; **ROS READY** requires
@@ -34,6 +36,10 @@ For agents: `scripts/ur_cell_power.py status` emits one JSON event per arm
 and a final event. The explicit `standby` and `start` CLI modes act on
 physical hardware, share the bringup lock, and return nonzero on an incomplete
 action. They are never run by a read-only refresh or app startup.
+`scripts/shutdown_ur_controllers.sh check` only discovers the four shutdown
+services. The explicit `shutdown` mode uses the same bringup lock and runs
+on the host with the driver nodes. On the N100, its two helper files live
+in `src/multi_arm_manipulation_UWA/scripts/` inside the selected runtime.
 
 ## N100 driver host
 

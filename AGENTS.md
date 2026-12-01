@@ -23,6 +23,14 @@
   [`docs/n100_protection_todos.md`](docs/n100_protection_todos.md) abgelegt
   und bei der nächsten genehmigten Überarbeitung des N100-Schutzes gesichtet.
 
+## Vollständiger UR-Controller-Shutdown, Nutzerauftrag 01.12.2026
+
+- **Shut down all four controllers…** ist eine ausdrückliche Bedienaktion
+  mit Bestätigung und **Cancel** als Standard. Sie nutzt auf dem Treiberhost
+  ausschließlich die vier ROS-Dashboard-Dienste `shutdown`. Ein gemeldeter
+  Erfolg bedeutet eine bestätigte Anforderung je Controller.
+  [Bedienung](docs/ur_power_gui.md)
+
 ## Versionsbindung für laufende Program-Library-Aufgaben, 01.12.2026
 
 - Aufgabenquellen und Modelle eines laufenden, nach Prüfsumme gebundenen

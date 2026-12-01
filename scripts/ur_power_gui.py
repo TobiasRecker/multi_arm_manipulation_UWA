@@ -48,7 +48,7 @@ GUIDANCE = {
     'state_inconsistent': 'Program and arm status disagree. Check the Teach Pendant.',
     'state_changed': 'Robot status changed during preparation. Review it before retrying.',
 }
-ACTIONS = {'standby': 'Standby', 'start': 'Start + ROS'}
+ACTIONS = {'standby': 'Standby', 'start': 'Start + ROS', 'shutdown': 'Controller shutdown'}
 RESTART_PORT_ENV = 'UWA_ROBOT_POWER_RESTART_PORT'
 
 
@@ -73,6 +73,16 @@ def protection_command(n100=False, mock=False):
             'source "$1"; exec /usr/bin/python3 "$2" --mode "$3"', 'uwa-protection',
             str(ROOT/'scripts/control_env.bash'), str(ROOT/'scripts/protection_bridge.py'),
             'mock' if mock else 'hardware']
+
+
+def controller_shutdown_command(n100):
+    script = 'scripts/shutdown_ur_controllers.sh'
+    if n100:
+        return ['/usr/bin/ssh', '-F', str(N100_SSH_CONFIG), '-o', 'ConnectTimeout=5',
+                '-o', 'BatchMode=yes', 'uwa-n100-robot-lan',
+                remote_runtime_command('src/multi_arm_manipulation_UWA/' + script,
+                                       ['shutdown'], environment=True)]
+    return ['/bin/bash', str(ROOT / script), 'shutdown']
 
 
 class ProtectionControls(QtWidgets.QFrame):
@@ -308,6 +318,10 @@ def present(row):
         return 'ROS READY', 'good', ' · '.join(['Drives on · ros.urp connected', *details])
     if code == 'standby':
         return 'DRIVES OFF', 'off', ' · '.join(['Control box online', *details])
+    if code == 'shutdown_acknowledged':
+        return 'SHUTDOWN ACKNOWLEDGED', 'off', row['detail']
+    if code in ('shutdown_unavailable', 'shutdown_unconfirmed', 'shutdown_rejected'):
+        return 'CHECK SHUTDOWN', 'warn', row['detail']
     if code == 'needs_preparation':
         mode = data.get('mode', 'unknown').replace('_', ' ').title()
         playback = data.get('playback', 'unknown').title()
@@ -366,6 +380,7 @@ class Window(QtWidgets.QWidget):
                          color:#102744;background:#edf2f9;border:1px solid #bdcddd}
             QPushButton#start {background:#075d54;color:#fff;border-color:#075d54}
             QPushButton#standby {background:#20374e;color:#fff;border-color:#20374e}
+            QPushButton#controllerShutdown:enabled {background:#fff1dc;color:#572a00;border-color:#9d500d}
             QPushButton:focus {border:2px solid #2079c5}
             QPushButton:hover {border-color:#2079c5}
             QPushButton:disabled {background:#e8edf4;color:#596a7c;border-color:#c9d3df}
@@ -457,8 +472,12 @@ class Window(QtWidgets.QWidget):
         buttons.addWidget(self.standby, 1)
         buttons.addWidget(self.start, 1)
         power_page.addLayout(buttons)
+        self.shutdown_button = QtWidgets.QPushButton('Shut down all four controllers…', objectName='controllerShutdown')
+        self.shutdown_button.setToolTip('Fully shut down the UR control boxes via their ROS dashboard services.')
+        self.shutdown_button.clicked.connect(self.confirm_controller_shutdown)
+        power_page.addWidget(self.shutdown_button, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
         caption = QtWidgets.QLabel(
-            'Finish the experiment before Standby. Keep the work area clear for Start.',
+            'Finish the experiment before Standby or controller shutdown. Keep the work area clear for Start.',
             objectName='armDetail')
         caption.setWordWrap(True)
         power_page.addWidget(caption)
@@ -576,8 +595,30 @@ class Window(QtWidgets.QWidget):
             self.feedback.setText('Open the program library in your browser: ' + self.library_url.toString())
 
     def controls(self):
-        for item in (self.start, self.standby, self.refresh):
+        for item in (self.start, self.standby, self.shutdown_button, self.refresh):
             item.setEnabled(self.mode is None)
+
+    def confirm_controller_shutdown(self):
+        if self.mock or self.mode is not None:
+            return
+        dialog = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
+                                       'Shut down UR controllers',
+                                       'Shut down all four UR controllers?', parent=self)
+        dialog.setInformativeText('Finish the experiment and put down any load before confirming. '
+                                  'The UR control boxes and Teach Pendants will power down.')
+        cancel = dialog.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+        shutdown = dialog.addButton('Shut down all four', QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        refresh_active = self.refresh_timer.isActive()
+        self.refresh_timer.stop()
+        try:
+            dialog.exec()
+            if dialog.clickedButton() == shutdown:
+                self.launch('shutdown')
+        finally:
+            if refresh_active:
+                self.refresh_timer.start()
 
     def record(self, kind, value, *, repeat=False):
         if not self.log_session or (not repeat and self.logged.get(kind) == value):
@@ -625,7 +666,8 @@ class Window(QtWidgets.QWidget):
             self.feedback.setText(f'{ACTIONS[mode]} in progress…')
             for rid in self.rows:
                 self.set_arm(rid, 'PENDING', 'busy', 'Waiting for its turn.')
-        self.process.start(self.backend[0], [*self.backend[1:], mode])
+        command = controller_shutdown_command(self.n100) if mode == 'shutdown' else [*self.backend, mode]
+        self.process.start(command[0], command[1:])
 
     def read_output(self):
         self.stdout.extend(bytes(self.process.readAllStandardOutput()))
@@ -664,8 +706,13 @@ class Window(QtWidgets.QWidget):
             else:
                 self.record('power result', packet, repeat=True)
                 self.have_result = True
-                self.feedback.setText(f'{ACTIONS[self.mode]} complete for all four arms.'
-                    if packet['success'] else f'{ACTIONS[self.mode]} incomplete. Check the arm messages above.')
+                if not packet['success']:
+                    message = f'{ACTIONS[self.mode]} incomplete. Check the arm messages above.'
+                elif self.mode == 'shutdown':
+                    message = 'Shutdown acknowledged by all four controllers.'
+                else:
+                    message = f'{ACTIONS[self.mode]} complete for all four arms.'
+                self.feedback.setText(message)
         elif event == 'error':
             self.record(f'{self.mode} error', packet, repeat=self.mode in ACTIONS)
             self.completed = True

@@ -241,6 +241,40 @@ def test_candidate_ipc_identity_is_separate_and_stable_without_changing_default(
         instance_address(uid=1000,candidate='relative/minimal')
 
 
+def test_controller_shutdown_requires_its_own_confirmation(tmp_path, monkeypatch, app):
+    monkeypatch.setenv('UWA_WS', str(tmp_path))
+    transport, _ = bridge_command(tmp_path)
+    backend = [sys.executable, '-c', 'pass']
+    window = Window(backend, protection_transport=transport)
+    window.refresh_timer.stop()
+    events = []
+    monkeypatch.setattr(window, 'launch', events.append)
+    app.processEvents()
+    events.clear()
+
+    def choose(role):
+        def click(dialog):
+            cancel = dialog.button(QtWidgets.QMessageBox.StandardButton.Cancel)
+            assert dialog.defaultButton() == dialog.escapeButton() == cancel
+            assert events == []
+            selected = next(button for button in dialog.buttons() if dialog.buttonRole(button) == role)
+            selected.click()
+            return 0
+        monkeypatch.setattr(QtWidgets.QMessageBox, 'exec', click)
+
+    try:
+        choose(QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        window.shutdown_button.click()
+        assert not events
+        choose(QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+        window.shutdown_button.click()
+        assert events == ['shutdown']
+        assert present(dict(code='shutdown_acknowledged', detail='Acknowledged')) == (
+            'SHUTDOWN ACKNOWLEDGED', 'off', 'Acknowledged')
+    finally:
+        window.close()
+
+
 def test_restart_relaunches_the_library_at_the_same_address(tmp_path, monkeypatch, app):
     monkeypatch.setenv('UWA_WS', str(tmp_path))
     transport, requests = bridge_command(tmp_path)
