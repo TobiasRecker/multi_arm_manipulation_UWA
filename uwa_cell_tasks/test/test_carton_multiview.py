@@ -21,6 +21,19 @@ def pose(x=0., yaw=0.):
     return result
 
 
+def test_rejected_multiview_lists_the_two_camera_failures(tmp_path):
+    source = tmp_path/'robot.urdf'
+    source.write_text('<robot name="test"/>')
+    output = tmp_path/'output'
+    views = {'oak4': {'fit_rejected': 'Best corner residual 18.2 mm'},
+             'oak_usb': {'fit_rejected': 'Best corner residual 55.4 mm'}}
+    with pytest.raises(ValueError, match='OAK4.*18\\.2 mm.*OAK Pro.*55\\.4 mm'):
+        multi.combine({'description': str(source), 'views': views}, output)
+    decision = json.loads((output/'decision.json').read_text())
+    assert not decision['success']
+    assert '55.4 mm' in decision['error']
+
+
 @pytest.mark.parametrize('outcome', ['accepted', 'still_disagrees', 'fit_rejected'])
 def test_cross_view_remeasurement_keeps_strict_fit_and_comparison(tmp_path, monkeypatch, outcome):
     primary = tmp_path/'primary'

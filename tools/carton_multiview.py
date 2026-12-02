@@ -279,9 +279,17 @@ def combine(manifest, output, *, prechecked=None):
     if used_precheck:
         report['verification_origin'] = 'speculative'
     try:
-        if not accepted and any(view.get('fit_rejected') == carton_hydrogen.INDIVIDUAL_QUOTA_REACHED
-                                for view in views.values()):
-            raise ValueError(carton_hydrogen.INDIVIDUAL_QUOTA_REACHED)
+        if not accepted:
+            labels = {'oak4': 'OAK4', 'oak_usb': 'OAK Pro'}
+            failures = []
+            for name, view in views.items():
+                reason = view.get('fit_rejected') or view.get('unavailable')
+                if reason == carton_hydrogen.INDIVIDUAL_QUOTA_REACHED:
+                    raise ValueError(reason)
+                if reason:
+                    failures.append(f'{labels.get(name, name)} · {reason}')
+            if failures:
+                raise ValueError('No accepted carton pose. ' + ' · '.join(failures))
         pose, decision = select_pose([b['T_world_object_candidate'] for _, b in accepted], verification,
                                      dimensions=dimensions)
         primary_name, binding = accepted[0]

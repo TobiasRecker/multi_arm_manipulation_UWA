@@ -191,3 +191,87 @@ def test_prepare_review_offline_snapshot(tmp_path):
     store = ReviewStore(out_dir / 'isolated_review_store')
     exported = store.export(report['isolated_ticket_id'])
     assert exported['sha256'] == report['isolated_ticket_sha256']
+
+
+def test_prepare_review_uses_n100_review_status(tmp_path):
+    pkg = REPO.parents[1] / 'setup/tasks/carton-drawing-1to1-20261201'
+    if not (pkg / 'hardware_0p1/proof.json').is_file():
+        return
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from prepare_carton_drawing_1to1_review import prepare_review
+    from return_home_model import model_identity
+    from uwa_cell_description.configuration import joint_names
+    from uwa_cell_motion.common import ROBOT_IDS, config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+    from uwa_cell_tasks.motion_review import START_PERCENT
+
+    lift0 = json.loads((pkg / 'hardware_0p1/lift.json').read_text())
+    hw_prob = HardwareProblem(
+        tmp_path / 'hw_n100',
+        config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
+        REPO / 'config/hardware_inventory.yaml',
+    )
+    snap_file = tmp_path / 'n100_review_snapshot.json'
+    snap_file.write_text(json.dumps({
+        'snapshot': {
+            'model_signature': hw_prob.signature,
+            'model_identity': model_identity(hw_prob),
+            'protection_backend': 'minimal',
+            'arms': {
+                arm: {'samples': [{'actual_q': [lift0['start'][j] for j in joint_names(arm)]}]}
+                for arm in ROBOT_IDS
+            },
+        },
+        'protection_status': {'known_collisions': [], 'unavailable_arms': []},
+        'review_status': {
+            'area_released': True,
+            'session_id': 'sess-123',
+            'settings': {'speed_percent': START_PERCENT},
+            'pending': [],
+        },
+    }))
+
+    report = prepare_review(pkg, tmp_path / 'out_n100', snapshot_file=snap_file)
+    assert report['review_store_source'] == 'n100'
+    assert report['n100_review_store_area_released'] is True
+    assert report['n100_review_store_session_id'] == 'sess-123'
+    assert report['n100_review_store_pending'] == 0
+    assert 'work_area_not_released' not in report['missing_prerequisites']
+
+
+def test_expand_periodic_branches_left_rear():
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import expand_periodic_branches
+
+    park_q = np.array([-5.706553, -2.010597, 0.969806, -0.516285, -1.519000, 2.153505])
+    ik_q = np.array([0.5766, -2.010597, 0.969806, -0.516285, -1.519000, -4.1296])
+    bounds = np.array([[-2.0 * np.pi, 2.0 * np.pi]] * 6)
+    branches = expand_periodic_branches(ik_q, park_q, bounds)
+    assert len(branches) >= 2
+    assert np.max(np.abs(branches[0] - park_q)) < 0.01
+
+
+def test_load_bound_held_run_e009a722(tmp_path):
+    run_dir = REPO.parents[1] / 'setup/tasks/uwa_program_library/e009a7225aed4a70b2a9d54c96b5a57b'
+    if not (run_dir / 'plan/weigh-plan/proof.json').is_file():
+        return
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import load_bound_held_run
+    from uwa_cell_motion.common import config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+
+    hw_prob = HardwareProblem(
+        tmp_path / 'hw_bound',
+        config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
+        REPO / 'config/hardware_inventory.yaml',
+    )
+    bound = load_bound_held_run(run_dir, hw_prob)
+    table_pose = json.loads((run_dir / 'carton-near-ends.json').read_bytes())['T_world_object_candidate']
+    weigh_proof = json.loads((run_dir / 'plan/weigh-plan/proof.json').read_bytes())
+    assert np.isclose(bound['height_m'], float(weigh_proof['height_m']))
+    assert np.isclose(bound['T_world_held_corner'][2, 3], float(table_pose[2][3]) + float(weigh_proof['height_m']))
+    assert bound['metadata']['run_id'] == 'e009a7225aed4a70b2a9d54c96b5a57b'
+    assert len(bound['metadata']['weigh_proof_sha256']) == 64

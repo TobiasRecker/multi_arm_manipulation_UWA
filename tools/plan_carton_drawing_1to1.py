@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.interpolate import BPoly, make_interp_spline
 from scipy.spatial import ConvexHull
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
@@ -41,7 +41,7 @@ from task_obstacles import append_boxes
 from uwa_cell_tasks.box_drawing import DrawingModel, STANDOFF, SURFACES
 from uwa_cell_tasks.contact_drawing import controller_spline
 from uwa_cell_tasks.core import ARMS, seal
-from uwa_cell_tasks.reviewed_carton import speed_envelope
+from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, speed_envelope
 from uwa_cell_tasks.scene import append_obstacle_boxes, carton_shapes, right_table_mount_obstacles
 from uwa_cell_tasks.timing import interpolation_peaks
 from uwa_cell_tasks.workpiece_paths import SurfacePolyline, point_segment_distance
@@ -228,7 +228,7 @@ class Measured1to1Teacher:
 
     def __init__(self, problem, held_model, dimensions_nominal, triangles,
                  initial_center, start_state, tcp_offsets, offsets, env_boxes,
-                 nominal_jaws):
+                 nominal_jaws, *, held_above_table=False):
         self.problem = problem
         self.collision = problem.collision
         self.held_model = held_model
@@ -244,6 +244,7 @@ class Measured1to1Teacher:
             v.setflags(write=False)
         self.environment_boxes = env_boxes
         self.nominal_jaws = dict(nominal_jaws)
+        self.held_above_table = bool(held_above_table)
         self.source = REPO / 'config/carton_programs/carton-supported-v1.json'
         self.source_sha256 = sha256_file(self.source)
         self.center_offset = np.eye(4)
@@ -301,9 +302,9 @@ class Measured1to1Teacher:
         if not self.collision.check(state)[0]:
             return False
         pose_corner = pose_center @ self.inv_center
-        # Allow table/board support contact only when resting flush on right_charuco_plate (<= 1.5 mm).
+        # Allow table/board support contact only when starting flush on right_charuco_plate (<= 1.5 mm).
         z_lift = float(pose_center[2, 3] - self.initial[2, 3])
-        on_support = abs(z_lift) <= 0.0015
+        on_support = False if self.held_above_table else (abs(z_lift) <= 0.0015)
         self.held_model.scene.allowed_collision_matrix.set_entry(
             'right_table_plate', 'air_demo_carton', on_support
         )
@@ -539,6 +540,181 @@ def _plan_worker_route(model, problem, lifted_center, lifted_state, park_q, targ
     return dense
 
 
+def expand_periodic_branches(q, park_q, bounds):
+    """Return 2*pi-equivalent joint vectors within bounds ordered nearest to park_q."""
+    q = np.asarray(q, dtype=float)
+    park_q = np.asarray(park_q, dtype=float)
+    bounds = np.asarray(bounds, dtype=float)
+    per_joint = []
+    for k in range(len(q)):
+        opts = [float(q[k])]
+        for m in (-2, -1, 1, 2):
+            shifted = float(q[k] + m * 2.0 * np.pi)
+            if bounds[k, 0] + 1e-6 <= shifted <= bounds[k, 1] - 1e-6:
+                if not any(abs(shifted - existing) < 1e-6 for existing in opts):
+                    opts.append(shifted)
+        opts.sort(key=lambda val: abs(val - float(park_q[k])))
+        per_joint.append(opts)
+    candidates = [np.asarray(vec, dtype=float) for vec in itertools.product(*per_joint)]
+    candidates.sort(key=lambda vec: float(np.linalg.norm(vec - park_q)))
+    return candidates
+
+
+def _matching_run_input(evidence, key, run_dir):
+    entry = evidence['inputs'][key]
+    paths = [Path(entry['path'])]
+    if key == 'object_pose':
+        paths = [
+            run_dir / 'carton-near-ends.json',
+            run_dir / 'multiview/object-pose.json',
+            run_dir / 'registration/object-pose.json',
+            Path(entry['path']),
+        ]
+    elif key == 'contact_scene':
+        paths.insert(0, run_dir / 'held-carton-scene.json')
+    for path in paths:
+        if path.is_file() and sha256_file(path) == entry['sha256']:
+            return json.loads(path.read_bytes()), entry['sha256'], str(path)
+    raise ValueError(f'Recorded carton {key} is missing or differs from lift evidence in {run_dir}')
+
+
+def load_bound_held_run(run_dir, problem, snapshot_file=None):
+    """Load and SHA-256-verify a completed Program Library carton weigh-lift run."""
+    run_dir = Path(run_dir).resolve()
+    plan = run_dir / 'plan'
+    evidence = json.loads((plan / 'high-plan/evidence.json').read_bytes())
+    proof = json.loads((plan / 'weigh-plan/proof.json').read_bytes())
+    reviewed = json.loads((plan / 'weigh-plan/review.json').read_bytes())
+
+    if proof.get('success') is not True:
+        raise ValueError(f'Bound Program Library run {run_dir} has no successful weigh proof')
+    if (reviewed.get('model_signature') != problem.signature
+            or reviewed.get('hardware_binding') != problem.binding):
+        raise ValueError(
+            f'Bound run {run_dir} belongs to a different cell model '
+            f'({reviewed.get("model_signature")} != {problem.signature})'
+        )
+
+    object_pose, object_pose_sha, _ = _matching_run_input(evidence, 'object_pose', run_dir)
+    contact_scene, contact_scene_sha, _ = _matching_run_input(evidence, 'contact_scene', run_dir)
+    T_world_table_carton = np.asarray(object_pose['T_world_object_candidate'], dtype=float)
+    height_m = float(proof['height_m'])
+    T_world_held_corner = T_world_table_carton.copy()
+    T_world_held_corner[2, 3] += height_m
+
+    start_q = {k: float(v) for k, v in proof['end'].items()}
+    if snapshot_file is not None:
+        payload = json.loads(Path(snapshot_file).read_bytes())
+        snap = payload.get('snapshot', payload)
+        arms = snap.get('arms', {})
+        live_q = {}
+        for arm in ROBOT_IDS:
+            samples = arms.get(arm, {}).get('samples', [])
+            if not samples:
+                raise ValueError(f'Missing samples for arm {arm} in snapshot file {snapshot_file}')
+            q_vec = np.asarray(samples[-1]['actual_q'], dtype=float)
+            names = joint_names(arm)
+            if q_vec.shape != (len(names),) or not np.isfinite(q_vec).all():
+                raise ValueError(f'Invalid joint vector for arm {arm} in snapshot file {snapshot_file}')
+            live_q.update(zip(names, map(float, q_vec), strict=True))
+        for arm in HOLDERS:
+            for j in joint_names(arm):
+                if abs(live_q[j] - start_q[j]) > START_TOLERANCE:
+                    raise ValueError(
+                        f'{arm} joint {j} differs from bound weigh end ({live_q[j]:.6f} vs {start_q[j]:.6f})'
+                    )
+        start_q.update(live_q)
+
+    nominal_jaws = {k: float(v) for k, v in proof['nominal_contact_joints'].items()}
+    run_meta_path = run_dir / 'run.json'
+    run_id = run_dir.name
+    if run_meta_path.is_file():
+        run_id = json.loads(run_meta_path.read_bytes()).get('id', run_id)
+
+    return dict(
+        start_q=start_q,
+        nominal_jaws=nominal_jaws,
+        T_world_held_corner=T_world_held_corner,
+        height_m=height_m,
+        contact_scene=contact_scene,
+        metadata=dict(
+            run_id=run_id,
+            run_dir=str(run_dir),
+            weigh_proof_sha256=sha256_file(plan / 'weigh-plan/proof.json'),
+            object_pose_sha256=object_pose_sha,
+            contact_scene_sha256=contact_scene_sha,
+            held_height_m=height_m,
+            T_world_held_corner=T_world_held_corner.tolist(),
+        ),
+    )
+
+
+def _plan_bound_lift(teacher, T_held_center, start_q):
+    """Plan C1-smooth transition from held lifted carton pose to the 1:1 drawing workspace pose."""
+    if not teacher.full_check(T_held_center, start_q):
+        raise ValueError('Bound held carton start pose collides in FCL')
+    start_gaps = [d['clearance_m'] for d in teacher.distances(T_held_center, start_q)]
+    if min(start_gaps) < MIN_NEIGHBOR_GAP_M:
+        raise ValueError(f'Bound held start neighbor gap {min(start_gaps):.4f} m < {MIN_NEIGHBOR_GAP_M}')
+
+    R_level = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+    x_xy = np.array([T_held_center[0, 0], T_held_center[1, 0], 0.0], dtype=float)
+    x_xy /= max(float(np.linalg.norm(x_xy)), 1e-12)
+    z_up = np.array([0.0, 0.0, 1.0], dtype=float)
+    R_held_level = np.column_stack([x_xy, np.cross(z_up, x_xy), z_up])
+
+    targets = [
+        ([0.2536, 0.1648, 1.1533], R_level),
+        ([0.22, 0.14, 1.1533], R_level),
+        ([0.20, 0.12, 1.1533], R_level),
+        ([0.18, 0.10, 1.1533], R_level),
+        ([0.15, 0.08, 1.1533], R_level),
+        ([float(T_held_center[0, 3]), float(T_held_center[1, 3]), 1.1533], R_held_level),
+    ]
+
+    p0 = T_held_center[:3, 3].copy()
+    errors = []
+    n_lift = 100
+    u_pure_up = 0.35
+    for xyz_tgt, rot_tgt in targets:
+        p1 = np.asarray(xyz_tgt, dtype=float)
+        rot_seq = Rotation.from_matrix(np.stack([T_held_center[:3, :3], rot_tgt], axis=0))
+        slerp = Slerp([0.0, 1.0], rot_seq)
+        linear_z = ((p1[2] - p0[2]) * u_pure_up >= 0.050)
+        states = [dict(start_q)]
+        poses = [T_held_center.copy()]
+        try:
+            for i in range(1, n_lift + 1):
+                u = i / n_lift
+                p_cur = np.eye(4)
+                if u <= u_pure_up:
+                    blend = 0.0
+                    z_cur = p0[2] + (p1[2] - p0[2]) * u if linear_z else p0[2] + 0.050 * (u / u_pure_up)
+                else:
+                    s = (u - u_pure_up) / (1.0 - u_pure_up)
+                    blend = s * s * (3.0 - 2.0 * s)
+                    z_cur = (
+                        p0[2] + (p1[2] - p0[2]) * u
+                        if linear_z
+                        else (p0[2] + 0.050) + (p1[2] - (p0[2] + 0.050)) * blend
+                    )
+                xy_cur = p0[:2] + (p1[:2] - p0[:2]) * blend
+                p_cur[:3, :3] = T_held_center[:3, :3] if blend == 0.0 else slerp([blend])[0].as_matrix()
+                p_cur[:3, 3] = [xy_cur[0], xy_cur[1], z_cur]
+                s_cur = teacher.solve(p_cur, states[-1])
+                if not teacher.full_check(p_cur, s_cur):
+                    raise ValueError(f'Bound lift step {i} collides in FCL')
+                gaps = [d['clearance_m'] for d in teacher.distances(p_cur, s_cur)]
+                if min(gaps) < MIN_NEIGHBOR_GAP_M:
+                    raise ValueError(f'Bound lift step {i} gap {min(gaps):.4f} m < {MIN_NEIGHBOR_GAP_M}')
+                states.append(s_cur)
+                poses.append(p_cur)
+            return states, poses
+        except ValueError as exc:
+            errors.append(f'{xyz_tgt}: {exc}')
+    raise ValueError('Failed to transition bound held carton to drawing workspace: ' + '; '.join(errors))
+
+
 def plan_and_qualify(args):
     begun = time.monotonic()
     out = args.output.resolve()
@@ -589,18 +765,28 @@ def plan_and_qualify(args):
 
     held_model = build_held_fcl_model(problem, shapes, obstacles, out / 'held-fcl', physical=True)
 
-    # Carton pose on tilted right_table_top
-    anchor = task_cfg['object_anchor']
-    T_world_table_carton = anchor_pose(layout, anchor['frame']) @ np.asarray(anchor['T_anchor_object'], float)
-
-    start_table_q, nominal_jaws = setup_table_grasp(
-        problem, held_model, layout, task_cfg, shapes, T_world_table_carton, dims_nom
-    )
-
     center_offset = np.eye(4)
     center_offset[:3, 3] = dims_nom / 2.0
-    T_table_center = T_world_table_carton @ center_offset
     tcp_offsets = {a: np.eye(4) for a in HOLDERS}
+
+    bound = None
+    if getattr(args, 'bind_held_run', None):
+        bound = load_bound_held_run(
+            args.bind_held_run, problem, snapshot_file=getattr(args, 'snapshot_file', None)
+        )
+        start_table_q = dict(bound['start_q'])
+        nominal_jaws = dict(bound['nominal_jaws'])
+        T_table_center = bound['T_world_held_corner'] @ center_offset
+    else:
+        # Carton pose on tilted right_table_top
+        anchor = task_cfg['object_anchor']
+        T_world_table_carton = anchor_pose(layout, anchor['frame']) @ np.asarray(anchor['T_anchor_object'], float)
+
+        start_table_q, nominal_jaws = setup_table_grasp(
+            problem, held_model, layout, task_cfg, shapes, T_world_table_carton, dims_nom
+        )
+        T_table_center = T_world_table_carton @ center_offset
+
     offsets_table = {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS}
 
     env_boxes = []
@@ -614,30 +800,34 @@ def plan_and_qualify(args):
 
     teacher = Measured1to1Teacher(
         problem, held_model, dims_nom, triangles,
-        T_table_center, start_table_q, tcp_offsets, offsets_table, env_boxes, nominal_jaws
+        T_table_center, start_table_q, tcp_offsets, offsets_table, env_boxes, nominal_jaws,
+        held_above_table=(bound is not None),
     )
 
-    # Plan C1-smooth lift from table -> working pose (pure vertical first >= 56 mm, then smoothstep XY shift)
-    lift_states, lift_poses = [dict(start_table_q)], [T_table_center.copy()]
-    n_lift = 100
-    u_pure_up = 0.35
-    for i in range(1, n_lift + 1):
-        u = i / n_lift
-        p_cur = T_table_center.copy()
-        p_cur[2, 3] += float(CARTON_WORK_SHIFT_M[2]) * u
-        if u > u_pure_up:
-            s = (u - u_pure_up) / (1.0 - u_pure_up)
-            blend = s * s * (3.0 - 2.0 * s)
-            p_cur[0, 3] += float(CARTON_WORK_SHIFT_M[0]) * blend
-            p_cur[1, 3] += float(CARTON_WORK_SHIFT_M[1]) * blend
-        s_cur = teacher.solve(p_cur, lift_states[-1])
-        if not teacher.full_check(p_cur, s_cur):
-            raise ValueError(f'Lift at step {i} collides')
-        gaps = [d['clearance_m'] for d in teacher.distances(p_cur, s_cur)]
-        if min(gaps) < MIN_NEIGHBOR_GAP_M:
-            raise ValueError(f'Lift at step {i} neighbor gap {min(gaps):.4f} < {MIN_NEIGHBOR_GAP_M}')
-        lift_states.append(s_cur)
-        lift_poses.append(p_cur)
+    if bound is not None:
+        lift_states, lift_poses = _plan_bound_lift(teacher, T_table_center, start_table_q)
+    else:
+        # Plan C1-smooth lift from table -> working pose (pure vertical first >= 56 mm, then smoothstep XY shift)
+        lift_states, lift_poses = [dict(start_table_q)], [T_table_center.copy()]
+        n_lift = 100
+        u_pure_up = 0.35
+        for i in range(1, n_lift + 1):
+            u = i / n_lift
+            p_cur = T_table_center.copy()
+            p_cur[2, 3] += float(CARTON_WORK_SHIFT_M[2]) * u
+            if u > u_pure_up:
+                s = (u - u_pure_up) / (1.0 - u_pure_up)
+                blend = s * s * (3.0 - 2.0 * s)
+                p_cur[0, 3] += float(CARTON_WORK_SHIFT_M[0]) * blend
+                p_cur[1, 3] += float(CARTON_WORK_SHIFT_M[1]) * blend
+            s_cur = teacher.solve(p_cur, lift_states[-1])
+            if not teacher.full_check(p_cur, s_cur):
+                raise ValueError(f'Lift at step {i} collides')
+            gaps = [d['clearance_m'] for d in teacher.distances(p_cur, s_cur)]
+            if min(gaps) < MIN_NEIGHBOR_GAP_M:
+                raise ValueError(f'Lift at step {i} neighbor gap {min(gaps):.4f} < {MIN_NEIGHBOR_GAP_M}')
+            lift_states.append(s_cur)
+            lift_poses.append(p_cur)
     lifted_center = lift_poses[-1].copy()
     lifted_state = dict(lift_states[-1])
 
@@ -678,22 +868,24 @@ def plan_and_qualify(args):
         def summary(self): return {'status': 'MODEL_SEQUENCE_COMPLETE', 'phases': [], 'detected_events': {}, 'feedback': []}
     model.episode = _DummyEpisode()
 
-    # Solve y_max standoff pose for left_rear from parked state
+    # Solve y_max standoff pose for left_rear from parked state (with 2*pi branch expansion)
     standoff_tip = model.tip_target(model.pose, 'y_max', 0.0, standoff=STANDOFF)
     standoff_tool0 = model.tool0_target(standoff_tip)
-    park_q = np.array([lifted_state[j] for j in joint_names(WORKER)])
+    w_names = joint_names(WORKER)
+    w_bounds = np.array([problem.collision.bounds[j] for j in w_names], dtype=float)
+    park_q = np.array([lifted_state[j] for j in w_names])
     guesses = [park_q] + list(np.random.default_rng(17).uniform(-3.0, 3.0, (40, 6)))
     candidates_q = []
     for guess in guesses:
         try:
-            q = solve_near(problem, WORKER, lifted_state, standoff_tool0, guess)
-            if not any(np.linalg.norm(q - c) < 1e-4 for c in candidates_q):
-                candidates_q.append(q)
+            q_raw = solve_near(problem, WORKER, lifted_state, standoff_tool0, guess)
+            for q in expand_periodic_branches(q_raw, park_q, w_bounds):
+                if not any(np.linalg.norm(q - c) < 1e-4 for c in candidates_q):
+                    candidates_q.append(q)
         except ValueError:
             continue
     valid_q = []
     contact_tip = model.tip_target(lifted_center, 'y_max', 0.0, standoff=0.0)
-    w_names = joint_names(WORKER)
     for q in candidates_q:
         cand_st = dict(lifted_state, **dict(zip(w_names, q)))
         try:
@@ -968,6 +1160,7 @@ def plan_and_qualify(args):
         wall_s=time.monotonic() - begun,
         phases=hw_phases_report,
         controller_files=hw_controller_files,
+        bound_held_run=(bound['metadata'] if bound is not None else None),
         required_followup='Explicit Motion Review and current N100 state binding before any real execution',
     )
     write_json(hw_dir / 'proof.json', hw_proof)
@@ -1074,6 +1267,10 @@ def plan_and_qualify(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--bind-held-run', type=Path, default=None,
+                        help='Completed Program Library carton-supported-v1 run directory to bind start pose from')
+    parser.add_argument('--snapshot-file', type=Path, default=None,
+                        help='Optional N100 snapshot JSON to verify and bind exact live 4-arm joints')
     args = parser.parse_args()
     plan_and_qualify(args)
 

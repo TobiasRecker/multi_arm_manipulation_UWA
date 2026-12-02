@@ -103,6 +103,14 @@ def test_measured_carton_rim_and_collision_use_the_measured_ranges():
     np.testing.assert_allclose(corners[:, 2], [.1775]*4)
 
 
+def test_measured_carton_hint_gives_dimensions_without_projection():
+    hint = agent.geometry_hint({'physical_carton': geometry.physical_carton()})
+    assert '440 × 342.5 mm' in hint
+    assert '175–180 mm' in hint
+    assert 'Eckensatz' in hint
+    assert agent.geometry_hint({}) == ''
+
+
 def test_measured_rim_fits_a_lower_side_without_knowing_its_label():
     ctx, _, _ = fixture()
     measured = geometry.physical_carton()
@@ -130,6 +138,11 @@ def test_retry_tiles_map_native_pixels_back_to_the_detail_frame(tmp_path):
     assert len(crops) == 8
     mapped = agent.tile_corners(windows, [[500, 500]]*4, ctx['image_window'])
     np.testing.assert_array_equal(mapped, corners)
+    wide, _ = agent.detail_tiles(image, ctx, corners, wide=True)
+    for small, large in zip(windows, wide, strict=True):
+        assert large[0] <= small[0] < small[2] <= large[2]
+        assert large[1] <= small[1] < small[3] <= large[3]
+        assert large[3] - large[1] > 2 * (small[3] - small[1])
 
 
 

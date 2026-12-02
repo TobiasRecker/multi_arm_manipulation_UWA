@@ -1,0 +1,9 @@
+# Eindeutige Karton-Eckfalten in der Program Library
+
+- Agent: Codex
+- Status: abgeschlossen, 02.12.2026 Australia/Perth
+- Läufe `217d3aef` und `6742963b` erhielten gültige Gemini-Antworten. Die 15-mm-Eckrestgrenze war aktiv. Die Bildprotokolle zeigen bei beiden Kameras u. a. Verwechslungen von freien bedruckten Laschenspitzen mit den Falten an der Öffnung. Die besten Eckreste im neueren Fehllauf betrugen 18,22 mm (OAK4) und 55,36 mm (OAK Pro).
+- Der Bildauftrag beschreibt die zur Öffnung gewandte Kante und nennt die Maße aus dem vermessenen Kartonmodell (440 × 342,5 mm Grundfläche, 175–180 mm Eckhöhe). Gemini soll vier sichtbare, zusammengehörige Falten vorschlagen. Die kalibrierte Projektion, Stützfläche und Toleranzprüfung bleiben im lokalen Geometriemodell. Nach einem groben Fehlfit enthalten die unveränderten Detailkacheln mehr Umgebung für die Suche nach der echten Falte. Die Abbruchdiagnose zeigt pro Kamera den besten Eckrest und die Streuungen an. Der Kontingenthinweis bleibt direkt erkennbar.
+- Replay mit den zwei gespeicherten Bildern von `6742963b` über den bereits freigegebenen Hydrogen-Dienst. Beide Fits bestanden nach je zwei Bildrunden mit 8,13 mm (OAK4) und 8,27 mm (OAK Pro). Der lokale Zweikamera-Vergleich akzeptierte die Pose mit 4,29 mm Mittelpunktdifferenz und 1,00° Winkelabweichung. Im Replay zu `217d3aef` bestand OAK Pro mit 5,66 mm. OAK4 verfehlte dort weiterhin den Einzelfit. Die Replays verwendeten ausschließlich gespeicherte Aufnahmen.
+- 79 gezielte Tests und N100-Preflight bestanden. Rosmini und N100 abgeglichen. N100-Sicherung im aktiven Kandidaten unter `tasks/backup-carton-visible-seams-20261202.C1c5oG/original`. Ein Realablauf mit der neuen Erkennung ist noch zu erproben.
+- Freigabe: Bearbeitete Dateien und Programmabläufe wieder freigegeben.

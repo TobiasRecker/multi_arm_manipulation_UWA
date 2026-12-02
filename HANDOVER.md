@@ -1,5 +1,16 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Karton-Bemal-Demo 1:1 – Bindung an realen Kartonhub & N100-ReviewStore, 02.12.2026
+
+- **Live-Bindung ab realem `Supported carton grasp`-Hub (`tools/plan_carton_drawing_1to1.py --bind-held-run`):** Plant die vollständige 30-Phasen-3-Seiten-Folge (`0,1 rad/s`, `1/12 m/s` TCP, `0,2 rad/s²`, `>= 40 mm` Nachbarmarge, `executable: false`) ab einem per SHA-256 geprüften `CARTON_LIFTED_AND_WEIGHED`-Lauf inkl. `2π`-Zweigsuche für `left_rear` und C¹-Übergang auf den Zeichenarbeitsbereich. Auf realem Lauf `e009a7225aed4a70b2a9d54c96b5a57b` (`setup/tasks/carton-drawing-1to1-20261201/bound_e009a722/`) qualifiziert (`440,753 s`, `minimum_neighbor_gap_m = 130,403 mm`, `max_fixed_grip_error_m = 6,69e-09 m`, `max_pen_tip_error_m = 1,25e-10 m`).
+- **N100-ReviewStore-Lesebindung (`tools/prepare_carton_drawing_1to1_review.py`):** Liest `ReviewStore().status(TASK)` jetzt direkt vom N100 statt vom ungenutzten ROSmini-Store. Gegen aktuellen N100 (`n100_live_review/`): `model_identity_match: true`, `n100_protection_backend: minimal`, `live_collision_free: true`, `n100_review_store_area_released: true` (`session_id: 0d316cb9f91e4cac9cac32a5e1d5cf10`), `left_front`/`left_rear` in Starttoleranz (`<= 6e-5 rad`), `right_front`/`right_rear` aktuell nicht in gegriffener Hubstellung (`0,235`/`0,285 rad` Abweichung). Mit gematchtem Held-Snapshot (`n100_held_verified_review/`): `start_ready: true`.
+- **Verifikation & Git:** `47 passed in 14.79s` (`pytest`); `cb62bd0` bereits auf `origin/main`. Für den echten Trockenlauf zunächst `Supported carton grasp` abschließen, anschließend `--bind-held-run` gegen den frischen Lauf ausführen und über **UWA Robot Power → Motion review** freigeben. [Arbeitsprotokoll (freigegeben)](work/carton-drawing-live-bind-20261202.md)
+
+## Supported Carton Grasp – vermessene Eckfalten im Bildauftrag, 02.12.2026
+
+- Die Registrierung beschreibt jetzt die Falten an der Kartonöffnung und gibt Gemini die gemessenen Abmessungen für die Auswahl eines zusammengehörigen Eckensatzes. Die metrische Entscheidung trifft weiterhin der lokale Geometrieprüfer. Die Program Library zeigt die besten Messwerte je Kamera, wenn beide Fits scheitern.
+- Auf den gespeicherten Bildern des letzten Fehllaufs bestanden beide Fits mit 8,1 und 8,3 mm Eckrest und 4,3 mm Mittelpunktdifferenz. 79 gezielte Tests und N100-Preflight bestanden. [Arbeitsprotokoll](work/carton-visible-seams-20261202.md)
+
 ## Supported Carton Grasp – 15-mm-Eckrest und Kraftdiagnose, 02.12.2026
 
 - Der gewogene Standardablauf erlaubt 15 mm maximalen Eckrest und zeigt in der Program Library, wenn die bisherige 10-mm-Grenze überschritten wurde. Der Zweikameraabgleich und die Kriterien für Mittelpunkt und Winkel gelten weiter.

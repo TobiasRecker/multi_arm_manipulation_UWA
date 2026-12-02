@@ -122,7 +122,7 @@ def verify_hardware_package(package_dir, problem):
 
 
 def read_n100_snapshot(ssh_config=None):
-    """Collect a strictly read-only 4-arm snapshot and protection status from N100."""
+    """Collect a strictly read-only 4-arm snapshot, protection status, and ReviewStore status from N100."""
     cfg = Path(ssh_config or (WS / 'setup/n100/ssh_config'))
     model_id_src = (REPO / 'tools/return_home_model.py').read_text()
     lightweight_src = (REPO / 'tools/lightweight_hardware_model.py').read_text()
@@ -135,16 +135,18 @@ def read_n100_snapshot(ssh_config=None):
         'from uwa_cell_motion.common import config\n'
         'from uwa_cell_motion.minimal_execution import protection_call\n'
         'from uwa_cell_tasks.minimal_snapshot import observe\n'
+        'from uwa_cell_tasks.motion_review import ReviewStore, TASK\n'
         'binding = {}\n'
         'exec(sys.argv[1], binding)\n'
         'lightweight = {"__self_sha256__": hashlib.sha256(sys.argv[2].encode()).hexdigest()}\n'
         'exec(sys.argv[2], lightweight)\n'
         'status = protection_call("status")["detail"]\n'
         'snapshot = observe()\n'
+        'review_status = ReviewStore().status(TASK)\n'
         'with TemporaryDirectory(prefix="n100-id-") as tmp:\n'
         '    p = lightweight["lightweight_hardware_problem"](Path(tmp), config(Path("src/multi_arm_manipulation_UWA/uwa_cell_motion/config/hardware_carton_supported_trend.yaml")), Path("src/multi_arm_manipulation_UWA/config/hardware_inventory.yaml"))\n'
         '    snapshot["model_identity"] = binding["model_identity"](p)\n'
-        'print(json.dumps(dict(snapshot=snapshot, protection_status=status), allow_nan=False))\n'
+        'print(json.dumps(dict(snapshot=snapshot, protection_status=status, review_status=review_status), allow_nan=False))\n'
         '\' ' + subprocess.list2cmdline([model_id_src, lightweight_src])
     )
     proc = subprocess.run(
@@ -172,7 +174,7 @@ def extract_live_positions(n100_payload):
     return live_q
 
 
-def build_preview_urdf(problem, package_dir, groups):
+def build_preview_urdf(problem, package_dir, groups, proof=None):
     """Build RViz preview URDF with right_table_mount, pen_grasp_v1, and carried carton visual."""
     root = ET.fromstring(problem.original_description)
     obstacles = right_table_mount_obstacles(problem.original_description)
@@ -180,20 +182,23 @@ def build_preview_urdf(problem, package_dir, groups):
     root = ET.fromstring(urdf_with_obs)
     attach_pen_geometry(root, 'left_rear', adapter_only=False)
 
-    # Attach visual measured carton to right_front_tool0 at qualified grasp start offset.
+    measured_scale = [0.44 / 0.4040377352558782, 0.3425 / 0.34232575250557695, 0.18 / 0.16331085642446724]
+    bound = (proof or {}).get('bound_held_run')
     scene_json = Path(package_dir) / 'gazebo_scene/scene.json'
-    if scene_json.is_file():
+    if isinstance(bound, dict) and bound.get('T_world_held_corner'):
+        obj_pose = np.asarray(bound['T_world_held_corner'], dtype=float)
+        visual_scale = measured_scale
+    elif scene_json.is_file():
         scene = read_json(scene_json)
         obj_pose = np.asarray(scene['T_world_object'], dtype=float)
         visual_scale = scene.get('visual_scale')
     else:
         layout = load_layout()
-        task_cfg = {}
         import yaml
         task_cfg = yaml.safe_load((REPO / 'uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml').read_text())
         anchor = task_cfg['object_anchor']
         obj_pose = anchor_pose(layout, anchor['frame']) @ np.asarray(anchor['T_anchor_object'], dtype=float)
-        visual_scale = [0.44 / 0.4040377352558782, 0.3425 / 0.34232575250557695, 0.18 / 0.16331085642446724]
+        visual_scale = measured_scale
 
     start_rf = groups[0]['start']
     rf_tool0 = Chain(problem.original_description, 'world', 'right_front_tool0').forward(start_rf)
@@ -268,7 +273,14 @@ def prepare_review(package_dir, output_dir, *, snapshot_file=None, hw_config=DEF
                 plan_start_q=[round(float(v), 6) for v in tgt],
             )
 
-        live_store_status = ReviewStore().status(TASK)
+        n100_review_status = n100_payload.get('review_status')
+        if isinstance(n100_review_status, dict):
+            live_store_status = n100_review_status
+            review_store_source = 'n100'
+        else:
+            live_store_status = ReviewStore().status(TASK)
+            review_store_source = 'rosmini_fallback'
+
         missing = []
         if not model_identity_match:
             missing.append('model_identity_mismatch')
@@ -283,7 +295,7 @@ def prepare_review(package_dir, output_dir, *, snapshot_file=None, hw_config=DEF
         write_json(snap_path, n100_payload)
         snap_sha = sha256_file(snap_path)
 
-        preview_urdf = build_preview_urdf(problem, package_dir, groups)
+        preview_urdf = build_preview_urdf(problem, package_dir, groups, proof=proof)
         (output_dir / 'preview.urdf').write_text(preview_urdf)
 
         nominal_jaws = {f'{a}_robotiq_85_left_knuckle_joint': 0.0 for a in REQUIRED_ARMS}
@@ -338,10 +350,18 @@ def prepare_review(package_dir, output_dir, *, snapshot_file=None, hw_config=DEF
             qualification_sha256=proof_sha,
             n100_snapshot_sha256=snap_sha,
             phase_sha256=phase_sha,
+            bound_held_run=proof.get('bound_held_run'),
             meta=meta,
             preview=preview,
         )
         write_json(output_dir / 'review_bundle.json', bundle)
+
+        pending_val = live_store_status.get('pending', 0)
+        pending_count = len(pending_val) if isinstance(pending_val, (list, tuple)) else int(pending_val)
+        n100_pending_count = None
+        if isinstance(n100_review_status, dict):
+            npv = n100_review_status.get('pending', 0)
+            n100_pending_count = len(npv) if isinstance(npv, (list, tuple)) else int(npv)
 
         binding_report = dict(
             schema_version=1,
@@ -360,8 +380,23 @@ def prepare_review(package_dir, output_dir, *, snapshot_file=None, hw_config=DEF
             start_tolerance_rad=START_CORRIDOR_RAD,
             start_ready=start_ready,
             arm_deltas=arm_deltas,
-            rosmini_review_store_area_released=bool(live_store_status.get('area_released')),
-            rosmini_review_store_speed_percent=review_speed,
+            review_store_source=review_store_source,
+            n100_review_store_area_released=(
+                bool(n100_review_status.get('area_released')) if isinstance(n100_review_status, dict) else None
+            ),
+            n100_review_store_session_id=(
+                n100_review_status.get('session_id') if isinstance(n100_review_status, dict) else None
+            ),
+            n100_review_store_speed_percent=(
+                float(n100_review_status['settings']['speed_percent'])
+                if isinstance(n100_review_status, dict) and n100_review_status.get('settings')
+                else None
+            ),
+            n100_review_store_pending=n100_pending_count,
+            active_review_store_area_released=bool(live_store_status.get('area_released')),
+            active_review_store_speed_percent=review_speed,
+            active_review_store_pending=pending_count,
+            bound_held_run=proof.get('bound_held_run'),
             missing_prerequisites=missing,
             isolated_review_store=str(iso_store_dir),
             isolated_ticket_id=ticket_id,

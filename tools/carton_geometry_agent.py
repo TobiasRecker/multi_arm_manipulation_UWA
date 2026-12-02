@@ -19,6 +19,22 @@ from carton_geometry import (
 from carton_hydrogen import valid_box
 
 PROMPT = Path(__file__).resolve().parents[1]/'docs/agent_trials/PROMPT_CARTON_GEOMETRY.md'
+SEAM_REMINDER = ('Verfolge die zur braunen Öffnung gewandte Kante bis zur kurzen Seitenwand. '
+                 'Bei einer bedruckten Lasche ist der Eckpunkt an dieser Kante, nicht an ihrer freien Spitze.')
+
+
+def geometry_hint(context):
+    measured = context.get('physical_carton')
+    if not measured:
+        return ''
+    length, width, _ = measured['dimensions_m']
+    low, high = measured['rim_height_range_m']
+    return (f'\n\nDas vermessene Objekt steht aufrecht auf dem Tisch. Die rechteckige Grundfläche ist '
+            f'{length*1000:g} × {width*1000:g} mm groß. Die Eckfalten liegen ungefähr '
+            f'{low*1000:g}–{high*1000:g} mm über der Auflage. Suche die vier sichtbaren Falten als '
+            'einen zusammengehörigen Eckensatz mit zwei langen und zwei kurzen Wandseiten. '
+            'Die bekannte Perspektive wird lokal berechnet. Im Foto darf der Satz schräg aussehen. '
+            'Verwende keine vorausberechneten oder verdeckten Punkte als Bildbeobachtung.')
 
 
 def parse_action(raw):
@@ -50,11 +66,11 @@ def parse_action(raw):
     return value
 
 
-def detail_tiles(image, context, corners, *, loaded_image=None):
+def detail_tiles(image, context, corners, *, loaded_image=None, wide=False):
     """Crop unannotated native pixels around the last observed points."""
     origin = np.array(context['image_window'][:2])
     size = np.array(context['image_window'][2:]) - origin
-    half_size = np.maximum(40, .09 * size).astype(int)
+    half_size = np.maximum(40, (.22 if wide else .09) * size).astype(int)
     image_size = np.array(context['image_size'])
     windows, blocks = [], []
 
@@ -157,7 +173,7 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                 asyncio.to_thread(load_preview),
             )
             (output/'gemini-input.jpg').write_bytes(jpeg_bytes)
-            base_prompt = PROMPT.read_text()
+            base_prompt = PROMPT.read_text() + geometry_hint(context)
             checks = 0
             tiles = None
             if local_roi is not None and detail_jpeg is not None:
@@ -172,7 +188,8 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                     {'type': 'text', 'text': base_prompt +
                         '\n\nHinweis: Ein lokaler Detailausschnitt des Kartons ist bereits beigefügt. '
                         'Alle [y,x]-Koordinaten 0–1000 beziehen sich direkt auf dieses Detailbild. '
-                        'Rufe sofort check_geometry auf. Nur falls eine Kartonecke im Ausschnitt abgeschnitten ist, melde uncertain.'},
+                        'Rufe check_geometry auf, wenn alle vier Eckfalten eindeutig sichtbar sind. '
+                        'Bei verdeckter oder unklarer Falte melde uncertain.'},
                     image_block(detail_jpeg),
                 ]
             else:
@@ -273,11 +290,12 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                         raise RuntimeError('Two geometry calls exhausted while the peer camera already accepted a pose')
                     blocks = [{'type': 'text', 'text': json.dumps(dict(
                         tool='check_geometry', measurement_id=key, **entry['geometry']), ensure_ascii=False)
-                        +'\nMarkiere bei Bedarf erneut anhand der sichtbaren Eckfalten im unveränderten Foto. Submit nur nach bestandener Prüfung.'},
+                        +'\nMarkiere die Falten erneut im unveränderten Foto. '+SEAM_REMINDER},
                         image_block(stream.getvalue())]
-                    tiles, crops = detail_tiles(image, context, corners, loaded_image=native_img)
+                    wide = measurement['max_corner_error_mm'] > 2 * measurement['limits']['corner_error_mm']
+                    tiles, crops = detail_tiles(image, context, corners, loaded_image=native_img, wide=wide)
                     entry['corner_tile_windows'] = tiles
-                    blocks.extend([{'type': 'text', 'text': 'Darunter folgen vier unveränderte Bildausschnitte um deine zuletzt gewählten Punkte. Markiere je eine sichtbare Eckfalte im jeweiligen Ausschnitt, jeweils in dessen eigenen [y,x]-Koordinaten von 0 bis 1000. Antworte mit {"action":"check_geometry_detail","tile_points_2d":[[yA,xA],[yB,xB],[yC,xC],[yD,xD]]}. Falls eine Ecke dort fehlt, kannst du stattdessen im ganzen Detailbild neu markieren.'}, *crops])
+                    blocks.extend([{'type': 'text', 'text': 'Darunter folgen vier unveränderte Bildausschnitte um deine zuletzt gewählten Punkte. Markiere je eine sichtbare Eckfalte im jeweiligen Ausschnitt, jeweils in dessen eigenen [y,x]-Koordinaten von 0 bis 1000. Antworte mit {"action":"check_geometry_detail","tile_points_2d":[[yA,xA],[yB,xB],[yC,xC],[yD,xD]]}. Falls eine Ecke dort fehlt, markiere stattdessen im ganzen Detailbild neu. '+SEAM_REMINDER}, *crops])
                 except (ValueError, TypeError, KeyError) as error:
                     entry['validation_error'] = str(error)
                     blocks = [{'type': 'text', 'text': 'Aktion verworfen: '+str(error)+

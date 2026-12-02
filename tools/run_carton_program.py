@@ -684,10 +684,21 @@ def register_current_carton(config, progress, recipe, image, metadata, *, window
             logged_command(command,out/'geometry-registration.log',200)
         except RuntimeError as error:
             report=folder/'registration.json'
-            reason=load_json(report).get('error') if report.exists() else str(error)
+            reason=(load_json(report).get('error') if report.exists() else None) or str(error)
             if reason == carton_hydrogen.INDIVIDUAL_QUOTA_REACHED:
                 raise CartonFitRejected(reason, folder) from error
-            raise CartonFitRejected('Carton mesh landmark measurement rejected: '+str(reason),folder) from error
+            audit = folder/'hydrogen-geometry.json'
+            try:
+                fits = [entry['geometry'] for entry in load_json(audit).get('rounds', []) if 'geometry' in entry]
+                if fits:
+                    best = min(fits, key=lambda fit: fit['max_corner_error_mm'])
+                    reason = (f"Best corner residual {best['max_corner_error_mm']:.1f} mm"
+                              f" (limit {best['limits']['corner_error_mm']:g} mm),"
+                              f" centre spread {best['leave_one_out_centre_spread_mm']:.1f} mm,"
+                              f" angle spread {best['leave_one_out_angle_spread_deg']:.1f}°.")
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            raise CartonFitRejected(reason, folder) from error
         return folder/'object-pose.json'
     progress.update("oak_registration", "Locating the carton in the current OAK4 image on ROSmini.")
     default_windows = config["roi"], config["face_roi"]
