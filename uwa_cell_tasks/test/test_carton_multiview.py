@@ -265,3 +265,31 @@ def test_both_camera_fits_are_attempted_and_usb_can_be_the_only_pose(tmp_path, m
     monkeypatch.setattr(runner, 'logged_command', combine)
     runner.register_multiview(config, runner.Progress(out), tmp_path, tmp_path/'oak4.png', tmp_path/'meta.json')
     assert set(attempts) == {out, out/'oak-usb'} and len(attempts) == 2
+
+
+def test_peer_accepted_flag_and_prefetched_description_share(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, 'offline_tool', lambda script, *args, **kwargs: [script, *args])
+    monkeypatch.setattr(runner, 'logged_command', lambda cmd, *a, **k: calls.append([str(x) for x in cmd]) or '')
+
+    flag = tmp_path/'peer-flag'
+    cfg = dict(localization_method='mesh_landmarks', intrinsics=tmp_path/'K', camera_session=tmp_path/'session')
+    runner.register_current_carton(cfg, runner.Progress(tmp_path), tmp_path, tmp_path/'im', tmp_path/'meta')
+    assert '--peer-accepted-flag' not in calls[-1]
+    runner.register_current_carton(cfg, runner.Progress(tmp_path), tmp_path, tmp_path/'im', tmp_path/'meta',
+                                   peer_accepted_flag=flag)
+    idx = calls[-1].index('--peer-accepted-flag')
+    assert calls[-1][idx+1] == str(flag)
+
+    # transfer_approach with pre-fetched description_resources must skip querying N100 again.
+    monkeypatch.setenv('UWA_PROTECTION_BACKEND', 'minimal')
+    monkeypatch.setattr(runner, 'n100', lambda *a: (_ for _ in ()).throw(AssertionError('Must not query N100 again')))
+    out = tmp_path/'run'; out.mkdir()
+    img = tmp_path/'img.png'; img.write_bytes(b'png')
+    meta = tmp_path/'meta.json'; meta.write_text('{}')
+    intr = tmp_path/'K.json'; intr.write_text('{}')
+    runner.transfer_approach('remote/run', Path('/ws'), tmp_path/'plan', img, meta,
+                             dict(intrinsics=intr), out, Path('/prefix'),
+                             description_resources=['--description-share', Path('/share')])
+    stage_cmd = next(c for c in calls if c[0] == 'stage_carton_plan.py')
+    assert '--description-share' in stage_cmd and '/share' in stage_cmd

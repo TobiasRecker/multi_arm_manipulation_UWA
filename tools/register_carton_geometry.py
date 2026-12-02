@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -15,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO/'uwa_cell_tasks'))
 from carton_camera_session import validate_session
 import hardware_board_reference as board_reference
-from carton_geometry import PHYSICAL_DIMENSIONS, mesh_landmarks, physical_carton, evaluate, overlay
+from carton_geometry import DEFAULT_CORNER_LIMIT_MM, PILOT_CORNER_LIMIT_MM, PHYSICAL_DIMENSIONS, mesh_landmarks, physical_carton, evaluate, overlay
 from carton_geometry_agent import observe, PROMPT
 
 ASSET = REPO/'uwa_cell_description/assets/carton_avocado_v1/asset.json'
@@ -62,6 +63,8 @@ def register(args):
     geometry = physical_carton() if getattr(args, 'measured_carton', False) else None
     if geometry:
         context.update(model_corners_m=geometry['rim_landmarks_m'], physical_carton=geometry)
+    if getattr(args, 'corner_limit_mm', None) is not None:
+        context['corner_limit_mm'] = args.corner_limit_mm
     write(output/'geometry-context.json', context)
     model_source = 'Measured carton dimensions' if geometry else 'Existing carton mesh'
     report = dict(success=False, method='direct_mesh_landmarks', attempts=[], device_commands=[],
@@ -79,13 +82,21 @@ def register(args):
             corners = observation['rim_corners_2d']
             selected = dict(corners=corners, result=evaluate(context, corners), measurement_id='recorded-landmarks')
         else:
-            selected = asyncio.run(observe(args.image, context, output))
+            selected = asyncio.run(observe(args.image, context, output, peer_accepted_flag=args.peer_accepted_flag))
         # The agent may request one native detail crop before any measurement.
         write(output/'geometry-context.json', context)
         result, corners = selected['result'], selected['corners']
         write(output/'geometry-result.json', selected)
-        cv2.imwrite(str(output/'landmark-preview.jpg'), overlay(args.image, context, corners, result))
-        report.update(geometry=result, landmark_preview=str(output/'landmark-preview.jpg'))
+        preview_out = output/'landmark-preview.jpg'
+        proposal = output/f"{selected['measurement_id']}-proposal.jpg"
+        if proposal.is_file():
+            try:
+                os.link(proposal, preview_out)
+            except OSError:
+                shutil.copyfile(proposal, preview_out)
+        else:
+            cv2.imwrite(str(preview_out), overlay(args.image, context, corners, result))
+        report.update(geometry=result, landmark_preview=str(preview_out))
         if not result['success']:
             raise ValueError(result['error'])
         Tct = np.asarray(context['T_camera_table'])
@@ -120,6 +131,12 @@ def register(args):
         binding.update(source='Current carton corner measurement + calibrated camera + table',
                        localization_method='mesh_landmarks', depth_evidence=bool(args.rgbd_directory),
                        focus=context['focus'], support_prior=report['support_prior'],
+                       localization_quality=dict(
+                           max_corner_error_mm=result['max_corner_error_mm'],
+                           corner_limit_mm=result['limits']['corner_error_mm'],
+                           centre_spread_mm=result['leave_one_out_centre_spread_mm'],
+                           angle_spread_deg=result['leave_one_out_angle_spread_deg'],
+                           required_extended_limit=result['max_corner_error_mm'] > DEFAULT_CORNER_LIMIT_MM),
                        source_inputs={str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
         if geometry:
             binding['physical_carton'] = geometry
@@ -130,7 +147,10 @@ def register(args):
                       T_world_object=(Twt @ np.asarray(result['T_table_object'])).tolist(),
                       absolute_accuracy_validated=False, preview=str(output/'landmark-preview.jpg'))
         # Existing library preview consumer, with actual connected raster marks.
-        shutil.copyfile(output/'landmark-preview.jpg', output/'pose-preview.jpg')
+        try:
+            os.link(output/'landmark-preview.jpg', output/'pose-preview.jpg')
+        except OSError:
+            shutil.copyfile(output/'landmark-preview.jpg', output/'pose-preview.jpg')
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, TimeoutError) as error:
         report['error'] = str(error) or type(error).__name__
     write(output/'geometry-context.json', context)
@@ -146,4 +166,6 @@ if __name__ == '__main__':
     parser.add_argument('--landmarks', type=Path, help='Explicit recorded proposal; still evaluated from current pixels')
     parser.add_argument('--rgbd-directory',type=Path,help='Optional aligned RGB-D snapshot; checked separately from native pixels')
     parser.add_argument('--measured-carton', action='store_true')
+    parser.add_argument('--corner-limit-mm', type=int, choices=(int(DEFAULT_CORNER_LIMIT_MM), PILOT_CORNER_LIMIT_MM))
+    parser.add_argument('--peer-accepted-flag', type=Path, help='Stop after two failed checks if another view already accepted')
     raise SystemExit(register(parser.parse_args()))

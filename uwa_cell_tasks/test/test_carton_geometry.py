@@ -53,6 +53,22 @@ def test_bad_B_is_rejected_without_silently_dropping_it():
     assert result['max_corner_error_mm'] > 10
 
 
+def test_corner_pilot_changes_only_the_corner_limit():
+    ctx, corners, _ = fixture()
+    pixels = np.asarray(corners)
+    centre = pixels.mean(axis=0)
+    expanded = np.rint(centre + 1.045 * (pixels-centre)).astype(int).tolist()
+    standard = geometry.evaluate(ctx, expanded)
+    relaxed = geometry.evaluate(dict(ctx, corner_limit_mm=15), expanded)
+    assert 10 < standard['max_corner_error_mm'] < 15
+    assert not standard['success'] and relaxed['success']
+    assert geometry.should_refine_corners(relaxed)
+    assert relaxed['limits'] == dict(corner_error_mm=15, centre_spread_mm=10, angle_spread_deg=2)
+    assert relaxed['T_table_object'] == standard['T_table_object']
+    too_wide = np.rint(centre + 1.09 * (pixels-centre)).astype(int).tolist()
+    assert not geometry.evaluate(dict(ctx, corner_limit_mm=15), too_wide)['success']
+
+
 def test_landmarks_around_one_wall_are_not_accepted_as_the_whole_rim():
     ctx, corners, _ = fixture()
     corners[2] = [int(.8*corners[1][0]+.2*corners[2][0]), corners[2][1]]
@@ -242,3 +258,195 @@ def test_legacy_staged_texture_binding_keeps_its_reference_checks(tmp_path):
     args=SimpleNamespace(image=tmp_path/'image',metadata=tmp_path/'metadata',intrinsics=tmp_path/'K',camera_session=None)
     names={p.name for p in cycle.registration_source_paths(args,{})}
     assert {'register_carton_from_oak.py','reference.npz'}<=names
+
+
+def _mock_acp(replies, prompts):
+    class Client:
+        def __init__(self, _process):
+            self.text = []
+            self.used_tools = False
+
+        async def request(self, method, params):
+            if method == 'initialize':
+                return {'agentCapabilities': {'promptCapabilities': {'image': True}}}
+            if method == 'session/new':
+                return {'sessionId': 'geometry'}
+            if method == 'session/set_config_option':
+                return {'configOptions': [
+                    {'id': 'model', 'currentValue': agent.MODEL},
+                    {'id': 'thought_level', 'currentValue': agent.EFFORT},
+                ]}
+            prompts.append(params['prompt'])
+            self.text.append(json.dumps(next(replies)))
+            return {'stopReason': 'end_turn'}
+
+    return Client
+
+
+def test_observe_stops_immediately_after_third_failed_check_without_extra_round(tmp_path, monkeypatch):
+    ctx, corners, _ = fixture()
+    image = tmp_path / 'image.png'
+    cv2.imwrite(str(image), np.zeros((1200, 1600, 3), np.uint8))
+    bad = [list(c) for c in corners]
+    bad[1][1] += 55
+    prompts = []
+    replies = iter([
+        dict(action='locate_box', box_2d=[0, 0, 1000, 1000]),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='uncertain', reason='must never be requested'),
+    ])
+
+    async def spawn(*args, **kwargs):
+        async def communicate():
+            pass
+
+        return SimpleNamespace(stdin=SimpleNamespace(close=lambda: None), communicate=communicate, returncode=0)
+
+    monkeypatch.setattr(agent.asyncio, 'create_subprocess_exec', spawn)
+    out = tmp_path / 'exhausted'
+    out.mkdir()
+    with pytest.raises(RuntimeError, match='Three geometry calls exhausted'):
+        asyncio.run(agent.observe(image, ctx, out, client_factory=_mock_acp(replies, prompts)))
+    assert len(prompts) == 4
+    audit = json.loads((out / 'hydrogen-geometry.json').read_text())
+    assert len(audit['rounds']) == 4 and not audit.get('stopped_early_peer_accepted')
+
+
+def test_observe_caps_at_two_failed_checks_only_when_peer_flag_exists(tmp_path, monkeypatch):
+    ctx, corners, _ = fixture()
+    image = tmp_path / 'image.png'
+    cv2.imwrite(str(image), np.zeros((1200, 1600, 3), np.uint8))
+    bad = [list(c) for c in corners]
+    bad[1][1] += 55
+    flag = tmp_path / 'peer-accepted'
+    flag.write_text('oak_usb\n')
+    prompts = []
+    replies = iter([
+        dict(action='locate_box', box_2d=[0, 0, 1000, 1000]),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=corners),
+    ])
+
+    async def spawn(*args, **kwargs):
+        async def communicate():
+            pass
+
+        return SimpleNamespace(stdin=SimpleNamespace(close=lambda: None), communicate=communicate, returncode=0)
+
+    monkeypatch.setattr(agent.asyncio, 'create_subprocess_exec', spawn)
+    out = tmp_path / 'peer_early'
+    out.mkdir()
+    with pytest.raises(RuntimeError, match='peer camera already accepted'):
+        asyncio.run(agent.observe(image, ctx, out, client_factory=_mock_acp(replies, prompts), peer_accepted_flag=flag))
+    assert len(prompts) == 3
+    audit = json.loads((out / 'hydrogen-geometry.json').read_text())
+    assert audit.get('stopped_early_peer_accepted') is True
+
+    # Without the peer flag present, the 3rd check still runs and succeeds.
+    flag.unlink()
+    prompts2 = []
+    replies2 = iter([
+        dict(action='locate_box', box_2d=[0, 0, 1000, 1000]),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=bad),
+        dict(action='check_geometry', rim_corners_2d=corners),
+    ])
+    out2 = tmp_path / 'no_peer_flag'
+    out2.mkdir()
+    result = asyncio.run(agent.observe(image, ctx, out2, client_factory=_mock_acp(replies2, prompts2), peer_accepted_flag=flag))
+    assert result['measurement_id'] == 'geometry-3' and len(prompts2) == 4
+
+
+def test_propose_carton_roi_handles_blank_and_synthetic_cardboard():
+    from PIL import Image
+
+    ctx = dict(image_size=[1600, 1200], image_window=[0, 0, 1600, 1200])
+    blank = Image.fromarray(np.full((1200, 1600, 3), 230, np.uint8))
+    assert geometry.propose_carton_roi(blank, ctx) is None
+
+    # Synthetic white table with central brown cardboard + green print + black rim edges.
+    canvas = np.full((1200, 1600, 3), 225, np.uint8)
+    canvas[420:720, 560:940] = (145, 110, 75)   # RGB brown cardboard (BGR -> Hue ~15)
+    canvas[620:720, 560:940] = (235, 235, 235)  # printed white wall
+    canvas[640:700, 620:880] = (55, 145, 50)    # RGB green logo
+    cv2.rectangle(canvas, (560, 420), (940, 720), (35, 35, 35), 4)
+    roi = geometry.propose_carton_roi(Image.fromarray(canvas), ctx)
+    assert roi is not None
+    x0, y0, x1, y1 = roi
+    assert x0 <= 560 and y0 <= 420 and x1 >= 940 and y1 >= 720
+
+
+def test_refine_corners_local_snaps_near_miss_to_real_image_corner():
+    from PIL import Image
+
+    ctx, corners, _ = fixture()
+    canvas = np.full((1200, 1600, 3), 220, np.uint8)
+    px = geometry.native_pixels(ctx, corners).astype(int)
+    cv2.fillPoly(canvas, [px], (135, 100, 70))
+    cv2.polylines(canvas, [px], True, (25, 25, 25), 3)
+    pil_img = Image.fromarray(canvas)
+
+    near_miss = [list(c) for c in corners]
+    near_miss[0][1] = min(1000, near_miss[0][1] + 8)  # ~12.8px (inside radius_px=14, >10mm max error)
+    raw_res = geometry.evaluate(ctx, near_miss)
+    assert not raw_res['success'] and 10.0 < raw_res['max_corner_error_mm'] <= 18.0
+
+    snapped, snapped_res, info = geometry.refine_corners_local(pil_img, ctx, near_miss, raw_res)
+    assert info is not None and info['applied'] is True
+    assert snapped_res['success'] is True and snapped_res['max_corner_error_mm'] <= 10.0
+
+    # Far-off proposal (>18mm) must NOT trigger local snapping.
+    far_off = [list(c) for c in corners]
+    far_off[0][1] = min(1000, far_off[0][1] + 25)
+    far_res = geometry.evaluate(ctx, far_off)
+    unchanged, unchanged_res, far_info = geometry.refine_corners_local(pil_img, ctx, far_off, far_res)
+    assert unchanged == far_off and far_info is None and unchanged_res is far_res
+
+    # Blank image with no corners: leave raw corners untouched with applied=False.
+    blank_res_c, blank_res, blank_info = geometry.refine_corners_local(
+        Image.fromarray(np.full((1200, 1600, 3), 220, np.uint8)), ctx, near_miss, raw_res
+    )
+    assert blank_res_c == near_miss and blank_res is raw_res and blank_info['applied'] is False
+
+
+def test_observe_skips_locate_box_with_local_roi_and_falls_back_on_uncertain(tmp_path, monkeypatch):
+    ctx, corners, _ = fixture()
+    image = tmp_path / 'image.png'
+    cv2.imwrite(str(image), np.zeros((1200, 1600, 3), np.uint8))
+
+    monkeypatch.setattr(agent, 'propose_carton_roi', lambda _img, _ctx: [0, 0, 1600, 1200])
+
+    async def spawn(*args, **kwargs):
+        async def communicate():
+            pass
+
+        return SimpleNamespace(stdin=SimpleNamespace(close=lambda: None), communicate=communicate, returncode=0)
+
+    monkeypatch.setattr(agent.asyncio, 'create_subprocess_exec', spawn)
+
+    # 1) Direct first-round check_geometry succeeds without locate_box.
+    prompts = []
+    replies = iter([dict(action='check_geometry', rim_corners_2d=corners)])
+    out1 = tmp_path / 'direct'
+    out1.mkdir()
+    result = asyncio.run(agent.observe(image, dict(ctx), out1, client_factory=_mock_acp(replies, prompts)))
+    assert result['measurement_id'] == 'geometry-1' and len(prompts) == 1
+    audit1 = json.loads((out1 / 'hydrogen-geometry.json').read_text())
+    assert audit1['local_roi_window'] == [0, 0, 1600, 1200] and not audit1.get('local_roi_fallback')
+
+    # 2) If Gemini replies uncertain on the local ROI, fall back cleanly to overview + locate_box.
+    prompts2 = []
+    replies2 = iter([
+        dict(action='uncertain', reason='corner clipped'),
+        dict(action='locate_box', box_2d=[0, 0, 1000, 1000]),
+        dict(action='check_geometry', rim_corners_2d=corners),
+    ])
+    out2 = tmp_path / 'fallback'
+    out2.mkdir()
+    result2 = asyncio.run(agent.observe(image, dict(ctx), out2, client_factory=_mock_acp(replies2, prompts2)))
+    assert result2['measurement_id'] == 'geometry-1' and len(prompts2) == 3
+    audit2 = json.loads((out2 / 'hydrogen-geometry.json').read_text())
+    assert audit2.get('local_roi_fallback') is True

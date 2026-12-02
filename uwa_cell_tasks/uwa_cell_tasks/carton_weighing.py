@@ -63,6 +63,42 @@ def capture(inventory, seconds=2.):
                     window_s=seconds, arms={arm: f.result() for arm, f in futures.items()})
 
 
+def grip_wrench_summary(reference, lifted, rotations, base_origins):
+    """Summarize changes along and around the lifted front-to-rear TCP line."""
+    front, rear = ARMS
+    tcp = {}
+    for arm in ARMS:
+        points = np.asarray([r['tcp_pose'][:3] for r in lifted['arms'][arm]], float)
+        tcp[arm] = np.asarray(base_origins[arm]) + np.asarray(rotations[arm]) @ np.median(points, axis=0)
+    line = tcp[rear] - tcp[front]
+    distance = float(np.linalg.norm(line))
+    if not math.isfinite(distance) or distance <= 0:
+        raise ValueError('No finite TCP connection axis')
+    axis = line / distance
+    arm_results = {}
+    force, moment = {}, {}
+    for arm in ARMS:
+        axis_in_base = np.asarray(rotations[arm]).T @ axis
+        windows = {}
+        for name, window in (('reference', reference), ('lifted', lifted)):
+            wrench = np.asarray([row['wrench_base'] for row in window['arms'][arm]], float)
+            if wrench.shape != (len(window['arms'][arm]), 6) or not np.isfinite(wrench).all():
+                raise ValueError('Expected finite six-component wrench samples')
+            axial_force = wrench[:, :3] @ axis_in_base
+            # The TCP moment origin lies on this axis. Shifting along the axis
+            # adds no moment component about the axis.
+            axial_moment = wrench[:, 3:] @ axis_in_base
+            windows[name] = dict(force_n_p05_p50_p95=np.percentile(axial_force, [5, 50, 95]).tolist(),
+                                 moment_nm_p05_p50_p95=np.percentile(axial_moment, [5, 50, 95]).tolist())
+        force[arm] = windows['lifted']['force_n_p05_p50_p95'][1] - windows['reference']['force_n_p05_p50_p95'][1]
+        moment[arm] = windows['lifted']['moment_nm_p05_p50_p95'][1] - windows['reference']['moment_nm_p05_p50_p95'][1]
+        arm_results[arm] = dict(**windows, force_change_n=force[arm], moment_change_nm=moment[arm])
+    return dict(tcp_axis_world=axis.tolist(), tcp_distance_m=distance, arms=arm_results,
+                opposing_axial_change_n=(force[rear]-force[front])/2, axial_sum_change_n=sum(force.values()),
+                axial_moment_sum_change_nm=sum(moment.values()),
+                windows='before closing and after the static lift')
+
+
 def estimate(reference, supported, lifted, rotations):
     """Project signed *summed* external forces, never sum their magnitudes."""
     result = dict(method='sum of world-vertical load increments / standard gravity',

@@ -22,6 +22,7 @@ library** to open the new server's address.
    - Lists calibration profile revisions chronologically with `CURRENT` badge and diffs against each previous profile, plus recent cell-related Git commits.
 2. **Read-Only N100 Protection Comparison & TODO Inbox**
    - Click **Refresh N100 status** to query the active N100 minimal protection runtime (`protection.sh status --mode hardware`) read-only via SSH and compare its `model_signature` against ROSmini.
+   - The check uses the desktop launcher's `UWA_MINIMAL_RUNTIME`. When starting the web server directly, set this variable to the absolute path of the active protection runtime on the N100.
    - Cell Registry agents never modify N100 protection, driver, or safety files. Instead, N100 suggestions raised during checks are appended to [`docs/n100_protection_todos.md`](n100_protection_todos.md) for the next authorized N100 maintenance pass.
 3. **Unified Asset & Program Compatibility Matrix**
    - Inspects all repo assets under `uwa_cell_description/assets/` (SHA-256 integrity, anchor frames, `physical_dimensions.json` comparison, layout/URDF usage, saved revision verification) and all Object-Scan drafts.

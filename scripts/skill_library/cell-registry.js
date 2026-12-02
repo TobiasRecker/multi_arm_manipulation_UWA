@@ -148,7 +148,9 @@ function renderRevisionPanel(view, data) {
     : n100.model_signature
     ? `From run snapshot ${n100.run_id || "cache"}. Click "Refresh N100 status" for live check.`
     : 'No live N100 check cached yet. Click "Refresh N100 status" to query the N100 read-only.';
-  n100Box.append(el("p", "cell-n100-note", metaText));
+  const note = el("p", "cell-n100-note", metaText);
+  if (n100.error) note.setAttribute("role", "status");
+  n100Box.append(note);
 
   if (n100.todos?.length) {
     const todoDetails = el("details", "cell-details");
@@ -252,11 +254,7 @@ function renderAssetsSection(view, data) {
   controls.append(filterGroup, search);
   section.append(head, controls);
 
-  if (view.actionError) {
-    const err = el("p", "feedback", view.actionError);
-    err.setAttribute("role", "alert");
-    section.append(err);
-  }
+  appendCheckError(section, view, "assets");
 
   const tableWrap = el("div", "cell-table-wrap");
   const table = el("table", "cell-table");
@@ -317,22 +315,7 @@ function renderAssetsSection(view, data) {
     }
 
     const tdActions = el("td", "cell-col-actions");
-    const btns = el("div", "cell-row-buttons");
-    if (needsInput) {
-      btns.append(btn("Reply to agent", "primary", () => openJobModal(view, job.id)));
-    } else if (job) {
-      btns.append(btn(job.status === "running" ? "View progress" : "Open chat", "secondary", () => openJobModal(view, job.id)));
-    }
-    const isRunning = job?.status === "running";
-    const checkLabel = asset.compatibility === "compatible" ? "Re-check" : "Check / Update";
-    const checkBtn = btn(checkLabel, needsInput || asset.compatibility === "compatible" ? "secondary" : "primary", () => startAssetCheck(view, asset.id));
-    checkBtn.disabled = isRunning || view.startingAsset === asset.id;
-    btns.append(checkBtn);
-
-    if (job?.git?.applied_to_main && !job?.git?.reverted && job?.status !== "running") {
-      btns.append(btn("Revert", "danger-outline", () => openJobModal(view, job.id, true)));
-    }
-    tdActions.append(btns);
+    tdActions.append(renderCheckActions(view, "assets", asset));
 
     tr.append(tdName, tdStatus, tdFindings, tdAgent, tdActions);
     tbody.append(tr);
@@ -359,15 +342,74 @@ function applyAssetFilter(view) {
   }
 }
 
-function renderProgramsSection(data) {
+function appendCheckError(section, view, collection) {
+  if (!view.actionError || view.actionCollection !== collection) return;
+  const err = el("p", "feedback", view.actionError);
+  err.setAttribute("role", "alert");
+  section.append(err);
+}
+
+function renderCheckActions(view, collection, item) {
+  const job = item.agent_job;
+  const needsInput = job?.status === "needs_input";
+  const openChat = (confirmRevert = false) => {
+    view.actionCollection = collection;
+    openJobModal(view, job.id, confirmRevert);
+  };
+  const actions = el("div", "cell-row-buttons");
+  if (needsInput) {
+    actions.append(btn("Reply to agent", "primary", () => openChat()));
+  } else if (job) {
+    actions.append(btn(job.status === "running" ? "View progress" : "Open chat", "secondary", () => openChat()));
+  }
+  const compatible = item.compatibility === "compatible";
+  const check = btn(compatible ? "Re-check" : "Check / Update", needsInput || compatible ? "secondary" : "primary",
+    () => startCheck(view, collection, item.id));
+  check.disabled = job?.status === "running" || view.startingChecks.has(`${collection}:${item.id}`);
+  actions.append(check);
+  if (job?.git?.applied_to_main && !job.git.reverted && job.status !== "running") {
+    actions.append(btn("Revert", "danger-outline", () => openChat(true)));
+  }
+  return actions;
+}
+
+function renderProgramName(view, item) {
+  const cell = el("td", "");
+  const name = item.name || item.program;
+  const heading = el("div", "cell-program-title");
+  const list = el("ul", "cell-list cell-program-info");
+  list.id = `cell-program-info-${encodeURIComponent(item.id)}`;
+  for (const line of item.info || []) list.append(el("li", "", line));
+  const info = el("button", "cell-info-btn", "i");
+  info.type = "button";
+  info.setAttribute("aria-label", `About ${name}, ${item.phase} phase`);
+  info.setAttribute("aria-controls", list.id);
+  const show = expanded => {
+    list.hidden = !expanded;
+    info.setAttribute("aria-expanded", String(expanded));
+  };
+  show(view.openProgramInfo.has(item.id));
+  info.addEventListener("click", () => {
+    if (list.hidden) view.openProgramInfo.add(item.id);
+    else view.openProgramInfo.delete(item.id);
+    show(view.openProgramInfo.has(item.id));
+  });
+  heading.append(el("strong", "", name), info);
+  const phase = name === item.program ? item.phase : `${item.phase} · ${item.program}`;
+  cell.append(heading, el("div", "cell-submeta", phase), list);
+  return cell;
+}
+
+function renderProgramsSection(view, data) {
   const progData = data.programs || {};
   const entries = progData.catalog_entries || [];
   const section = el("section", "panel cell-programs-panel");
   section.id = "cell-programs-section";
   section.append(
     el("h2", "", "Program & trajectory catalog compatibility"),
-    el("p", "", "Saved trajectories in trajectory-catalog matched against the active ROSmini model signature and checker identity.")
+    el("p", "", "Check saved trajectories against the active ROSmini model and checker. The agent reviews evidence and suggests offline updates.")
   );
+  appendCheckError(section, view, "programs");
   if (!entries.length) {
     section.append(el("p", "cell-muted", "No saved trajectory catalog entries found yet."));
     return section;
@@ -376,18 +418,37 @@ function renderProgramsSection(data) {
   const table = el("table", "cell-table");
   const thead = el("thead");
   const trH = el("tr");
-  for (const col of ["Program · Phase", "Status", "Matching / Total", "Recorded model signatures"]) {
+  for (const col of ["Program · Phase", "Status", "Matching / Total", "Recorded model signatures", "Agent", "Actions"]) {
     trH.append(el("th", "", col));
   }
   thead.append(trH);
   const tbody = el("tbody");
   for (const item of entries) {
     const tr = el("tr");
+    const job = item.agent_job;
+    if (job?.status === "needs_input") tr.classList.add("cell-row-needs-input");
+    const status = el("td", "cell-col-status");
+    status.append(statusPill(compatMeta[item.compatibility], item.compatibility));
+    const agent = el("td", "cell-col-agent");
+    if (job) {
+      agent.append(statusPill(jobMeta[job.status], job.status));
+      if (job.needs_input_prompt) {
+        agent.append(el("p", "cell-input-preview", job.needs_input_prompt));
+      } else if (job.summary) {
+        agent.append(el("div", "cell-submeta", job.summary));
+      }
+    } else {
+      agent.append(el("span", "cell-muted", "Not checked yet"));
+    }
+    const actions = el("td", "cell-col-actions");
+    actions.append(renderCheckActions(view, "programs", item));
     tr.append(
-      el("td", "", `${item.program} · ${item.phase}`),
-      (() => { const td = el("td"); td.append(statusPill(compatMeta[item.compatibility], item.compatibility)); return td; })(),
+      renderProgramName(view, item),
+      status,
       el("td", "", `${item.matching_current} / ${item.total_entries} (${item.outdated_entries} older)`),
-      el("td", "", (item.signatures || []).join(", ") || "—")
+      el("td", "", (item.signatures || []).join(", ") || "—"),
+      agent,
+      actions
     );
     tbody.append(tr);
   }
@@ -593,21 +654,27 @@ function scheduleJobPoll(view, jobId) {
   }, 1500);
 }
 
-async function startAssetCheck(view, assetId) {
+async function startCheck(view, collection, id) {
+  const key = `${collection}:${id}`;
   view.actionError = "";
-  view.startingAsset = assetId;
+  view.actionCollection = collection;
+  view.startingChecks.add(key);
   renderBody(view);
   try {
-    const job = await view.request(`/api/cell/assets/${encodeURIComponent(assetId)}/check`, {
+    const job = await view.request(`/api/cell/${collection}/${encodeURIComponent(id)}/check`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
-    view.startingAsset = "";
+    view.startingChecks.delete(key);
     await loadOverview(view);
-    if (activeView === view) openJobModal(view, job.id);
+    if (activeView === view) {
+      view.actionCollection = collection;
+      openJobModal(view, job.id);
+    }
   } catch (error) {
-    view.startingAsset = "";
+    view.startingChecks.delete(key);
+    view.actionCollection = collection;
     view.actionError = error.message;
     renderBody(view);
   }
@@ -671,7 +738,7 @@ async function refreshN100(view) {
       body: JSON.stringify({}),
     });
     if (view.data) view.data.n100 = n100;
-    view.n100Notice = n100.error ? `N100 check error: ${n100.error}` : "N100 status refreshed (read-only).";
+    if (!n100.error) view.n100Notice = "N100 status refreshed (read-only).";
   } catch (error) {
     view.n100Notice = `N100 refresh failed: ${error.message}`;
   } finally {
@@ -693,11 +760,11 @@ function renderBody(view) {
   const stack = el("div", "stack cell-stack");
   const sec = view.route.section;
   if (sec === "overview") {
-    stack.append(renderRevisionPanel(view, data), renderAssetsSection(view, data), renderProgramsSection(data));
+    stack.append(renderRevisionPanel(view, data), renderAssetsSection(view, data), renderProgramsSection(view, data));
   } else if (sec === "assets") {
     stack.append(renderAssetsSection(view, data));
   } else if (sec === "programs") {
-    stack.append(renderProgramsSection(data));
+    stack.append(renderProgramsSection(view, data));
   }
   view.root.replaceChildren(intro, stack);
 }
@@ -768,7 +835,9 @@ export function renderCellView(root, route, request, onSummary) {
     bgTimer: null,
     refreshingN100: false,
     n100Notice: "",
-    startingAsset: "",
+    startingChecks: new Set(),
+    openProgramInfo: new Set(),
+    actionCollection: "assets",
     actionError: "",
   };
   loadOverview(activeView);

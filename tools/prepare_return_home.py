@@ -14,6 +14,7 @@ import numpy as np
 from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
+from carton_asset import PROPERTIES_PATH as CARTON_PROPERTIES, load_properties as load_carton_properties
 REPO = Path(__file__).resolve().parents[1]
 WORKSPACE = REPO.parents[1]
 sys.path.insert(0, str(REPO / "uwa_cell_tasks"))
@@ -145,6 +146,8 @@ def recorded_object(row, directory, problem, start):
                 evidence_run=row["run_id"], commissioning=row.get("commissioning", False),
                 lift_proof_sha256=file_hash(plan / "weigh-plan/proof.json"),
                 lift_supports=proof["support"]["links"], carton_scene=scene,
+                lift_height_m=proof["height_m"],
+                lift_pose_tolerance_m=proof["support"].get("pose_tolerance_m"),
                 original_lift_end=prior is None,
                 measured_initial_gap_m=prior["measured_gap_m"] if prior else None)
 
@@ -165,18 +168,37 @@ def bottom(obj, pose):
     return float((obj["bottom_points"] @ pose[:3, :3].T + pose[:3, 3])[:, 2].min())
 
 
+def carton_asset_profile(obj, problem, geometry_hash):
+    raw = CARTON_PROPERTIES.read_bytes()
+    properties = load_carton_properties(raw)
+    placement = properties["placement"]
+    qualification = properties["return_to_home"]
+    if (qualification.get("model_signature") != problem.signature
+            or qualification.get("arms") != obj["arms"]
+            or qualification.get("geometry_sha256") != geometry_hash):
+        raise ValueError("Avocado carton: the asset placement qualification does not match the lift geometry or cell model.")
+    areas = placement.get("allowed_areas")
+    if (not isinstance(areas, list) or not areas
+            or any(area not in ("left_table", "right_table", "across_table_gap") for area in areas)):
+        raise ValueError("Avocado carton: invalid placement areas in the asset properties.")
+    return dict(qualification, sha256=sha256(raw).hexdigest(), recorded_table_area=True,
+                recorded_vertical_drop=True, max_release_gap_m=placement["max_drop_m"],
+                lift_support_links=[area + "_plate" for area in areas if area != "across_table_gap"],
+                allow_table_gap="across_table_gap" in areas, release_hardware_risk="high")
+
+
 def load_profile(obj, problem):
     path = HELD_DIR / (obj["profile"] + ".json")
-    if obj.get("evidence_run") and obj["action"] == "place" and obj["release"] == "drop" and not obj["commissioning"]:
-        specific = path.with_stem(f"{path.stem}-{obj['evidence_run']}")
-        if specific.is_file():
-            path = specific
+    geometry = json.dumps(obj["boxes"], sort_keys=True, allow_nan=False).encode()
+    geometry_hash = sha256(geometry).hexdigest()
+    if (obj.get("evidence_run") and obj["profile"] == "avocado-carton" and obj["action"] == "place"
+            and obj["release"] == "drop" and not obj["commissioning"]):
+        return carton_asset_profile(obj, problem, geometry_hash)
     if not obj["profile"] or not path.is_file():
         return {}
     data = read(path)
-    geometry = json.dumps(obj["boxes"], sort_keys=True, allow_nan=False).encode()
     if (data.get("model_signature") != problem.signature or data.get("arms") != obj["arms"]
-            or data.get("table") != obj["table"] or data.get("geometry_sha256") != sha256(geometry).hexdigest()):
+            or data.get("table") != obj["table"] or data.get("geometry_sha256") != geometry_hash):
         if obj.get("evidence_run") and obj["action"] == "place" and obj["release"] == "drop":
             raise ValueError(f"{obj['name']}: bounded drop needs a profile qualified for the current "
                              "lift geometry and support. The saved profile is for an earlier placement.")
@@ -184,7 +206,7 @@ def load_profile(obj, problem):
     evidence = path.with_name(path.stem + "-evidence.json")
     if not evidence.is_file() or data.get("evidence_sha256") != file_hash(evidence):
         raise ValueError(f"{obj['name']}: object profile qualification evidence is missing or changed.")
-    return dict(data, sha256=file_hash(path))
+    return dict(data, sha256=file_hash(path), recorded_table_area=False)
 
 
 def recorded_drop_support(problem, obj):
@@ -192,9 +214,14 @@ def recorded_drop_support(problem, obj):
     plate = f"{obj['table']}_table_plate"
     recorded_links = set(obj["lift_supports"])
     allowed_links = set(profile.get("lift_support_links", [plate]))
-    if (obj["release"] != "drop" or not obj["original_lift_end"]
-            or profile.get("lift_proof_sha256") != obj["lift_proof_sha256"]
-            or recorded_links != allowed_links or plate not in recorded_links
+    table_area = profile.get("recorded_table_area") is True
+    if table_area:
+        matches_lift = (bool(recorded_links) and recorded_links <= allowed_links and
+                        (len(recorded_links) == 1 or profile["allow_table_gap"]))
+    else:
+        matches_lift = (profile.get("lift_proof_sha256") == obj["lift_proof_sha256"] and
+                        recorded_links == allowed_links and plate in recorded_links)
+    if (obj["release"] != "drop" or not obj["original_lift_end"] or not matches_lift
             or not recorded_links <= {"left_table_plate", "right_table_plate"}):
         raise ValueError("The in-place drop requires the original lift endpoint and the profiled table supports.")
     margin = profile["position_error_m"]
@@ -204,11 +231,9 @@ def recorded_drop_support(problem, obj):
         raise ValueError("Invalid bounds for the in-place drop.")
     supports = {name: (top, half_size) for name, top, half_size, _
                 in support_boxes(problem.original_description)}
-    top, half_size = supports[plate]
     held = obj["pose"]
     original = obj["support"]
-    if (np.linalg.norm(held[:2, 3] - original[:2, 3]) > margin
-            or np.linalg.norm(held[:3, 2] - top[:3, 2]) > .002):
+    if np.linalg.norm(held[:2, 3] - original[:2, 3]) > margin:
         raise ValueError("The held carton does not align with the recorded support.")
 
     def world(points):
@@ -216,20 +241,43 @@ def recorded_drop_support(problem, obj):
 
     shapes = obj["carton_scene"]["shapes"]
     skin = [face for shape in shapes for face in world(shape["vertices"])[np.asarray(shape["triangles"])]]
-    gap = minimum_support_clearance(skin, top, half_size) / top[2, 2]
+    if table_area:
+        # Reverse the proven vertical lift to a previously supported pose. The
+        # first contact can be with either plate when the carton spans the gap.
+        if np.linalg.norm(held[:3, 2] - original[:3, 2]) > .002:
+            raise ValueError("The held carton does not align with the recorded support.")
+        gaps = {}
+        for link in sorted(recorded_links):
+            top, half_size = supports[link]
+            gaps[link] = minimum_support_clearance(skin, top, half_size) / top[2, 2]
+        plate = min(gaps, key=gaps.__getitem__)
+        gap = gaps[plate]
+        lift_height, tolerance = obj["lift_height_m"], obj["lift_pose_tolerance_m"]
+        if (type(tolerance) not in (int, float) or not 0 < tolerance <= margin
+                or abs(gap - lift_height) > tolerance + margin):
+            raise ValueError("The return does not reach the recorded carton support within the lift tolerance.")
+    else:
+        top, half_size = supports[plate]
+        if np.linalg.norm(held[:3, 2] - top[:3, 2]) > .002:
+            raise ValueError("The held carton does not align with the recorded support.")
+        gap = minimum_support_clearance(skin, top, half_size) / top[2, 2]
     if not position_in_drop_range(gap, margin, maximum):
         raise ValueError("The current clearance and planning allowance exceed the bounded drop range.")
     landed = held.copy()
     landed[2, 3] -= gap
-    bottom_vertices = obj["bottom_points"]
-    floor = bottom_vertices[bottom_vertices[:, 2] <= bottom_vertices[:, 2].min() + 1e-8]
-    local_floor = (floor @ landed[:3, :3].T + landed[:3, 3] - top[:3, 3]) @ top[:3, :3]
-    hull = cv2.convexHull(local_floor[:, :2].astype("float32"))
-    table = np.array(list(itertools.product(*zip(-half_size, half_size))), dtype="float32")
-    area, patch = cv2.intersectConvexConvex(hull, cv2.convexHull(table))
-    centre = tuple((local_floor[:, :2].min(axis=0) + local_floor[:, :2].max(axis=0)) / 2)
-    if area <= 0 or cv2.pointPolygonTest(patch, centre, True) <= margin + drift:
-        raise ValueError("The nominal carton centre lacks a bounded contact patch on the recorded table.")
+    support_report = {}
+    if not table_area:
+        bottom_vertices = obj["bottom_points"]
+        floor = bottom_vertices[bottom_vertices[:, 2] <= bottom_vertices[:, 2].min() + 1e-8]
+        local_floor = (floor @ landed[:3, :3].T + landed[:3, 3] - top[:3, 3]) @ top[:3, :3]
+        hull = cv2.convexHull(local_floor[:, :2].astype("float32"))
+        table = np.array(list(itertools.product(*zip(-half_size, half_size))), dtype="float32")
+        area, patch = cv2.intersectConvexConvex(hull, cv2.convexHull(table))
+        centre = tuple((local_floor[:, :2].min(axis=0) + local_floor[:, :2].max(axis=0)) / 2)
+        centre_margin = float(cv2.pointPolygonTest(patch, centre, True)) if area > 0 else 0.
+        if centre_margin <= margin + drift:
+            raise ValueError("The nominal carton centre lacks a bounded contact patch on the recorded table.")
+        support_report.update(support_area_m2=float(area), centre_margin_m=centre_margin)
 
     shell = []
     for box in obj["boxes"]:
@@ -237,22 +285,25 @@ def recorded_drop_support(problem, obj):
         vertices = world(corners(dict(lo=np.asarray(box["lo"]) - padding,
                                       hi=np.asarray(box["hi"]) + padding)))
         shell.extend(vertices[list(face)] for face in BOX_FACES)
-    shell_gap = minimum_support_clearance(shell, top, half_size) / top[2, 2]
-    shell_contacts = {plate: float(gap - shell_gap)}
-    for link in recorded_links - {plate}:
+    shell_contacts = {}
+    for link in recorded_links:
         adjacent, adjacent_half = supports[link]
-        offset = held[:3, :2].T @ adjacent[:3, :3]
-        projection = offset[:, :2] - offset[:, 2, None] * (adjacent[2, :2] / adjacent[2, 2])
-        expanded_half = adjacent_half + drift * np.abs(projection).sum(axis=0)
-        secondary_gap = ((minimum_support_clearance(skin, adjacent, expanded_half)
-                          - drift * np.abs(offset[:, 2]).sum()) / adjacent[2, 2])
-        if secondary_gap < gap - 1e-7:
-            raise ValueError("The fall can contact the adjacent table before reaching the recorded support.")
+        if link != plate and not table_area:
+            offset = held[:3, :2].T @ adjacent[:3, :3]
+            projection = offset[:, :2] - offset[:, 2, None] * (adjacent[2, :2] / adjacent[2, 2])
+            expanded_half = adjacent_half + drift * np.abs(projection).sum(axis=0)
+            secondary_gap = ((minimum_support_clearance(skin, adjacent, expanded_half)
+                              - drift * np.abs(offset[:, 2]).sum()) / adjacent[2, 2])
+            if secondary_gap < gap - 1e-7:
+                raise ValueError("The fall can contact the adjacent table before reaching the recorded support.")
         adjacent_shell_gap = minimum_support_clearance(shell, adjacent, adjacent_half) / adjacent[2, 2]
-        if adjacent_shell_gap < gap:
+        if link == plate or adjacent_shell_gap < gap:
             shell_contacts[link] = float(gap - adjacent_shell_gap)
-    marker_link = f"{obj['table']}_charuco_plate"
-    if marker_link in supports:
+    marker_sides = (link.removesuffix("_table_plate") for link in recorded_links) if table_area else (obj["table"],)
+    for side in marker_sides:
+        marker_link = f"{side}_charuco_plate"
+        if marker_link not in supports:
+            continue
         marker, marker_half = supports[marker_link]
         displacement = held[:3, :2].T @ marker[:3, :3]
         projected = displacement[:, :2] - displacement[:, 2, None] * (marker[2, :2] / marker[2, 2])
@@ -266,8 +317,7 @@ def recorded_drop_support(problem, obj):
                 shell_contacts[marker_link] = float(gap - marker_gap)
     obj.update(support=landed, tolerance=margin, reported_gap_m=gap,
                support_sides=[link.removesuffix("_table_plate") for link in sorted(recorded_links)],
-               recorded_drop=dict(link=plate, shell_contacts_m=shell_contacts, support_area_m2=float(area),
-                                  centre_margin_m=float(cv2.pointPolygonTest(patch, centre, True))))
+               recorded_drop=dict(link=plate, shell_contacts_m=shell_contacts, **support_report))
     return held.copy(), None, gap, drift
 
 

@@ -494,3 +494,178 @@ def test_remote_phase_reads_stdout_json_without_fallback_cat(tmp_path, monkeypat
         "remote/dir", 0, "b" * 64, dict(session_id="s", area_released_at=1.), tmp_path, "home", None))
     assert events == [("waiting", "rev1"), ("complete", {"success": True, "phase": "home"})]
     assert json.loads((tmp_path / "phase-0.json").read_text()) == {"success": True, "phase": "home"}
+
+
+def test_return_home_photo_uses_prescaled_display_jpeg_and_verifies_native_header(tmp_path):
+    from io import StringIO
+    from PIL import Image
+    import run_return_home as rh_runner
+
+    raw_png = tmp_path / "standard.png"
+    Image.new("RGB", (64, 48), (120, 80, 40)).save(raw_png)
+    meta = tmp_path / "metadata.json"
+    meta.write_text(json.dumps(dict(
+        success=True,
+        device_id="1479883285",
+        camera_ip="192.168.8.238",
+        started_at="2026-12-02T01:00:00+00:00",
+        finished_at="2026-12-02T01:00:01+00:00",
+        standard=dict(path="standard.png", width=64, height=48),
+    )))
+
+    # Without display.jpg: falls back to entry_photo.
+    packet_fallback = executor._return_home_photo(raw_png, meta, 0.0, 2e9)
+    assert packet_fallback["original_sha256"] == sha256(raw_png.read_bytes()).hexdigest()
+
+    # With display.jpg (e.g. produced by _prepare_display_jpeg on ROSmini): skips full PNG re-encode.
+    display = rh_runner._prepare_display_jpeg(raw_png)
+    assert display.is_file()
+    packet_fast = executor._return_home_photo(raw_png, meta, 0.0, 2e9)
+    assert packet_fast["original_sha256"] == packet_fallback["original_sha256"]
+    assert packet_fast["display_sha256"] == sha256(display.read_bytes()).hexdigest()
+
+
+def test_serve_phases_runs_multiple_phases_with_single_problem_and_store(tmp_path, monkeypatch, capsys):
+    from io import StringIO
+
+    plan_path = tmp_path / "plan.json"
+    plan_data = dict(kind="return_to_home", version=1, live_blockers=[], model_signature="sig", model_identity="mid")
+    plan_path.write_text(json.dumps(plan_data))
+    plan_sha = sha256(plan_path.read_bytes()).hexdigest()
+
+    store = SimpleNamespace(tag="shared_store")
+    problem = SimpleNamespace(signature="sig")
+    seen = []
+    monkeypatch.setattr(executor, "_load_validated_plan", lambda _a: (plan_data, [dict(kind="open"), dict(kind="home")]))
+    monkeypatch.setattr(executor, "ReviewStore", lambda: store)
+    monkeypatch.setattr(executor, "_validated_problem", lambda _p, _pl: problem)
+    monkeypatch.setattr(executor, "motion_context", lambda: __import__("contextlib").nullcontext())
+
+    def fake_run_phase(pargs, *, plan=None, workflow=None, store=None, problem=None):
+        seen.append((pargs.index, pargs.photo, plan is plan_data, store.tag, problem.signature))
+        return dict(success=True, phase=workflow[pargs.index]["kind"])
+
+    monkeypatch.setattr(executor, "run_phase", fake_run_phase)
+    stdin = StringIO(
+        json.dumps(dict(index=0, photo=str(tmp_path / "p.png"), metadata=str(tmp_path / "m.json"))) + "\n"
+        + json.dumps(dict(index=1)) + "\n"
+        + '{"action":"quit"}\n'
+    )
+    args = SimpleNamespace(plan=plan_path, sha256=plan_sha, session="s", area_at=1.0)
+    assert executor.serve_phases(args, stdin=stdin) == 0
+    out_lines = capsys.readouterr().out.splitlines()
+    assert out_lines == ["WORKER_READY", "PHASE_DONE 0 0", "PHASE_DONE 1 0"]
+    assert seen == [
+        (0, tmp_path / "p.png", True, "shared_store", "sig"),
+        (1, None, True, "shared_store", "sig"),
+    ]
+
+
+@pytest.mark.parametrize(("recorded_links", "first_plate"), [
+    (["left_table_plate", "right_table_plate"], "left_table_plate"),
+    (["left_table_plate"], "left_table_plate"),
+    (["right_table_plate"], "right_table_plate"),
+])
+def test_recorded_carton_returns_to_the_support_of_each_lift(monkeypatch, recorded_links, first_plate):
+    import prepare_return_home as compiler
+
+    left, right = np.eye(4), np.eye(4)
+    left[:3, 3] = [-.12, 0., .0004]
+    right[0, 3] = .12
+    half_size = np.array([.1, .2])
+    monkeypatch.setattr(compiler, "support_boxes", lambda _: [
+        ("left_table_plate", left, half_size, 0.),
+        ("right_table_plate", right, half_size, 0.),
+    ])
+    bounds = dict(lo=[-.13, -.08, 0.], hi=[.13, .08, .1])
+    shape = dict(vertices=compiler.corners(bounds), triangles=[
+        [a, b, c] for face in compiler.BOX_FACES
+        for a, b, c in ((face[0], face[1], face[2]), (face[0], face[2], face[3]))
+    ])
+    held, seated = np.eye(4), np.eye(4)
+    if len(recorded_links) == 1:
+        held[0, 3] = seated[0, 3] = -.16 if first_plate == "left_table_plate" else .16
+    held[2, 3] = .02
+    obj = dict(name="Avocado carton", arms=list(compiler.CARTON_ARMS), table="right",
+               release="drop", original_lift_end=True, lift_supports=recorded_links,
+               lift_height_m=.02, lift_pose_tolerance_m=.001, pose=held, support=seated,
+               carton_scene=dict(shapes=[shape]), boxes=[bounds],
+               qualification=dict(recorded_vertical_drop=True, recorded_table_area=True,
+                                  allow_table_gap=True,
+                                  lift_support_links=["left_table_plate", "right_table_plate"],
+                                  max_release_gap_m=.03, position_error_m=.005, landing_xy_error_m=.005))
+    problem = SimpleNamespace(original_description="")
+    release, _, gap, _ = compiler.support_check(problem, obj)
+    np.testing.assert_allclose(release, held)
+    assert gap == pytest.approx(.0196 if first_plate == "left_table_plate" else .02)
+    assert obj["recorded_drop"]["link"] == first_plate
+    obj["support"] = seated
+    if len(recorded_links) == 2:
+        obj["qualification"]["allow_table_gap"] = False
+        with pytest.raises(ValueError, match="profiled table supports"):
+            compiler.support_check(problem, obj)
+        obj["qualification"]["allow_table_gap"] = True
+    held[2, 3] += .01
+    with pytest.raises(ValueError, match="recorded carton support"):
+        compiler.support_check(problem, obj)
+
+
+def test_recorded_carton_reads_placement_limits_from_asset_properties(tmp_path, monkeypatch):
+    import prepare_return_home as compiler
+
+    properties = compiler.load_carton_properties(compiler.CARTON_PROPERTIES.read_bytes())
+    properties["placement"].update(max_drop_m=.012, allowed_areas=["right_table"])
+    path = tmp_path / "properties.json"
+    monkeypatch.setattr(compiler, "CARTON_PROPERTIES", path)
+    monkeypatch.setattr(compiler, "HELD_DIR", tmp_path)
+    boxes = [dict(lo=[0., 0., 0.], hi=[.1, .1, .1])]
+    qualification = properties["return_to_home"]
+    qualification["geometry_sha256"] = sha256(json.dumps(boxes, sort_keys=True).encode()).hexdigest()
+    path.write_text(json.dumps(properties))
+    obj = dict(profile="avocado-carton", boxes=boxes, evidence_run="1" * 32,
+               action="place", release="drop", commissioning=False, arms=qualification["arms"])
+    (tmp_path / f"avocado-carton-{obj['evidence_run']}.json").write_text("{}")
+    loaded = compiler.load_profile(obj, SimpleNamespace(signature=qualification["model_signature"]))
+    assert loaded["max_release_gap_m"] == .012
+    assert loaded["lift_support_links"] == ["right_table_plate"]
+    assert loaded["allow_table_gap"] is False
+    assert loaded["sha256"] == sha256(path.read_bytes()).hexdigest()
+
+
+def test_withdraw_photo_waits_for_n100_open_completion(tmp_path, monkeypatch):
+    import run_return_home as runner
+
+    plan = dict(objects=[dict(loaded=[], retreat=[{}])], home=[], kept_arms=[])
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    camera = SimpleNamespace(stop=lambda: None)
+    rosmini_now = [200.0]
+    captures = []
+
+    def sleep(delay):
+        rosmini_now[0] += delay
+
+    def capture(out, name, camera):
+        captures.append((name, rosmini_now[0]))
+        return Path(name), Path("metadata.json")
+
+    @contextmanager
+    def worker(*args):
+        def phase(index, name, photo):
+            yield "complete", {"completed_at": 200.001 if index == 0 else 210.}
+        yield phase
+
+    monkeypatch.setattr(runner.time, "time", lambda: rosmini_now[0])
+    monkeypatch.setattr(runner.time, "sleep", sleep)
+    monkeypatch.setattr(runner, "wait_for_first_review", lambda *args: None)
+    monkeypatch.setattr(runner, "logged_command", lambda *args: None)
+    monkeypatch.setattr(runner, "n100", lambda *args: [])
+    monkeypatch.setattr(runner, "upload", lambda *args: None)
+    monkeypatch.setattr(runner, "capture_oak", capture)
+    monkeypatch.setattr(runner, "_prepare_display_jpeg", lambda image: image)
+    monkeypatch.setattr(runner, "remote_phase_worker", worker)
+    monkeypatch.setattr(runner, "write", lambda *args: None)
+    runner.execute(plan, path, tmp_path, {"area_released_at": 100.}, None,
+                   runner.Progress(tmp_path), {}, camera=camera)
+    assert captures[0] == ("phase-0", 200.0)
+    assert captures[1][0] == "phase-1" and captures[1][1] > 200.001

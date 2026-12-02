@@ -17,6 +17,7 @@ SIGNATURE_SIZE = (48, 36)
 MAX_SCENE_DIFFERENCE = 3.0
 MODEL = "gemini-4-hydrogen"
 EFFORT = "low"
+INDIVIDUAL_QUOTA_REACHED = "Individual quota reached"
 MAX_MEASUREMENTS = 3
 REPO = Path(__file__).resolve().parents[1]
 AGY = REPO.parents[1] / "setup/agent_tools/antigravity/agy"

@@ -193,6 +193,37 @@ def test_photo_belongs_to_this_entry_and_source(tmp_path):
         entry_photo(tmp_path/"other.png",metadata,0,1704067202)
 
 
+def test_prepared_entry_display_is_bound_to_current_evidence(tmp_path):
+    import hashlib
+
+    source = tmp_path / "standard.png"
+    Image.new("RGB", (32, 32), "red").save(source)
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(json.dumps(dict(success=True, device_id="oak", camera_ip="192.168.8.238",
+        standard=dict(path=source.name, width=32, height=32),
+        started_at="2024-01-01T00:00:00+00:00", finished_at="2024-01-01T00:00:01+00:00")))
+    display = tmp_path / "entry-display.jpg"
+    Image.new("RGB", (48, 32), "blue").save(display)
+    manifest = tmp_path / "entry-display.json"
+    expected = dict(schema_version=1, entry_state_sha256="this entry",
+        original_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        metadata_sha256=hashlib.sha256(metadata.read_bytes()).hexdigest(),
+        display_sha256=hashlib.sha256(display.read_bytes()).hexdigest())
+    args = (source, metadata, 1704067199, 1704067202)
+    original = entry_photo(*args)
+    assert original["display_sha256"] != expected["display_sha256"]
+    manifest.write_text(json.dumps(expected))
+    prepared = entry_photo(*args, entry_state_sha256="this entry")
+    assert prepared == dict(original, data_base64=prepared["data_base64"],
+                            display_sha256=expected["display_sha256"])
+    for field in ("original_sha256", "metadata_sha256", "entry_state_sha256", "display_sha256"):
+        manifest.write_text(json.dumps(dict(expected, **{field: "other"})))
+        assert entry_photo(*args, entry_state_sha256="this entry") == original
+    manifest.write_text(json.dumps(expected))
+    with pytest.raises(ValueError):
+        entry_photo(source, metadata, 1704067201, 1704067202, entry_state_sha256="this entry")
+
+
 def test_motion_timing_skips_sample_gaps_and_counts_shared_intervals(tmp_path):
     for arm,times in (("right_front",[1.,1.1,1.2,3.]),("right_rear",[1.05,1.15,1.25])):
         rows=[dict(received=t,v=[.01]*6) for t in times]

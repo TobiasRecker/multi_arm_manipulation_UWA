@@ -93,19 +93,44 @@ def current_capture(image_path, metadata_path, earliest, now):
     return path, raw_meta, capture
 
 
-def entry_photo(image_path, metadata_path, entry_finished_at, now):
+def _prepared_entry_display(directory, entry_state_sha256, source_sha256, metadata_sha256):
+    from PIL import Image
+
+    try:
+        manifest = read_json(directory / "entry-display.json")
+        if (manifest["schema_version"] != 1
+                or manifest["entry_state_sha256"] != entry_state_sha256
+                or manifest["original_sha256"] != source_sha256
+                or manifest["metadata_sha256"] != metadata_sha256):
+            return None
+        display = read_checked(directory / "entry-display.jpg", manifest["display_sha256"])
+        with Image.open(BytesIO(display)) as image:
+            if image.format == "JPEG" and 0 < image.width <= 1920 and 0 < image.height <= 1440:
+                image.load()
+                return display
+    except (KeyError, OSError, TypeError, ValueError, Image.DecompressionBombError):
+        return None
+    return None
+
+
+def entry_photo(image_path, metadata_path, entry_finished_at, now, *, entry_state_sha256=None):
     from PIL import Image
     path, raw_meta, capture = current_capture(image_path, metadata_path, entry_finished_at, now)
     raw = path.read_bytes()
+    source_sha256, metadata_sha256 = digest(raw), digest(raw_meta)
     with Image.open(BytesIO(raw)) as image:
         if image.size != (capture["standard"]["width"], capture["standard"]["height"]):
             raise ValueError("Image dimensions differ from capture metadata")
-        image.thumbnail((1920, 1440))
-        display = BytesIO()
-        image.convert("RGB").save(display, format="JPEG", quality=91)
-    return dict(mime_type="image/jpeg", data_base64=base64.b64encode(display.getvalue()).decode(),
-                display_sha256=digest(display.getvalue()),
-                original_sha256=digest(raw), metadata_sha256=digest(raw_meta), captured_at=capture["finished_at"])
+        display = (_prepared_entry_display(path.parent, entry_state_sha256, source_sha256, metadata_sha256)
+                   if entry_state_sha256 is not None else None)
+        if display is None:
+            image.thumbnail((1920, 1440))
+            encoded_display = BytesIO()
+            image.convert("RGB").save(encoded_display, format="JPEG", quality=91)
+            display = encoded_display.getvalue()
+    return dict(mime_type="image/jpeg", data_base64=base64.b64encode(display).decode(),
+                display_sha256=digest(display), original_sha256=source_sha256,
+                metadata_sha256=metadata_sha256, captured_at=capture["finished_at"])
 
 
 def contact_component(state_hash, image_hash, regular_start):

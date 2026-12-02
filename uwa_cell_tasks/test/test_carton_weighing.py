@@ -2,7 +2,7 @@
 from copy import deepcopy
 import numpy as np
 import pytest
-from uwa_cell_tasks.carton_weighing import ARMS, G, estimate, sample_arm
+from uwa_cell_tasks.carton_weighing import ARMS, G, estimate, grip_wrench_summary, sample_arm
 
 
 def window(loads, rotations=None):
@@ -37,6 +37,24 @@ def test_estimate_without_supported_window_preserves_mass_and_assessment():
     assert without_supp['arms'][ARMS[0]]['load_fraction']==pytest.approx(with_supp['arms'][ARMS[0]]['load_fraction'])
     assert without_supp['assessment']==with_supp['assessment']
     assert without_supp['supported_to_lift_transfer_n'] is None
+
+
+def test_grip_wrench_projects_both_local_frames_onto_the_same_axis():
+    front, rear = ARMS
+    rotations = {front: np.eye(3), rear: np.diag([-1., -1., 1.])}
+    origins = {front: [0, 0, 0], rear: [.4, 0, 0]}
+    reference = window({a: [5., 2., 8.] for a in ARMS}, rotations)
+    lifted = window({front: [-20., 2., 3.], rear: [25., 2., 6.]}, rotations)
+    for arm in ARMS:
+        for sample in lifted['arms'][arm]:
+            sample['tcp_pose'] = [0., 0., .2, 0., 0., 0.]
+            sample['wrench_base'][3:] = rotations[arm].T @ [.1, 0, 0]
+    report = grip_wrench_summary(reference, lifted, rotations, origins)
+    assert report['tcp_distance_m'] == pytest.approx(.4)
+    assert report['tcp_axis_world'] == pytest.approx([1., 0., 0.])
+    assert report['opposing_axial_change_n'] == pytest.approx(22.5)
+    assert report['axial_sum_change_n'] == pytest.approx(-5)
+    assert report['axial_moment_sum_change_nm'] == pytest.approx(.2)
 
 
 def test_upward_or_only_one_arm_is_inconclusive_not_absolute_norm_mass():

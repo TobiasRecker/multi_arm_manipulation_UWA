@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 from uwa_cell_motion.common import config, dump
-from uwa_cell_tasks.carton_weighing import ARMS, capture, estimate
+from uwa_cell_tasks.carton_weighing import ARMS, capture, estimate, grip_wrench_summary
 from uwa_cell_tasks.reviewed_carton import file_hash, read_bundle, check_boundaries, START_TOLERANCE, speed_envelope
 
 REPO = Path(__file__).resolve().parents[1]
@@ -85,6 +85,14 @@ def lift(args):
     try:
         lifted = measure(output/'lifted')
         result = estimate(reference,supported,lifted,proof['force_base_to_world'])
+        if result['mass_kg'] is not None:
+            try:
+                from uwa_cell_gazebo.charuco_views import Chain
+                origins = {arm: Chain(problem.original_description, 'world', arm+'_base').forward({})[:3, 3]
+                           for arm in ARMS}
+                result['grip_wrench'] = grip_wrench_summary(reference, lifted, proof['force_base_to_world'], origins)
+            except (KeyError, ValueError, TypeError, RuntimeError) as error:
+                result['grip_wrench_error'] = str(error)
         report.update(weighing=result,mass_kg=result['mass_kg'],measurement_available=True,
                       phase='CARTON_LIFTED_AND_WEIGHED')
     except Exception as error:

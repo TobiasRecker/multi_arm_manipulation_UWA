@@ -18,6 +18,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from carton_asset import FILES as CARTON_ASSET_FILES, FILE_URL as CARTON_ASSET_FILE_URL
 from carton_camera_session import validate_session
 from cell_registry import CellRegistry
 from cell_registry_agent import CellRegistryAgentManager
@@ -55,6 +56,7 @@ STATIC = {
     "/assets/multi-camera-poster.jpg": (ROOT / "output/images/multi_camera_poster.jpg", "image/jpeg"),
     "/assets/object-scan.mp4": (ROOT / "output/videos/object_scan_preview.mp4", "video/mp4"),
     "/assets/object-scan-poster.jpg": (ROOT / "output/images/object_scan_poster.jpg", "image/jpeg"),
+    **{CARTON_ASSET_FILE_URL + name: entry for name, entry in CARTON_ASSET_FILES.items()},
 }
 STAGES = [
     {"id": "snapshot", "title": "Read the robot state", "description": "Read the joints and grippers on the N100 and check readiness on ROSmini."},
@@ -525,13 +527,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/cell/n100/refresh':
                 self.json(200, cell.refresh_n100_status())
                 return
-            if self.path.startswith('/api/cell/assets/') and self.path.endswith('/check'):
-                raw_id = self.path.removeprefix('/api/cell/assets/').removesuffix('/check')
-                asset_id = unquote(raw_id)
-                if not asset_id or '/' in asset_id:
+            collection, _, rest = self.path.removeprefix('/api/cell/').partition('/')
+            if collection in ('assets', 'programs') and rest.endswith('/check'):
+                target_id = unquote(rest.removesuffix('/check'))
+                if not target_id or '/' in target_id:
                     raise FileNotFoundError
                 job = agent.start_check(
-                    asset_id,
+                    target_id,
+                    program=collection == 'programs',
                     instructions=str(payload.get('instructions') or ''),
                     start_escalated=bool(payload.get('start_escalated', False)),
                 )

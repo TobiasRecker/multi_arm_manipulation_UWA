@@ -162,6 +162,10 @@ function scanUrl(id) {
   return `#scan/${encodeURIComponent(id)}`;
 }
 
+export function assetUrl(asset) {
+  return asset.status === "registered" ? `#assets/${encodeURIComponent(asset.id)}` : scanUrl(asset.scan_id || asset.id);
+}
+
 function newScanForm(view) {
   const form = el("form", "scan-form");
   const name = el("input");
@@ -562,16 +566,55 @@ async function refreshSession(view) {
   }
 }
 
-function assetCard(asset) {
+function assetProperties(asset) {
+  const data = asset.properties;
+  const dimensions = asset.physical_dimensions;
+  const areas = {
+    left_table: "Left table",
+    right_table: "Right table",
+    across_table_gap: "Across the table gap",
+  };
+  const rows = [];
+  if (Number.isFinite(data.mass?.kg)) {
+    const estimate = data.mass.assessment === "inconclusive" ? " · inconclusive weighing" : "";
+    rows.push(["Mass", `${data.mass.kg.toFixed(2)} kg estimated${estimate}`]);
+  }
+  if (Number.isFinite(data.placement?.max_drop_m)) {
+    rows.push(["Maximum drop height", `${data.placement.max_drop_m * 1000} mm including planning allowance`]);
+  }
+  if (data.placement?.allowed_areas?.length) {
+    rows.push(["Allowed placement areas", data.placement.allowed_areas.map(area => areas[area] || area).join(" · ")]);
+  }
+  if (dimensions) {
+    const mm = value => Math.round(value * 1000);
+    const range = values => values.map(mm).join("–");
+    rows.push(["Measured outer dimensions",
+      `${mm(dimensions.length_m)} × ${range(dimensions.width_range_m)} × ${range(dimensions.rim_height_range_m)} mm`]);
+  }
+  const properties = el("dl", "facts");
+  for (const [label, value] of rows) {
+    const item = el("div");
+    item.append(el("dt", "", label), el("dd", "", value));
+    properties.append(item);
+  }
+  return properties;
+}
+
+function assetCard(asset, standalone = false) {
   const card = el("article", "panel scan-panel asset-card");
   const body = el("div", "asset-copy");
-  body.append(el("strong", "status", "ASSET DRAFT"), el("h2", "", asset.name));
+  if (asset.status === "draft") body.append(el("strong", "status", "ASSET DRAFT"));
+  if (!standalone) {
+    const title = el("h2");
+    title.append(asset.status === "registered" ? link(assetUrl(asset), "text-link", asset.name) : asset.name);
+    body.append(title);
+  }
   if (asset.description) body.append(el("p", "", asset.description));
   const preview = safeFileUrl(asset.preview);
   if (preview) {
     const image = el("img", "asset-preview");
     image.src = preview;
-    image.alt = `${asset.name} scan preview`;
+    image.alt = `${asset.name} preview`;
     image.loading = "lazy";
     card.append(image);
   }
@@ -579,6 +622,7 @@ function assetCard(asset) {
     const size = `${asset.model.dimensions_mm.join(" × ")} mm`;
     body.append(el("p", "", ["Model dimensions", size, asset.model.dimension_source].filter(Boolean).join(" · ")));
   }
+  if (asset.properties) body.append(assetProperties(asset));
   if (asset.model?.textured_faces?.length) body.append(el("p", "", `Photo-textured faces · ${asset.model.textured_faces.length} of 6`));
   if (asset.coverage?.summary) body.append(el("p", "", asset.coverage.summary));
   if (asset.coverage?.missing_views?.length) {
@@ -596,7 +640,7 @@ function assetCard(asset) {
     }
   }
   if (files.childElementCount) body.append(files);
-  body.append(link(scanUrl(asset.scan_id || asset.id), "text-link", "Open source scan"));
+  if (asset.status !== "registered") body.append(link(assetUrl(asset), "text-link", "Open source scan"));
   card.append(body);
   return card;
 }
@@ -604,16 +648,22 @@ function assetCard(asset) {
 function renderAssets(view, assets) {
   view.onAssets?.(assets);
   const start = link(programUrl, "button primary", "Open Object scan");
-  const intro = heading("Asset library", "Browse scanned objects and download their saved drafts.", ["#library", "Program library"], [start]);
+  const intro = heading("Asset library", "", ["#library", "Program library"], [start]);
+  if (view.route.id) {
+    const asset = assets.find(item => item.status === "registered" && item.id === view.route.id);
+    if (!asset) throw new Error("Asset not found.");
+    view.root.replaceChildren(heading(asset.name, "", ["#assets", "Asset library"]), assetCard(asset, true));
+    return;
+  }
   if (!assets.length) {
-    view.root.replaceChildren(intro, panel("No saved asset drafts", el("p", "", "Create an Object scan to add the first asset.")));
+    view.root.replaceChildren(intro, panel("No saved assets", el("p", "", "Create an Object scan to add the first asset.")));
     return;
   }
   const filter = el("input");
   filter.type = "search";
   filter.placeholder = "Name or description";
   const toolbar = el("div", "asset-toolbar");
-  const count = el("p", "asset-date", `${assets.length} saved asset ${assets.length === 1 ? "draft" : "drafts"}`);
+  const count = el("p", "asset-date");
   toolbar.append(field("Search assets", filter), count);
   const results = el("div", "asset-grid");
   const status = el("p", "asset-filter-result", "");
@@ -627,11 +677,12 @@ function renderAssets(view, assets) {
       if (!card.hidden) shown++;
     }
     count.textContent = `${shown} of ${assets.length} shown`;
-    status.textContent = shown ? "" : "No asset drafts match this search.";
+    status.textContent = shown ? "" : "No assets match this search.";
   };
   filter.addEventListener("input", update);
   results.append(...cards.map(([, card]) => card));
   view.root.replaceChildren(intro, toolbar, status, results);
+  update();
 }
 
 function showLoadError(view, error) {
@@ -663,6 +714,7 @@ export function leaveScanView() {
 
 export function scanRoute(hash) {
   if (hash === "#assets") return { kind: "assets" };
+  if (/^#assets\/[a-z0-9_]+$/.test(hash)) return { kind: "assets", id: hash.slice(8) };
   if (hash === programUrl) return { kind: "program" };
   if (/^#scan\/[a-f0-9]{32}$/.test(hash)) return { kind: "session", id: hash.slice(6) };
   return null;
@@ -679,6 +731,5 @@ export function renderScanView(root, route, request, onAssets) {
 }
 
 export function renderAssetLink() {
-  return panel("Asset library", el("p", "", "Browse captured objects and their model drafts."),
-    link("#assets", "button secondary", "Open Asset library"));
+  return panel("Asset library", link("#assets", "button secondary", "Open Asset library"));
 }

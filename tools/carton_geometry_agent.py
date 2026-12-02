@@ -12,8 +12,10 @@ from tempfile import TemporaryDirectory
 import time
 import numpy as np
 
-from carton_hydrogen import ACP, AGY, MODEL, EFFORT, image_block, tabletop_preview
-from carton_geometry import evaluate, model_feedback, checked_corners, overlay
+from carton_hydrogen import ACP, AGY, MODEL, EFFORT, INDIVIDUAL_QUOTA_REACHED, image_block, tabletop_preview
+from carton_geometry import (
+    evaluate, model_feedback, checked_corners, overlay, propose_carton_roi, refine_corners_local, should_refine_corners,
+)
 from carton_hydrogen import valid_box
 
 PROMPT = Path(__file__).resolve().parents[1]/'docs/agent_trials/PROMPT_CARTON_GEOMETRY.md'
@@ -48,28 +50,61 @@ def parse_action(raw):
     return value
 
 
-def detail_tiles(image, context, corners):
+def detail_tiles(image, context, corners, *, loaded_image=None):
     """Crop unannotated native pixels around the last observed points."""
-    from PIL import Image
-
     origin = np.array(context['image_window'][:2])
     size = np.array(context['image_window'][2:]) - origin
     half_size = np.maximum(40, .09 * size).astype(int)
     image_size = np.array(context['image_size'])
     windows, blocks = [], []
-    with Image.open(image) as original:
+
+    def crop_tiles(original):
         for label, yx in zip('ABCD', corners, strict=True):
             center = np.rint(origin + size * np.array(yx[::-1]) / 1000).astype(int)
             lower = np.maximum(origin, center-half_size)
             upper = np.minimum(np.minimum(origin+size, image_size), center+half_size)
             window = [*lower.tolist(), *upper.tolist()]
             tile = original.crop(window).convert('RGB')
-            tile.thumbnail((640, 640))
+            tile.thumbnail((512, 512))
             buffer = BytesIO()
-            tile.save(buffer, format='JPEG', quality=92, optimize=True)
+            tile.save(buffer, format='JPEG', quality=88, optimize=True)
             windows.append(window)
             blocks.extend([{'type': 'text', 'text': f'Originalausschnitt {label}'}, image_block(buffer.getvalue())])
+
+    if loaded_image is not None:
+        crop_tiles(loaded_image)
+    else:
+        from PIL import Image
+
+        with Image.open(image) as original:
+            crop_tiles(original)
     return windows, blocks
+
+
+def _load_native_and_preview(image, context):
+    from PIL import Image
+
+    img = Image.open(image)
+    try:
+        if list(img.size) != list(context['image_size']):
+            raise ValueError('Hydrogen image size differs from the camera\'s native optics.')
+        img.load()
+        preview = img.crop(context['image_window']).convert('RGB')
+        preview.thumbnail((1120, 1000))
+        jpeg = BytesIO()
+        preview.save(jpeg, format='JPEG', quality=89, optimize=True)
+        local_roi = propose_carton_roi(img, context)
+        detail_jpeg = None
+        if local_roi is not None:
+            detail = img.crop(local_roi).convert('RGB')
+            detail.thumbnail((1120, 1000))
+            detail_buf = BytesIO()
+            detail.save(detail_buf, format='JPEG', quality=92, optimize=True)
+            detail_jpeg = detail_buf.getvalue()
+        return img, jpeg.getvalue(), local_roi, detail_jpeg
+    except BaseException:
+        img.close()
+        raise
 
 
 def tile_corners(windows, points, detail_window):
@@ -81,38 +116,71 @@ def tile_corners(windows, points, detail_window):
     return np.rint((picked-origin) / size * 1000)[:, ::-1].astype(int).tolist()
 
 
-async def observe(image, context, output, *, client_factory=ACP, evaluator=evaluate):
+async def observe(image, context, output, *, client_factory=ACP, evaluator=evaluate, peer_accepted_flag=None):
     output = Path(output)
-    preview = tabletop_preview(image, native_size=context['image_size'], image_window=context['image_window'])
-    jpeg = BytesIO()
-    preview.save(jpeg, format='JPEG', quality=89, optimize=True)
-    (output/'gemini-input.jpg').write_bytes(jpeg.getvalue())
     audit = dict(model=MODEL, effort=EFFORT, protocol='bounded_local_geometry_actions', rounds=[])
     accepted = {}
     with TemporaryDirectory(prefix='uwa-carton-geometry-') as isolated, (output/'hydrogen-stderr.log').open('wb') as stderr:
-        process = await asyncio.create_subprocess_exec(str(AGY), 'acp', '--include-default-customizations=false',
-            '--disable-telemetry', cwd=isolated, stdin=-1, stdout=-1, stderr=stderr)
-        client = client_factory(process)
+        process = None
+        native_img = None
         try:
-            async with asyncio.timeout(15):
-                caps = await client.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                    'clientInfo': {'name': 'uwa-carton-geometry', 'version': '1'}})
-                if not caps['agentCapabilities']['promptCapabilities'].get('image'):
-                    raise ValueError('The geometry session requires image input')
-                session = await client.request('session/new', {'cwd': isolated, 'mcpServers': []})
-                client.session_id = session['sessionId']
-                params = {'sessionId': client.session_id}
-                await client.request('session/set_config_option', {**params, 'configId': 'model', 'value': MODEL})
-                options = await client.request('session/set_config_option',
-                    {**params, 'configId': 'thought_level', 'value': EFFORT})
-                selected = {x['id']: x['currentValue'] for x in options['configOptions']}
-                if selected.get('model') != MODEL or selected.get('thought_level') != EFFORT:
-                    raise ValueError('Hydrogen Low was not confirmed')
-            blocks = [{'type': 'text', 'text': PROMPT.read_text()}, image_block(jpeg.getvalue())]
+            async def start_client():
+                nonlocal process
+                process = await asyncio.create_subprocess_exec(str(AGY), 'acp', '--include-default-customizations=false',
+                    '--disable-telemetry', cwd=isolated, stdin=-1, stdout=-1, stderr=stderr)
+                client = client_factory(process)
+                async with asyncio.timeout(15):
+                    caps = await client.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
+                        'clientInfo': {'name': 'uwa-carton-geometry', 'version': '1'}})
+                    if not caps['agentCapabilities']['promptCapabilities'].get('image'):
+                        raise ValueError('The geometry session requires image input')
+                    session = await client.request('session/new', {'cwd': isolated, 'mcpServers': []})
+                    client.session_id = session['sessionId']
+                    params = {'sessionId': client.session_id}
+                    await client.request('session/set_config_option', {**params, 'configId': 'model', 'value': MODEL})
+                    options = await client.request('session/set_config_option',
+                        {**params, 'configId': 'thought_level', 'value': EFFORT})
+                    selected = {x['id']: x['currentValue'] for x in options['configOptions']}
+                    if selected.get('model') != MODEL or selected.get('thought_level') != EFFORT:
+                        raise ValueError('Hydrogen Low was not confirmed')
+                return client, params
+
+            def load_preview():
+                nonlocal native_img
+                img, data, roi, detail_bytes = _load_native_and_preview(image, context)
+                native_img = img
+                return data, roi, detail_bytes
+
+            overview_window = list(context['image_window'])
+            (client, params), (jpeg_bytes, local_roi, detail_jpeg) = await asyncio.gather(
+                start_client(),
+                asyncio.to_thread(load_preview),
+            )
+            (output/'gemini-input.jpg').write_bytes(jpeg_bytes)
+            base_prompt = PROMPT.read_text()
             checks = 0
-            located = False
             tiles = None
-            for number in range(1, 7):
+            if local_roi is not None and detail_jpeg is not None:
+                context['image_window'] = list(local_roi)
+                (output/'gemini-detail.jpg').write_bytes(detail_jpeg)
+                audit['local_roi_window'] = list(local_roi)
+                audit['local_roi_method'] = 'downsampled_cardboard_adaptive_threshold'
+                located = True
+                local_roi_active = True
+                stream = BytesIO(detail_jpeg)
+                blocks = [
+                    {'type': 'text', 'text': base_prompt +
+                        '\n\nHinweis: Ein lokaler Detailausschnitt des Kartons ist bereits beigefügt. '
+                        'Alle [y,x]-Koordinaten 0–1000 beziehen sich direkt auf dieses Detailbild. '
+                        'Rufe sofort check_geometry auf. Nur falls eine Kartonecke im Ausschnitt abgeschnitten ist, melde uncertain.'},
+                    image_block(detail_jpeg),
+                ]
+            else:
+                located = False
+                local_roi_active = False
+                stream = None
+                blocks = [{'type': 'text', 'text': base_prompt}, image_block(jpeg_bytes)]
+            for number in range(1, 8):
                 client.text.clear()
                 started = time.monotonic()
                 async with asyncio.timeout(30):
@@ -122,12 +190,22 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                 audit['rounds'].append(entry)
                 # Save the RAW reply before schema validation, including malformed answers.
                 (output/'hydrogen-geometry.json').write_text(json.dumps(audit, ensure_ascii=False, indent=2)+'\n')
+                if raw.strip().lstrip('⚠\ufe0f ').startswith(INDIVIDUAL_QUOTA_REACHED):
+                    raise RuntimeError(INDIVIDUAL_QUOTA_REACHED)
                 if response.get('stopReason') != 'end_turn' or client.used_tools:
                     raise ValueError('Only the local JSON geometry action interface may be used')
                 try:
                     action = parse_action(raw)
                     entry['action'] = action
                     if action['action'] == 'uncertain':
+                        if local_roi_active and checks == 0:
+                            context['image_window'] = list(overview_window)
+                            located = False
+                            local_roi_active = False
+                            stream = None
+                            audit['local_roi_fallback'] = True
+                            blocks = [{'type': 'text', 'text': base_prompt}, image_block(jpeg_bytes)]
+                            continue
                         raise RuntimeError('Gemini could not identify visible corner seams: '+action['reason'])
                     if action['action'] == 'submit':
                         key = action['measurement_id']
@@ -136,7 +214,11 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                         audit['selected_measurement_id'] = key
                         return accepted[key]
                     if action['action'] == 'locate_box':
-                        if located or checks:
+                        if local_roi_active and checks == 0:
+                            context['image_window'] = list(overview_window)
+                            local_roi_active = False
+                            audit['local_roi_fallback'] = True
+                        elif located or checks:
                             raise ValueError('The detailed image frame is frozen after the first locate_box')
                         top, left, bottom, right = action['box_2d']
                         x0,y0,x1,y1 = context['image_window']
@@ -149,7 +231,8 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                         if min(high-low)<100:
                             raise ValueError('The proposed carton region is too small for corner measurement')
                         context['image_window'] = [*low.tolist(),*high.tolist()]
-                        detailed = tabletop_preview(image,native_size=context['image_size'],image_window=context['image_window'])
+                        detailed = native_img.crop(context['image_window']).convert('RGB')
+                        detailed.thumbnail((1120, 1000))
                         stream=BytesIO();detailed.save(stream,format='JPEG',quality=92,optimize=True)
                         (output/'gemini-detail.jpg').write_bytes(stream.getvalue())
                         entry['native_detail_window']=context['image_window']
@@ -167,37 +250,48 @@ async def observe(image, context, output, *, client_factory=ACP, evaluator=evalu
                     else:
                         corners = action['rim_corners_2d']
                     measurement = evaluator(context, corners)
+                    if should_refine_corners(measurement):
+                        corners, measurement, snap_info = refine_corners_local(
+                            native_img, context, corners, measurement, evaluator=evaluator
+                        )
+                        if snap_info is not None:
+                            entry['local_corner_snap'] = snap_info
                     checks += 1
                     key = f'geometry-{checks}'
                     import cv2
-                    cv2.imwrite(str(output/f'{key}-proposal.jpg'),overlay(image,context,corners,measurement))
+                    cv2.imwrite(str(output/f'{key}-proposal.jpg'), overlay(image, context, corners, measurement, loaded_image=native_img))
                     entry.update(measurement_id=key, geometry=model_feedback(measurement))
                     if measurement['success']:
                         accepted[key] = dict(corners=corners, result=measurement, measurement_id=key)
                         audit['selected_measurement_id'] = key
                         audit['auto_submitted'] = True
                         return accepted[key]
+                    if checks >= 3:
+                        raise RuntimeError('Three geometry calls exhausted; no pose accepted')
+                    if checks >= 2 and peer_accepted_flag is not None and Path(peer_accepted_flag).is_file():
+                        audit['stopped_early_peer_accepted'] = True
+                        raise RuntimeError('Two geometry calls exhausted while the peer camera already accepted a pose')
                     blocks = [{'type': 'text', 'text': json.dumps(dict(
                         tool='check_geometry', measurement_id=key, **entry['geometry']), ensure_ascii=False)
                         +'\nMarkiere bei Bedarf erneut anhand der sichtbaren Eckfalten im unveränderten Foto. Submit nur nach bestandener Prüfung.'},
                         image_block(stream.getvalue())]
-                    if not measurement['success'] and checks < 3:
-                        tiles, crops = detail_tiles(image, context, corners)
-                        entry['corner_tile_windows'] = tiles
-                        blocks.extend([{'type': 'text', 'text': 'Darunter folgen vier unveränderte Bildausschnitte um deine zuletzt gewählten Punkte. Markiere je eine sichtbare Eckfalte im jeweiligen Ausschnitt, jeweils in dessen eigenen [y,x]-Koordinaten von 0 bis 1000. Antworte mit {"action":"check_geometry_detail","tile_points_2d":[[yA,xA],[yB,xB],[yC,xC],[yD,xD]]}. Falls eine Ecke dort fehlt, kannst du stattdessen im ganzen Detailbild neu markieren.'}, *crops])
-                    else:
-                        tiles = None
+                    tiles, crops = detail_tiles(image, context, corners, loaded_image=native_img)
+                    entry['corner_tile_windows'] = tiles
+                    blocks.extend([{'type': 'text', 'text': 'Darunter folgen vier unveränderte Bildausschnitte um deine zuletzt gewählten Punkte. Markiere je eine sichtbare Eckfalte im jeweiligen Ausschnitt, jeweils in dessen eigenen [y,x]-Koordinaten von 0 bis 1000. Antworte mit {"action":"check_geometry_detail","tile_points_2d":[[yA,xA],[yB,xB],[yC,xC],[yD,xD]]}. Falls eine Ecke dort fehlt, kannst du stattdessen im ganzen Detailbild neu markieren.'}, *crops])
                 except (ValueError, TypeError, KeyError) as error:
                     entry['validation_error'] = str(error)
                     blocks = [{'type': 'text', 'text': 'Aktion verworfen: '+str(error)+
                         '. Korrigiere anhand des ursprünglichen Fotos. Keine Pose wurde übernommen.'}]
             raise RuntimeError('No checked geometry proposal submitted within the bounded session')
         finally:
+            if native_img is not None:
+                native_img.close()
             (output/'hydrogen-geometry.json').write_text(json.dumps(audit, ensure_ascii=False, indent=2)+'\n')
-            process.stdin.close()
-            try:
-                await asyncio.wait_for(process.communicate(), 1)
-            except TimeoutError:
-                if process.returncode is None:
-                    process.kill()
-                await process.communicate()
+            if process is not None:
+                process.stdin.close()
+                try:
+                    await asyncio.wait_for(process.communicate(), 1)
+                except TimeoutError:
+                    if process.returncode is None:
+                        process.kill()
+                    await process.communicate()

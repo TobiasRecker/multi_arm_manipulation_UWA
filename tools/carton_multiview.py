@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+import shutil
+import sys
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -14,6 +16,7 @@ import carton_hydrogen
 CENTER_LIMIT_M = .030
 ANGLE_LIMIT_DEG = 3.
 ASSET = Path(__file__).resolve().parents[1]/'uwa_cell_description/assets/carton_avocado_v1/asset.json'
+PROJECTION_IMAGES = ('verification-image.jpg', 'verification-overlay.jpg')
 
 
 def carton_dimensions(*bindings):
@@ -127,13 +130,13 @@ def accepted_binding(path, description):
     return binding
 
 
-def projected_verification(view, world_pose, description, output, *, dimensions=None):
+def second_view_projection(view, world_pose, description, *, dimensions=None, now=None):
     import cv2
     from uwa_cell_gazebo.charuco_views import Chain
     from hardware_board_reference import right_board_camera_by_arm
 
     session = validate_session(read_json(Path(view['session'])), Path(view['intrinsics']),
-                               photo=read_json(Path(view['metadata'])))
+                               photo=read_json(Path(view['metadata'])), now=now)
     optics = session['optics']
     base_camera = right_board_camera_by_arm(session['T_camera_board'])['right_front']
     world_camera = Chain(description, 'world', 'right_front_base_link').forward({}) @ base_camera
@@ -143,9 +146,20 @@ def projected_verification(view, world_pose, description, output, *, dimensions=
     length, width, height = dimensions
     points = np.array([[x, y, z] for z in (0, height) for y in (0, width) for x in (0, length)])
     if ((camera_object[:3, :3] @ points.T).T + camera_object[:3, 3])[:, 2].min() <= 0:
-        return dict(status='unavailable', reason='Predicted carton is behind the second camera.')
+        return camera_object, optics, None
     pixels = cv2.projectPoints(points, cv2.Rodrigues(camera_object[:3, :3])[0], camera_object[:3, 3],
                                np.asarray(optics['K']), np.asarray(optics['D']))[0].reshape(-1, 2)
+    return camera_object, optics, pixels
+
+
+async def projected_verification(view, world_pose, description, output, *, dimensions=None):
+    import cv2
+
+    if dimensions is None:
+        dimensions = carton_dimensions()
+    camera_object, optics, pixels = second_view_projection(view, world_pose, description, dimensions=dimensions)
+    if pixels is None:
+        return dict(status='unavailable', reason='Predicted carton is behind the second camera.')
     native_width, native_height = optics['image_size']
     low = np.floor(pixels.min(axis=0)-100).astype(int)
     high = np.ceil(pixels.max(axis=0)+100).astype(int)
@@ -162,16 +176,71 @@ def projected_verification(view, world_pose, description, output, *, dimensions=
     plain = carton_overlay(image, None, None, None, dimensions, viewport=viewport)
     overlay = carton_overlay(image, camera_object, np.asarray(optics['K']), np.asarray(optics['D']),
                               dimensions, viewport=viewport)
-    cv2.imwrite(str(output/'verification-image.jpg'), plain)
-    cv2.imwrite(str(output/'verification-overlay.jpg'), overlay)
-    answer = asyncio.run(carton_hydrogen.inspect_projected_carton(
-        cv2.imencode('.jpg', plain)[1].tobytes(), cv2.imencode('.jpg', overlay)[1].tobytes(), output))
+    evidence = []
+    for name, frame in zip(PROJECTION_IMAGES, (plain, overlay), strict=True):
+        encoded, data = cv2.imencode('.jpg', frame)
+        if not encoded:
+            raise OSError('Could not encode the projected second-view images.')
+        evidence.append(data.tobytes())
+        (output/name).write_bytes(evidence[-1])
+    answer = await carton_hydrogen.inspect_projected_carton(*evidence, output)
     return dict(answer, viewport=list(viewport), model=carton_hydrogen.MODEL, effort=carton_hydrogen.EFFORT)
 
 
-def combine(manifest, output):
+def projection_inputs(description, metric_camera, pose, second_camera, view):
+    files = dict(description=description, metric_pose=Path(pose),
+                 **{key: Path(view[key]) for key in ('image', 'metadata', 'intrinsics', 'session')})
+    return dict(metric_camera=metric_camera, second_camera=second_camera,
+                sources={key: dict(path=str(path.resolve()), sha256=sha256(path))
+                         for key, path in files.items()})
+
+
+async def save_projected_verification(manifest, output):
+    """Run the ordinary image check early, without selecting or publishing a pose."""
+    if manifest.get('gemini_enabled') is not True:
+        raise ValueError('Projected verification requires the enabled second-view image check.')
+    description_path = Path(manifest['description'])
+    description = description_path.read_text()
+    views = manifest['views']
+    (metric_camera,) = (name for name, view in views.items() if view.get('pose'))
+    (second_camera,) = (name for name in views if name != metric_camera)
+    metric = views[metric_camera]
+    view = views[second_camera]
+    if metric.get('session'):
+        validate_session(read_json(Path(metric['session'])), Path(metric['intrinsics']),
+                         photo=read_json(Path(metric['metadata'])))
+    binding = accepted_binding(Path(metric['pose']), description)
+    inputs = projection_inputs(description_path, metric_camera, metric['pose'], second_camera, view)
     output.mkdir()
-    description = Path(manifest['description']).read_text()
+    check = await projected_verification(view, binding['T_world_object_candidate'], description, output,
+                                         dimensions=carton_dimensions(binding))
+    images = {name: sha256(output/name) for name in PROJECTION_IMAGES if (output/name).is_file()}
+    write_session(output/'projection.json', dict(inputs=inputs, verification=check, images=images))
+
+
+def load_projected_verification(source, expected_inputs, output):
+    cached = read_json(source/'projection.json')
+    if cached['inputs'] != expected_inputs:
+        raise ValueError('Speculative second-view inputs differ from the selected current fit.')
+    check = cached['verification']
+    if (check['status'] not in {'confirmed', 'occluded', 'uncertain', 'contradicted', 'unavailable'}
+            or not isinstance(check['reason'], str) or not check['reason'].strip()):
+        raise ValueError('Invalid speculative second-view result.')
+    names = set(PROJECTION_IMAGES) if check['status'] != 'unavailable' else set()
+    if set(cached['images']) != names:
+        raise ValueError('Speculative second-view image evidence is incomplete.')
+    for name in names:
+        if sha256(source/name) != cached['images'][name]:
+            raise ValueError('Speculative second-view image changed.')
+    for name in names:
+        shutil.copyfile(source/name, output/name)
+    return check
+
+
+def combine(manifest, output, *, prechecked=None):
+    output.mkdir()
+    description_path = Path(manifest['description'])
+    description = description_path.read_text()
     views = manifest['views']
     for view in views.values():
         if view.get('pose') and view.get('session'):
@@ -182,19 +251,37 @@ def combine(manifest, output):
     accepted.sort(key=lambda item: item[0] != 'oak4')
     dimensions = carton_dimensions(*(binding for _, binding in accepted))
     verification = None
+    used_precheck = False
     if len(accepted) == 1:
-        world_pose = accepted[0][1]['T_world_object_candidate']
+        metric_camera, binding = accepted[0]
+        world_pose = binding['T_world_object_candidate']
         for name, view in views.items():
-            if name != accepted[0][0] and view.get('image') and view.get('session'):
+            if name != metric_camera and view.get('image') and view.get('session'):
                 if manifest.get('gemini_enabled') is not True:
                     verification = dict(status='unavailable', reason='Additional Gemini image transfer awaits explicit authorization.')
                 else:
+                    if prechecked is not None:
+                        try:
+                            validate_session(read_json(Path(view['session'])), Path(view['intrinsics']),
+                                             photo=read_json(Path(view['metadata'])))
+                            inputs = projection_inputs(description_path, metric_camera, views[metric_camera]['pose'], name, view)
+                            verification = load_projected_verification(prechecked, inputs, output)
+                            used_precheck = True
+                            continue
+                        except (ValueError, OSError, KeyError, TypeError) as error:
+                            print(f'Speculative verification unusable: {error}', file=sys.stderr)
                     try:
-                        verification = projected_verification(view, world_pose, description, output, dimensions=dimensions)
+                        verification = asyncio.run(projected_verification(
+                            view, world_pose, description, output, dimensions=dimensions))
                     except (ValueError, OSError, RuntimeError, TimeoutError) as error:
                         verification = dict(status='unavailable', reason=str(error))
     report = dict(views=views, verification=verification, success=False, absolute_accuracy_validated=False)
+    if used_precheck:
+        report['verification_origin'] = 'speculative'
     try:
+        if not accepted and any(view.get('fit_rejected') == carton_hydrogen.INDIVIDUAL_QUOTA_REACHED
+                                for view in views.values()):
+            raise ValueError(carton_hydrogen.INDIVIDUAL_QUOTA_REACHED)
         pose, decision = select_pose([b['T_world_object_candidate'] for _, b in accepted], verification,
                                      dimensions=dimensions)
         primary_name, binding = accepted[0]
@@ -234,5 +321,30 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--project-only', action='store_true')
+    mode.add_argument('--prechecked', type=Path)
     args = parser.parse_args()
-    print(json.dumps(combine(read_json(args.manifest), args.output.resolve())))
+    manifest = read_json(args.manifest)
+    if args.project_only:
+        async def run_until_cancelled():
+            loop = asyncio.get_running_loop()
+            task = asyncio.current_task()
+
+            def cancel():
+                loop.remove_reader(sys.stdin)
+                task.cancel()
+
+            # The runner owns the pipe. EOF also cancels if the runner exits.
+            loop.add_reader(sys.stdin, cancel)
+            try:
+                await save_projected_verification(manifest, args.output.resolve())
+            finally:
+                loop.remove_reader(sys.stdin)
+
+        try:
+            asyncio.run(run_until_cancelled())
+        except asyncio.CancelledError:
+            raise SystemExit(1) from None
+    else:
+        print(json.dumps(combine(manifest, args.output.resolve(), prechecked=args.prechecked)))

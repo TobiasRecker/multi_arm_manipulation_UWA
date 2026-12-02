@@ -6,6 +6,13 @@ Aufnahmesitzung an. Die **Asset Library** steht unter den Programmen und ist
 Webserver. Falls der Katalog bereits offen war, lädt ein neuer Start von
 Robot Power den aktualisierten Server.
 
+Der registrierte **Avocado carton** ist direkt in der Asset Library
+verfügbar. Die Karte zeigt die gemessenen Außenmaße, die Massenschätzung, die
+zulässigen Ablagebereiche und die maximale Fallhöhe. **Return to Home** liest
+die Ablagegrenzen aus derselben `properties.json` im Asset-Verzeichnis
+`uwa_cell_description/assets/carton_avocado_v1/`. Die 3D-Rekonstruktion und
+die physisch gemessenen Außenmaße sind ebenfalls dem Asset zugeordnet.
+
 ## Holzbalken aufnehmen
 
 1. Lege den Balken auf den Tisch und beschreibe seine Lage und ein eindeutiges

@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from cell_registry import CellRegistry, active_work_claims, read_n100_todos
 from cell_registry_agent import CellRegistryAgentManager
+from carton_trajectory_catalog import TrajectoryCatalog, source_file
 
 SPEC = importlib.util.spec_from_file_location("cell_registry_server", REPO / "scripts/skill_library_server.py")
 library = importlib.util.module_from_spec(SPEC)
@@ -293,9 +295,66 @@ def test_dirty_main_checkout_keeps_commit_on_branch(tmp_path):
     assert target.read_text(encoding="utf-8") == original_text + "\n"
 
 
+def test_n100_refresh_queries_configured_runtime_and_reads_status_detail(tmp_path, monkeypatch):
+    registry = CellRegistry(tmp_path / "cell-registry", tmp_path / "runs", repo=tmp_path, workspace=tmp_path)
+    ssh_config = tmp_path / "setup/n100/ssh_config"
+    ssh_config.parent.mkdir(parents=True)
+    ssh_config.touch()
+    runtime = "/home/rosmatch/uwa-ur-runtime/minimal-candidates/runtime with $spaces"
+    monkeypatch.setenv("UWA_MINIMAL_RUNTIME", runtime)
+    sig = "c3b777bdd1b266a861953f32feb3e062745ccbd55148fa30a95b6d6a0c673be9"
+    monkeypatch.setattr(registry, "revision_summary", lambda: {"model_signature": sig})
+
+    def run_ssh(cmd, **kwargs):
+        assert cmd[:3] == ["/usr/bin/ssh", "-F", str(ssh_config)]
+        assert cmd[-2] == "uwa-n100-robot-lan"
+        assert shlex.split(cmd[-1]) == ["bash", f"{runtime}/protection.sh", "status", "--mode", "hardware"]
+        output = {"success": True, "detail": {"model_signature": sig}, "standstill_confirmed": False}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(output), stderr="")
+
+    monkeypatch.setattr("cell_registry.subprocess.run", run_ssh)
+    result = registry.refresh_n100_status()
+    assert result["state"] == "match"
+    assert result["model_signature"] == sig
+    assert result["source"] == "n100_ssh:uwa-n100-robot-lan"
+    assert result["error"] is None
+    assert registry.n100_status(sig) == result
+
+    monkeypatch.setenv("UWA_MINIMAL_RUNTIME", "relative-runtime")
+    result = registry.refresh_n100_status()
+    assert result["state"] == "error"
+    assert "UWA_MINIMAL_RUNTIME" in result["error"]
+
+
 def test_http_cell_registry_endpoints_and_origin_guard(tmp_path):
     repo = _init_sample_repo(tmp_path)
     runs_dir = tmp_path / "runs"
+    catalog = TrajectoryCatalog(runs_dir / "trajectory-catalog")
+    program = "carton-supported-weigh-v1"
+    source = tmp_path / "saved-review.json"
+    source.write_text("{}", encoding="utf-8")
+    points = [dict(time=t, positions=[q], velocities=[0.], accelerations=[0.])
+              for t, q in ((0., 0.), (1., .1))]
+    group = dict(arms=["right_front"], start={"j": 0.}, duration_s=1.,
+                 trajectories={"right_front": dict(joint_names=["j"], points=points)})
+    for phase, model, date in (("high", "old", "2026-11-30"), ("entry", "current", "2026-12-01")):
+        catalog.record(program, phase, run_id=phase, status="simulated", completed_at=f"{date}T00:00:00Z",
+                       groups=[group], source=source_file(source),
+                       context={"clearance_scope": {"model": model, "checker": "checker"}})
+    original_catalog = catalog.index.read_bytes()
+
+    def respond(job, bundle, wt, log):
+        assert Path(wt).is_dir()
+        if job["asset_kind"] == "program_phase":
+            assert bundle["program"]["phase"] == "high"
+            assert bundle["program"]["compatibility"] == "outdated"
+            assert bundle["evidence"] == [dict(run_id="high", status="simulated", model_signature="old",
+                                               checker_identity="checker", matches_active_scope=False)]
+            (Path(wt) / "docs/unapproved-change.md").write_text("Only a proposal", encoding="utf-8")
+        if any(message["role"] == "user" for message in job["messages"]):
+            return dict(status="completed", compatible=True, summary="Verified!")
+        return dict(status="needs_input", compatible=False, summary="Waiting for operator", question="Approve?")
+
     with library.ThreadingHTTPServer(("127.0.0.1", 0), library.Handler) as server:
         server.runs = library.Runs(runs_dir)
         server.runs.cell = CellRegistry(
@@ -307,12 +366,7 @@ def test_http_cell_registry_endpoints_and_origin_guard(tmp_path):
         )
         server.runs.cell_agent = CellRegistryAgentManager(
             server.runs.cell,
-            runner=lambda job, bundle, wt, log: {
-                "status": "needs_input" if not any(m["role"] == "user" for m in job["messages"]) else "completed",
-                "compatible": bool(any(m["role"] == "user" for m in job["messages"])),
-                "summary": "Waiting for operator" if not any(m["role"] == "user" for m in job["messages"]) else "Verified!",
-                "question": "Approve?" if not any(m["role"] == "user" for m in job["messages"]) else None,
-            },
+            runner=respond,
         )
         server.runs.cell.agent_manager = server.runs.cell_agent
         port = server.server_port
@@ -367,6 +421,40 @@ def test_http_cell_registry_endpoints_and_origin_guard(tmp_path):
             job = _wait_for_job(server.runs.cell_agent, job["id"])
             assert job["status"] == "completed"
             assert job["compatible"] is True
+
+            conn.request("POST", f"/api/cell/programs/{program}%3Amissing/check", body="{}", headers=headers)
+            invalid = conn.getresponse()
+            invalid.read()
+            assert invalid.status == 404
+
+            conn.request("POST", f"/api/cell/programs/{program}%3Ahigh/check", body="{}", headers=headers)
+            check = conn.getresponse()
+            program_job = json.loads(check.read())
+            assert check.status == 202
+            job_id = program_job["id"]
+            assert _wait_for_job(server.runs.cell_agent, job_id)["status"] == "needs_input"
+
+            conn.request("GET", "/api/cell", headers=headers)
+            overview = json.loads(conn.getresponse().read())
+            entry, high = overview["programs"]["catalog_entries"]
+            assert entry["agent_job"] is None
+            assert high["agent_job"]["id"] == job_id
+            assert high["name"] == "Carton grasp and weighing"
+            assert any("mass" in point for point in high["info"])
+            assert overview["needs_input_count"] == 1
+            assert all(item["agent_job"] is None or item["agent_job"]["id"] != job_id for item in overview["assets"])
+
+            for message in ("Explain why the evidence is outdated.", "Which proof needs to be refreshed?"):
+                conn.request("POST", f"/api/cell/jobs/{job_id}/message", body=json.dumps({"message": message}), headers=headers)
+                reply = conn.getresponse()
+                reply.read()
+                assert reply.status == 202
+                program_job = _wait_for_job(server.runs.cell_agent, job_id)
+                assert program_job["status"] == "completed"
+                assert program_job["compatible"] is False
+            assert not (repo / "docs/unapproved-change.md").exists()
+            assert not server.runs.cell.read_verification(f"{program}:high")
+            assert catalog.index.read_bytes() == original_catalog
             conn.close()
         finally:
             server.shutdown()
@@ -377,3 +465,60 @@ def test_app_js_uses_dynamic_cell_registry_import():
     app_js = (REPO / "scripts/skill_library/app.js").read_text(encoding="utf-8")
     assert 'from "./cell-registry.js"' not in app_js
     assert 'import("./cell-registry.js")' in app_js
+
+
+def test_acp_permission_reply_and_guardrails():
+    from cell_registry_agent import _ACPClient
+
+    params = {
+        "toolCall": {"kind": "execute", "name": "run_command", "args": {"CommandLine": "pytest uwa_cell_tasks/test/"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+        ],
+    }
+    client = _ACPClient(None, active_claims=[{"work_file": "work/other.md", "files": ["uwa_cell_tasks/test/test_carton_drawing_1to1.py"]}])
+    assert client._permission_allowed(params) is True
+    assert client._permission_reply(params, True) == {"outcome": {"outcome": "selected", "optionId": "allow"}}
+    assert client._permission_reply(params, False) == {"outcome": {"outcome": "selected", "optionId": "deny"}}
+    assert client._permission_reply({"options": []}, True) == {"outcome": {"outcome": "cancelled"}}
+
+    # Read tools allowed even on claimed file paths
+    assert client._permission_allowed({
+        "toolCall": {"kind": "read", "name": "read_file", "args": {"Path": "uwa_cell_tasks/test/test_carton_drawing_1to1.py"}},
+    }) is True
+
+    # Edit tools blocked on claimed files and protected N100 paths
+    assert client._permission_allowed({
+        "toolCall": {"kind": "edit", "name": "edit_file", "args": {"Path": "uwa_cell_tasks/test/test_carton_drawing_1to1.py"}},
+    }) is False
+    assert client._permission_allowed({
+        "toolCall": {"kind": "edit", "name": "write_file", "args": {"Path": "setup/n100/protection.sh"}},
+    }) is False
+
+    # Dangerous shell commands blocked
+    assert client._permission_allowed({
+        "toolCall": {"kind": "execute", "name": "run_command", "args": {"CommandLine": "ssh uwa-n100 status"}},
+    }) is False
+
+    program_client = _ACPClient(None, read_only=True)
+    assert not program_client._permission_allowed(params)
+    assert not program_client._permission_allowed({"toolCall": {"kind": "edit", "name": "edit_file"}})
+    assert program_client._permission_allowed({"toolCall": {"kind": "read", "name": "read_file"}})
+
+
+def test_active_work_claims_ignores_prose_and_wildcards(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "old-prose.md").write_text(
+        "# Old note\n\n- Die aktive Kollisionsgeometrie wurde 2026-11-30 geprüft.\n- `uwa_cell_description/urdf/cell.urdf.xacro`\n",
+        encoding="utf-8",
+    )
+    (work / "real-active.md").write_text(
+        "# Active task\n\n- **Status:** in Arbeit\n- `tools/some_module.py`\n- `work/*.md`\n",
+        encoding="utf-8",
+    )
+    claims = active_work_claims(tmp_path)
+    assert len(claims) == 1
+    assert claims[0]["work_file"] == "work/real-active.md"
+    assert claims[0]["files"] == ["tools/some_module.py"]

@@ -2,11 +2,14 @@
 """Run a single frozen Return to Home phase on the active N100 task host."""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
+import sys
 import time
 
 from action_msgs.msg import GoalStatus
@@ -27,7 +30,7 @@ from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.hardware_model import HardwareProblem
 from uwa_cell_motion.minimal_execution import MinimalHardwareClient, PauseAwareClock, build_goal
 from uwa_cell_motion.protection_backend import minimal_enabled
-from uwa_cell_tasks.carton_review import entry_photo
+from uwa_cell_tasks.carton_review import current_capture, entry_photo
 from uwa_cell_tasks.minimal_snapshot import observe
 from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, check_boundaries, speed_envelope
 
@@ -384,7 +387,31 @@ def open_grippers(arms, report, save):
         raise RuntimeError("Opening unconfirmed for " + ", ".join(failed) + ". Observe the actual object before replanning.")
 
 
-def run(args):
+def _return_home_photo(photo_path, metadata_path, earliest, now):
+    display_path = Path(photo_path).with_name("display.jpg")
+    if not display_path.is_file():
+        return entry_photo(photo_path, metadata_path, earliest, now)
+    from PIL import Image
+    path, raw_meta, capture = current_capture(photo_path, metadata_path, earliest, now)
+    raw = path.read_bytes()
+    with Image.open(BytesIO(raw)) as image:
+        if image.size != (capture["standard"]["width"], capture["standard"]["height"]):
+            raise ValueError("Image dimensions differ from capture metadata")
+    display_bytes = display_path.read_bytes()
+    with Image.open(BytesIO(display_bytes)) as preview:
+        if preview.format != "JPEG" or preview.size[0] < 1 or preview.size[1] < 1 or max(preview.size) > 1920:
+            raise ValueError("Pre-scaled review preview has invalid dimensions")
+    return dict(
+        mime_type="image/jpeg",
+        data_base64=base64.b64encode(display_bytes).decode(),
+        display_sha256=digest(display_bytes),
+        original_sha256=digest(raw),
+        metadata_sha256=digest(raw_meta),
+        captured_at=capture["finished_at"],
+    )
+
+
+def _load_validated_plan(args):
     if not minimal_enabled():
         raise ValueError("Return to Home requires the active N100 minimal runtime.")
     if sha(args.plan) != args.sha256:
@@ -392,7 +419,28 @@ def run(args):
     plan = read(args.plan)
     if plan.get("kind") != TASK or plan.get("version") != 1 or plan["live_blockers"]:
         raise ValueError("Return to Home plan is not qualified for this N100 operation.")
-    workflow = stages(plan)
+    return plan, stages(plan)
+
+
+def _validated_problem(plan_path, plan):
+    problem_builder = (
+        lightweight_hardware_problem
+        if HardwareProblem is _DEFAULT_HARDWARE_PROBLEM
+        else HardwareProblem
+    )
+    problem = problem_builder(
+        plan_path.parent / "model",
+        config(ARGS / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
+        ARGS / "config/hardware_inventory.yaml",
+    )
+    if problem.signature != plan["model_signature"] or model_identity(problem) != plan["model_identity"]:
+        raise ValueError("N100 and ROSmini hardware model bindings changed.")
+    return problem
+
+
+def run_phase(args, *, plan=None, workflow=None, store=None, problem=None):
+    if plan is None or workflow is None:
+        plan, workflow = _load_validated_plan(args)
     if not 0 <= args.index < len(workflow):
         raise ValueError("Unknown Return to Home phase.")
     current = workflow[args.index]
@@ -421,22 +469,13 @@ def run(args):
         dump(report_path, report)
     save()
     try:
-        store = ReviewStore()
+        if store is None:
+            store = ReviewStore()
         status = store.status(TASK)
         if not status["area_released"] or status["session_id"] != args.session or status["settings"]["speed_percent"] != plan["speed_percent"]:
             raise ValueError("Work area or speed changed after planning. Prepare a new revision.")
-        problem_builder = (
-            lightweight_hardware_problem
-            if HardwareProblem is _DEFAULT_HARDWARE_PROBLEM
-            else HardwareProblem
-        )
-        problem = problem_builder(
-            args.plan.parent / "model",
-            config(ARGS / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
-            ARGS / "config/hardware_inventory.yaml",
-        )
-        if problem.signature != plan["model_signature"] or model_identity(problem) != plan["model_identity"]:
-            raise ValueError("N100 and ROSmini hardware model bindings changed.")
+        if problem is None:
+            problem = _validated_problem(args.plan, plan)
         kind, item = current["kind"], current["item"]
         groups = current["groups"]
         envelope = speed_envelope(problem, current["arms"], plan["joint_limit_rad_s"], plan["tcp_limit_m_s"])
@@ -452,7 +491,7 @@ def run(args):
         if item or scene_photo is not None:
             if args.photo is None or args.metadata is None:
                 raise ValueError("A fresh OAK4 image is required for this reviewed scene.")
-            photo = entry_photo(args.photo, args.metadata, earliest, time.time())
+            photo = _return_home_photo(args.photo, args.metadata, earliest, time.time())
             if scene_photo is not None and photo["original_sha256"] != scene_photo:
                 raise ValueError("The current scene photograph differs from the frozen plan evidence.")
         preview = preview_for(plan, current, photo)
@@ -526,9 +565,43 @@ def run(args):
     return report
 
 
+def run(args):
+    return run_phase(args)
+
+
+def serve_phases(args, stdin=None):
+    plan, workflow = _load_validated_plan(args)
+    store = ReviewStore()
+    problem = _validated_problem(args.plan, plan)
+    stream = sys.stdin if stdin is None else stdin
+    with motion_context():
+        print("WORKER_READY", flush=True)
+        for raw_line in stream:
+            line = raw_line.strip()
+            if not line:
+                continue
+            request = json.loads(line)
+            if request.get("action") == "quit":
+                break
+            phase_args = argparse.Namespace(**vars(args))
+            phase_args.index = int(request["index"])
+            phase_args.photo = Path(request["photo"]) if request.get("photo") else None
+            phase_args.metadata = Path(request["metadata"]) if request.get("metadata") else None
+            phase_args.resume_completed = Path(request["resume_completed"]) if request.get("resume_completed") else None
+            try:
+                run_phase(phase_args, plan=plan, workflow=workflow, store=store, problem=problem)
+                print(f"PHASE_DONE {phase_args.index} 0", flush=True)
+            except BaseException as error:
+                print(f"PHASE_ERROR {phase_args.index} {error}", flush=True)
+                print(f"PHASE_DONE {phase_args.index} 1", flush=True)
+                return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observe", action="store_true")
+    parser.add_argument("--serve-phases", action="store_true")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--session")
@@ -541,6 +614,9 @@ def main():
     args = parser.parse_args()
     if args.observe:
         print(json.dumps(dict(snapshot=observe(), status=ReviewStore().status(TASK)), allow_nan=False))
+    elif args.serve_phases:
+        args.plan = args.plan.resolve()
+        return serve_phases(args)
     else:
         args.plan = args.plan.resolve()
         print(json.dumps(run(args), allow_nan=False))

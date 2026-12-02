@@ -1,5 +1,58 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Supported Carton Grasp – 15-mm-Eckrest und Kraftdiagnose, 02.12.2026
+
+- Der gewogene Standardablauf erlaubt 15 mm maximalen Eckrest und zeigt in der Program Library, wenn die bisherige 10-mm-Grenze überschritten wurde. Der Zweikameraabgleich und die Kriterien für Mittelpunkt und Winkel gelten weiter.
+- Änderungen der gegenläufigen axialen Kraft und des Moments um die Greiferachse werden für den Vergleich vor dem Schließen und nach dem Hub angezeigt. 103 gezielte Tests und lesender N100-Preflight bestanden. [Arbeitsprotokoll](work/carton-fit-pilot-20261202.md)
+
+## Supported Carton Grasp – Kontingentmeldung und Offline-Fehlerversuch, 02.12.2026
+
+- Die Program Library meldet jetzt `Individual quota reached` und beendet die betroffene Registrierung beim ersten Kontingenthinweis. 42 gezielte Tests, UI-Datenpfad und lesender N100-Preflight bestätigt.
+- Am archivierten Kartonmodell bestanden ±10 mm entlang beider einzeln getesteter Tischachsen die Offline-Prüfung der Anfahrt, der offenen Einfahrt, des nominalen Padkontakts und des 20-mm-Hubs. Das reale Fehlerbudget ist noch zu messen. Aus dem letzten Archivlauf wurden außerdem axiale Kraft- und Momentanteile der beiden URs berechnet. [Arbeitsprotokoll](work/carton-pose-error-20261202.md)
+
+## Supported Carton Grasp – parallele Gegenprüfung und Einfahrbild, 02.12.2026
+
+- Nach der ersten gültigen Kamerapose startet die projektive Gegenprüfung früh. Zwei gültige Fits werden weiterhin metrisch verglichen. Die Einfahrvorschau zeigt Übersicht und Details beider Greifer aus demselben frischen Originalbild.
+- Der lokale ROI-Versuch hat den letzten Archivlauf in 0,82 s bestätigt. Drei von sechs auswertbaren Archivfällen waren eindeutig. Die Live-Entscheidung verwendet weiterhin Gemini. Die aktuelle Programmvariante umfasst den gemeinsamen 20-mm-Hub und die Wägung.
+- 132 gezielte Tests bestanden. ROSmini und aktiver N100-Kandidat sind abgeglichen, der lesende Programm-Preflight ist bestanden. Eine Zeitmessung im nächsten echten Lauf ist offen. [Arbeitsprotokoll](work/carton-review-vision-20261202.md)
+
+## Gazebo-1:1-Live-Lauf & rein lesende N100-/Motion-Review-Bindung (Karton-Bemal-Demo), 02.12.2026
+
+- **Gazebo-Live-Lauf bestanden (`setup/tasks/carton-drawing-1to1-20261201/gazebo_live_run01`):**
+  - `observation.py`: `OakFeatureFallback` greift für `oak` jetzt auch ohne `seek_contact`; maßskalierte Tracking-Referenz `measured_tracking_reference/reference.npz` ermöglicht bildbasierte OAK-Erkennung trotz `right_table_mount`-Rohr (`27` Inliers, `0,721 px` RMS).
+  - `planning.py`: `support_exemptions` erlaubt zusätzlich das flache Aufliegen auf `right_charuco_plate` (`-.0015 <= dz <= .0065 m`), `carton_drawing_1to1_left_rear.yaml` setzt `maximum_observation_age_s: 15.0`.
+  - Vollständiger Lauf in `/uwa_grasp_drawing_1to1` mit RViz über alle 3 Checkpoints (`wall_0_0.5`) abgeschlossen (`state: "DONE"`, `actual_hub_m: 0,157541`, `30` Trajektorien in `98,301 s` bei `1,0 rad/s`, `max_marker_err_mm: 1e-06`, `released: true`).
+- **Rein lesende N100-Zustandsbindung & Motion Review (`tools/prepare_carton_drawing_1to1_review.py` -> `n100_review/`):**
+  - `model_identity_match: true` (`9b2cda2b…` identisch zwischen ROSmini `3f196081…` und N100 `c3b777bd…`), `n100_protection_backend: minimal`, `known_collisions: []`, `live_collision_free: true`, isoliertes Review-Ticket `90878f28b02f41198e74367e921a0cc8`, `executable: false`.
+  - Für echte Ausführung weiterhin offen: Arbeitsraumfreigabe, gebundene Greif-Startpose aller 4 Arme (derzeit abseits), Nachgreif-OAK4-Bild und Operator-Approve in Motion Review.
+- **Verifikation:** `44 passed in 5.38s` (`test_carton_drawing_1to1.py`, `test_core.py`, `test_operating.py`, `test_box_drawing_cli.py`, `test_workpiece_paths.py`). [Arbeitsprotokoll (freigegeben)](work/carton-drawing-gazebo-and-review-20261201.md).
+
+## OpenCV-Karton-ROI, lokales Ecken-Snapping & persistenter Return-to-Home-Worker, 02.12.2026
+
+- **Karton-Registrierung (`tools/carton_geometry.py`, `tools/carton_geometry_agent.py`):**
+  - `propose_carton_roi()` grenzt den Karton im gedownsampelten `960 px`-Bild über Kartonkern + `adaptiveThreshold` + benachbarte Aufdruckkonturen ein (im Test auf 8 Realfotos 6/8 direkt inkl. 4/4 `oak_usb`; sauberer Fallback auf `locate_box`), wodurch Runde 1 entfällt.
+  - `refine_corners_local()` zieht knappe `check_geometry`-Vorschläge (`<= 18 mm`, `<= 1,5°`) innerhalb `<= 10 mm` rein anhand realer nativer Bildecken nach (rettete 3/3 knappe Realfälle: `12,5→6,8 mm`, `13,2→5,1 mm`, `16,8→6,6 mm`) ohne Änderung an den 10-mm-/2°-Kriterien.
+- **Return to Home (`tools/execute_return_home.py`, `tools/run_return_home.py`):**
+  - Neuer persistenter Worker `--serve-phases` hält Plan, `ReviewStore`, `lightweight_hardware_problem` und ROS-Kontext über alle Phasen hinweg offen; ROSmini erzeugt das Review-`display.jpg` vorab parallel zum Worker-Start (`_return_home_photo` prüft auf N100 nur PNG-Header + Original-SHA256).
+- **Verifikation:** **174 Unit-Tests in 4,54 s bestanden**; `carton_geometry.py` und `carton_geometry_agent.py` mit Backup (`~/uwa-ur-runtime/tasks/backup-carton-cv-20261202/`) in `ros-joint.t7QsG7Bj` auf dem N100 per SHA256 abgeglichen. [Arbeitsprotokoll](work/carton-cv-and-return-home-worker-20261202.md).
+
+## Cell Registry ACP-Permission-Fix & Active-Work-Erkennung, 02.12.2026
+
+- **Behoben (`tools/cell_registry_agent.py`):** `_ACPClient.request()` beantwortete `session/request_permission` mit `{"outcome": {"outcome": "allow_once"}}` statt des ACP-v1-Schemas `{"outcome": {"outcome": "selected", "optionId": <optionId>}}`. Dadurch wertete `agy acp` jede Werkzeug-Freigabe als Abbruch und beendete den Lauf mit leerer Antwort (`"Agent returned an empty response."`).
+  - `_ACPClient._permission_reply()` wählt nun die passende `optionId` (`allow_once` / `allow_always` bzw. `reject_once`).
+  - `_ACPClient._permission_allowed()` unterscheidet zwischen Lese-, Schreib- (`edit`) und `execute`-Werkzeugen (N100/Sicherheit und aktive `work/*.md`-Claims bleiben bei Schreibzugriffen gesperrt; gefährliche Shell-Befehle weiterhin blockiert).
+  - `_run_agy_acp_async()` schreibt `acp-trace.json` und liefert bei leerer Antwort eine konkrete Diagnose; `_fail_job()` räumt fehlgeschlagene Worktrees auf.
+- **Behoben (`tools/cell_registry.py`):** `active_work_claims()` prüft jetzt gezielt Statuszeilen statt Fließtext-Treffer auf `"aktiv"` und ignoriert Wildcard-Muster (`work/*.md`).
+- **Verifiziert:** **10/10 `pytest`-Tests bestanden** (`test_cell_registry.py`, `test_skill_library_media.py`, `1.89 s`) sowie Live-`run_agy_turn`-Smoke-Test gegen isolierten Worktree von `pen_grasp_v1` mit realem `agy acp` (`Gemini 4 Hydrogen (Low)`, `status: "completed"`, `compatible: true`, `stop_reason: "end_turn"`). [Arbeitsprotokoll](work/cell-registry-acp-fix-20261202.md).
+
+## Karton-Registrierung, Multiview-Fallback & N100-Phasenmessung, 02.12.2026
+
+- Nach dem erfolgreichen Lauf `f860eb07` (`107,85 s` bis 1. Motion Review, `0` MoveIt-Loads auf N100) Punkte 1–4 umgesetzt:
+  - `carton_geometry_agent.py`, `carton_geometry.py`, `register_carton_geometry.py`: lokaler Sofortabbruch nach 3 Fehlversuchen (keine 5. `uncertain`-Runde), paralleler `agy acp`-Handshake + einmaliges 48-MP-Decodieren, Kacheln/Overlays direkt aus dem geladenen Bild, Hardlink für Vorschau und `--peer-accepted-flag`-Frühstopp nach 2 Fehlversuchen, falls die Partnerkamera bereits akzeptiert hat.
+  - `run_carton_program.py`: `.multiview-peer-accepted`-Koordination und `n100-description-share` parallel zu `offline_plan`.
+- Verifiziert mit **169 Unit-Tests (5,25 s)** und identischem SHA256-Abgleich der 3 Registrierungsdateien nach `ros-joint.t7QsG7Bj` auf den N100 (Backup in `~/uwa-ur-runtime/tasks/backup-carton-reg-20261202/`).
+- N100-Messung zu Return to Home (`b3b583e1` / `824a260e`): `~/.cache/uwa_cell/lightweight_hardware_model/` greift (`0,22 s` warm); restliche Startzeit pro Phase stammt aus Python-/ROS-Imports (`1,34 s`), `observe()` (`0,79 s`), 48-MP-`entry_photo` (`2,54 s`) und SSH-Prozessstart. [Arbeitsprotokoll](work/carton-registration-speedup-20261202.md).
+
 ## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten & `right_table_mount`), 01.12.2026
 
 - **Altbestand nicht weiter konform:** Audit von `setup/tasks/house_drill_home_20261120_01/run05` und `carton-air-demo-20261126/qualified-result05` gegen das eingemessene Zellmodell (`3f1960812ef0…`) ergab `~50,1–50,8 mm` Halter-Schließfehler, `12,7–17,3 mm` Stiftabweichung und veraltete Kartonmaße (`404 × 342 × 163 mm`).

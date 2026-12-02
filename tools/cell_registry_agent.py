@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from cell_registry import (
     JOB_ID_RE,
+    PROGRAM_PHASE,
     REPO,
     WORKSPACE,
     active_work_claims,
@@ -221,14 +222,19 @@ class GitWorktreeWorkflow:
 class _ACPClient:
     """Minimal JSON-RPC client for `agy acp` with guarded permission handling."""
 
-    def __init__(self, process, *, worktree_path=None, active_claims=()):
+    READ_TOOLS = frozenset(("read_file", "list_dir", "grep_search", "find_by_name"))
+    WRITE_TOOLS = frozenset(("write_file", "edit_file", "replace_file_content", "multi_replace_file_content"))
+
+    def __init__(self, process, *, worktree_path=None, active_claims=(), read_only=False):
         self.process = process
         self.request_id = 0
         self.session_id = None
         self.text = []
         self.tool_events = []
+        self.permission_denials = []
         self.worktree_path = Path(worktree_path).resolve() if worktree_path else None
         self.active_claims = active_claims
+        self.read_only = read_only
 
     async def send(self, fields):
         self.process.stdin.write((json.dumps({"jsonrpc": "2.0", **fields}) + "\n").encode())
@@ -236,16 +242,57 @@ class _ACPClient:
 
     def _permission_allowed(self, params):
         raw = json.dumps(params, ensure_ascii=False).lower()
-        for token in FORBIDDEN_PATH_TOKENS:
-            if token in raw:
-                return False
-        for claim in self.active_claims:
-            for claimed in claim.get("files") or []:
-                if claimed.lower() in raw:
-                    return False
         if any(bad in raw for bad in ("ssh ", "systemctl", "ros2 ", "rm -rf", "git push", "git reset --hard")):
             return False
+        tool_call = (params or {}).get("toolCall") or {}
+        kind = str(tool_call.get("kind") or "").lower()
+        name = str(tool_call.get("name") or "").lower()
+        if self.read_only:
+            return name in self.READ_TOOLS or (kind in ("read", "search") and not name)
+        if kind == "read" or name in self.READ_TOOLS:
+            return True
+        if kind == "edit" or name in self.WRITE_TOOLS:
+            if any(token in raw for token in FORBIDDEN_PATH_TOKENS):
+                return False
+            for claim in self.active_claims:
+                for claimed in claim.get("files") or []:
+                    if claimed.lower() in raw:
+                        return False
+            return True
+        # Execute / shell commands: block direct edits/touches to N100/safety paths, allow offline checks/pytest.
+        if any(token in raw for token in FORBIDDEN_PATH_TOKENS):
+            return False
         return True
+
+    @staticmethod
+    def _permission_reply(params, allowed):
+        options = (params or {}).get("options") or []
+        if allowed:
+            preferred = ("allow_once", "allow_always")
+            opt_id = next(
+                (opt.get("optionId") for kind in preferred for opt in options
+                 if isinstance(opt, dict) and opt.get("kind") == kind and opt.get("optionId")),
+                None,
+            ) or next(
+                (opt.get("optionId") for opt in options
+                 if isinstance(opt, dict) and opt.get("optionId") == "allow"),
+                None,
+            )
+            if opt_id:
+                return {"outcome": {"outcome": "selected", "optionId": opt_id}}
+            return {"outcome": {"outcome": "cancelled"}}
+        deny_id = next(
+            (opt.get("optionId") for opt in options
+             if isinstance(opt, dict) and opt.get("kind") == "reject_once" and opt.get("optionId")),
+            None,
+        ) or next(
+            (opt.get("optionId") for opt in options
+             if isinstance(opt, dict) and opt.get("optionId") == "deny"),
+            None,
+        )
+        if deny_id:
+            return {"outcome": {"outcome": "selected", "optionId": deny_id}}
+        return {"outcome": {"outcome": "cancelled"}}
 
     async def request(self, method, params):
         self.request_id += 1
@@ -259,13 +306,17 @@ class _ACPClient:
                 if event == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
                     self.text.append(update["content"]["text"])
                 elif event in ("tool_call", "tool_call_update"):
-                    title = update.get("title") or update.get("toolName") or event
-                    if title not in self.tool_events[-3:]:
+                    title = update.get("title") or update.get("toolName") or update.get("name") or event
+                    if not self.tool_events or title != self.tool_events[-1]:
                         self.tool_events.append(str(title)[:120])
             elif incoming and "id" in message:
                 if incoming == "session/request_permission":
-                    outcome = "allow_once" if self._permission_allowed(message.get("params")) else "cancelled"
-                    await self.send({"id": message["id"], "result": {"outcome": {"outcome": outcome}}})
+                    req_params = message.get("params")
+                    allowed = self._permission_allowed(req_params)
+                    if not allowed:
+                        tc = (req_params or {}).get("toolCall") or {}
+                        self.permission_denials.append(str(tc.get("title") or tc.get("name") or "denied")[:120])
+                    await self.send({"id": message["id"], "result": self._permission_reply(req_params, allowed)})
                 else:
                     await self.send({"id": message["id"], "error": {"code": -32601, "message": "Unsupported callback"}})
             elif message.get("id") == self.request_id:
@@ -353,19 +404,34 @@ def build_agent_prompt(job, bundle):
         history_lines.append(f"[{msg.get('role', 'system').upper()}] {msg.get('text', '')}")
     history = "\n".join(history_lines) if history_lines else "(Initial check)"
     claimed = [f for c in (bundle.get("active_work_claims") or []) for f in (c.get("files") or [])]
+    program = job.get("asset_kind") == PROGRAM_PHASE
+    if program:
+        context_label = "PROGRAM PHASE"
+        task_rules = (
+            "- Review the selected program phase using the catalog scope and verified evidence in the context. "
+            "Explain partial or outdated results and suggest the offline steps needed to qualify replacement evidence.\n"
+            "- This check is read-only. Report proposed changes in the result. Do not edit files, "
+            "run commands, rewrite model/checker signatures, register new trajectories, or claim a motion approval.\n"
+        )
+    else:
+        context_label = "ASSET"
+        task_rules = (
+            "- You MAY update asset manifests/files under `uwa_cell_description/assets/<asset_id>/` "
+            "or offline tests under `uwa_cell_tasks/test/` to reconcile compatibility with the active cell revision.\n"
+        )
 
     return (
         "You are the UWA Cell Registry compatibility & update agent.\n"
         f"{tier_note}\n\n"
         "WORKSPACE RULES (STRICT):\n"
         "- Working directory is an isolated Git worktree of `multi_arm_manipulation_UWA`.\n"
-        "- You MAY update asset manifests/files under `uwa_cell_description/assets/<asset_id>/` or offline tests under `uwa_cell_tasks/test/` to reconcile compatibility with the active cell revision.\n"
+        f"{task_rules}"
         "- You MUST NEVER touch N100 protection/driver/safety files (`setup/n100/*`, `*minimal_protection*`, `*protection_bridge*`, `*hardware_execution*`, `*hardware_model*`, `scripts/ur_power_gui.py`) or execute any robot motion.\n"
         f"- NEVER modify files claimed by parallel agents: {json.dumps(claimed)}\n"
         "- If an N100 minimal protection change or improvement would be helpful, do NOT edit N100 files — put concrete concise bullet suggestions into `n100_todos`.\n"
         "- If you need clarification, physical measurements, or an operator decision, return `status: \"needs_input\"` and a clear `question`.\n\n"
         f"CONVERSATION HISTORY:\n{history}\n\n"
-        f"CELL & ASSET CONTEXT PACKAGE (JSON):\n{json.dumps(bundle, ensure_ascii=False, indent=2)}\n\n"
+        f"CELL & {context_label} CONTEXT PACKAGE (JSON):\n{json.dumps(bundle, ensure_ascii=False, indent=2)}\n\n"
         "Respond ONLY with a JSON object matching:\n"
         "{\n"
         '  "status": "completed" | "needs_input" | "escalate",\n'
@@ -379,19 +445,23 @@ def build_agent_prompt(job, bundle):
     )
 
 
-async def _run_agy_acp_async(prompt, worktree_path, workspace, tier, log_path, active_claims):
+async def _run_agy_acp_async(prompt, worktree_path, workspace, tier, log_path, active_claims, *, read_only=False):
     binary = Path(workspace) / "setup/agent_tools/antigravity/agy"
     if not binary.is_file():
         raise RuntimeError(f"Antigravity CLI not found at {binary}")
     cwd = str(worktree_path or workspace)
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    trace_path = log_path.with_name("acp-trace.json")
     with log_path.open("wb") as stderr:
         process = await asyncio.create_subprocess_exec(
             str(binary), "acp", "--include-default-customizations=false", "--disable-telemetry",
             cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=stderr,
         )
-        client = _ACPClient(process, worktree_path=worktree_path, active_claims=active_claims)
+        client = _ACPClient(process, worktree_path=worktree_path, active_claims=active_claims, read_only=read_only)
+        model_id = None
+        thought = None
+        result = {}
         try:
             async with asyncio.timeout(20):
                 await client.request("initialize", dict(
@@ -407,10 +477,26 @@ async def _run_agy_acp_async(prompt, worktree_path, workspace, tier, log_path, a
             async with asyncio.timeout(180):
                 result = await client.request("session/prompt", dict(params, prompt=[dict(type="text", text=prompt)]))
             raw = "".join(client.text).strip()
+            stop_reason = (result or {}).get("stopReason")
+            write_json(trace_path, dict(
+                at=utc_now(),
+                model_id=model_id,
+                thought_level=thought,
+                stop_reason=stop_reason,
+                text_len=len(raw),
+                tool_events=client.tool_events,
+                permission_denials=client.permission_denials,
+            ))
+            if not raw:
+                raise ValueError(
+                    f"Agent returned an empty response (stopReason={stop_reason}, "
+                    f"tools={len(client.tool_events)}, denied={len(client.permission_denials)}). "
+                    f"See {trace_path.name}."
+                )
             parsed = parse_agent_response(raw)
             parsed["model_id"] = model_id
             parsed["model_label"] = model_label
-            parsed["stop_reason"] = result.get("stopReason")
+            parsed["stop_reason"] = stop_reason
             parsed["tool_events"] = client.tool_events
             return parsed
         finally:
@@ -429,6 +515,7 @@ def run_agy_turn(job, bundle, workspace, worktree_path, log_path):
     return asyncio.run(_run_agy_acp_async(
         prompt, worktree_path, workspace, job["model_tier"], log_path,
         bundle.get("active_work_claims") or [],
+        read_only=job.get("asset_kind") == PROGRAM_PHASE,
     ))
 
 
@@ -443,15 +530,20 @@ class CellRegistryAgentManager:
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
         self._lock = Lock()
-        self._asset_locks = {}
+        self._target_locks = {}
         self._active_jobs = set()
 
     def _default_runner(self, job, bundle, worktree_path, log_path):
         return run_agy_turn(job, bundle, self.registry.workspace, worktree_path, log_path)
 
-    def _asset_lock(self, asset_id):
+    def _target_lock(self, asset_id, program=False):
         with self._lock:
-            return self._asset_locks.setdefault(asset_id, Lock())
+            return self._target_locks.setdefault((program, asset_id), Lock())
+
+    def _job_bundle(self, job):
+        return read_json(self._job_dir(job["id"]) / "context-bundle.json") or self.registry.build_context_bundle(
+            job["asset_id"], program=job.get("asset_kind") == PROGRAM_PHASE,
+        )
 
     def _job_dir(self, job_id):
         if not JOB_ID_RE.fullmatch(str(job_id)):
@@ -490,29 +582,31 @@ class CellRegistryAgentManager:
         jobs.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
         return jobs
 
-    def start_check(self, asset_id, *, instructions="", start_escalated=False):
-        lock = self._asset_lock(asset_id)
+    def start_check(self, asset_id, *, program=False, instructions="", start_escalated=False):
+        lock = self._target_lock(asset_id, program)
         if not lock.acquire(blocking=False):
             raise RuntimeError(f"An agent job is already running for '{asset_id}'.")
         try:
             for existing in self.list_jobs():
-                if existing["asset_id"] == asset_id and existing["status"] == "running":
+                same_kind = (existing.get("asset_kind") == PROGRAM_PHASE) == program
+                if same_kind and existing["asset_id"] == asset_id and existing["status"] == "running":
                     raise RuntimeError(f"An agent job is already running for '{asset_id}'.")
-            bundle = self.registry.build_context_bundle(asset_id)
+            bundle = self.registry.build_context_bundle(asset_id, program=program)
+            target = bundle["program" if program else "asset"]
             job_id = uuid4().hex
             job_dir = self._job_dir(job_id)
             job_dir.mkdir(parents=True, exist_ok=True)
             write_json(job_dir / "context-bundle.json", bundle)
 
             wt_info = None
-            if bundle["asset"]["kind"] == "repo_asset" and (self.registry.repo / ".git").exists():
+            if target["kind"] in ("repo_asset", PROGRAM_PHASE) and (self.registry.repo / ".git").exists():
                 wt_info = GitWorktreeWorkflow.create_worktree(
                     self.registry.repo, self.worktrees_dir, job_id, asset_id,
                 )
 
             tier = "escalated" if start_escalated else "fast"
             initial_text = (
-                f"Automated compatibility check started for {bundle['asset']['name']} "
+                f"Automated compatibility check started for {target['name']} "
                 f"(cell revision {bundle['cell_revision']['revision_id']})."
             )
             if instructions:
@@ -521,8 +615,8 @@ class CellRegistryAgentManager:
             job = dict(
                 id=job_id,
                 asset_id=asset_id,
-                asset_name=bundle["asset"]["name"],
-                asset_kind=bundle["asset"]["kind"],
+                asset_name=target["name"],
+                asset_kind=target["kind"],
                 cell_revision_id=bundle["cell_revision"]["revision_id"],
                 model_signature=bundle["cell_revision"].get("model_signature"),
                 status="running",
@@ -542,7 +636,7 @@ class CellRegistryAgentManager:
                     cell_revision_id=bundle["cell_revision"]["revision_id"],
                     active_profile_id=bundle["cell_revision"].get("active_profile_id"),
                     model_signature_short=bundle["cell_revision"].get("model_signature_short"),
-                    findings=bundle["asset"].get("findings") or [],
+                    findings=target.get("findings") or [],
                     excluded_active_files=[
                         f for c in (bundle.get("active_work_claims") or []) for f in (c.get("files") or [])
                     ],
@@ -564,12 +658,12 @@ class CellRegistryAgentManager:
         job = self.get_job(job_id)
         if job["status"] == "reverted":
             raise RuntimeError("This job's commit has already been reverted. Start a new check.")
-        lock = self._asset_lock(job["asset_id"])
+        lock = self._target_lock(job["asset_id"], job.get("asset_kind") == PROGRAM_PHASE)
         if not lock.acquire(blocking=False):
             raise RuntimeError("This agent is currently busy processing a turn.")
         try:
             job = self.get_job(job_id)
-            bundle = read_json(self._job_dir(job_id) / "context-bundle.json") or self.registry.build_context_bundle(job["asset_id"])
+            bundle = self._job_bundle(job)
             job["messages"].append(dict(role="user", text=msg, at=utc_now()))
             job["needs_input_prompt"] = None
             job["status"] = "running"
@@ -585,12 +679,12 @@ class CellRegistryAgentManager:
         job = self.get_job(job_id)
         if job["status"] == "reverted":
             raise RuntimeError("Cannot escalate a reverted job.")
-        lock = self._asset_lock(job["asset_id"])
+        lock = self._target_lock(job["asset_id"], job.get("asset_kind") == PROGRAM_PHASE)
         if not lock.acquire(blocking=False):
             raise RuntimeError("This agent is currently busy processing a turn.")
         try:
             job = self.get_job(job_id)
-            bundle = read_json(self._job_dir(job_id) / "context-bundle.json") or self.registry.build_context_bundle(job["asset_id"])
+            bundle = self._job_bundle(job)
             why = str(reason or "").strip() or "Operator requested escalation to a stronger reasoning model."
             self._apply_escalation(job, why, triggered_by="operator")
             job["needs_input_prompt"] = None
@@ -605,7 +699,9 @@ class CellRegistryAgentManager:
 
     def revert_job(self, job_id):
         job = self.get_job(job_id)
-        lock = self._asset_lock(job["asset_id"])
+        if job.get("asset_kind") == PROGRAM_PHASE:
+            raise ValueError("This program check has no applied Git changes to revert.")
+        lock = self._target_lock(job["asset_id"])
         if not lock.acquire(blocking=False):
             raise RuntimeError("Wait until the active agent turn finishes before reverting.")
         try:
@@ -669,12 +765,24 @@ class CellRegistryAgentManager:
 
         Thread(target=worker, daemon=True).start()
 
+    def _fail_job(self, job, wt_path, summary, error):
+        job["status"] = "failed"
+        job["error"] = error
+        job["summary"] = summary
+        if wt_path and Path(wt_path).is_dir():
+            GitWorktreeWorkflow.cleanup_worktree(self.registry.repo, wt_path)
+        self._save_job(job)
+
     def _execute_turn(self, job_id, bundle):
         job = read_json(self._job_path(job_id))
+        program = job.get("asset_kind") == PROGRAM_PHASE
         wt_path = (job.get("git") or {}).get("worktree_path")
         log_path = self._job_dir(job_id) / "agent-stderr.log"
 
         try:
+            if program and wt_path and not Path(wt_path).is_dir():
+                # A completed review releases its checkout. Follow-up turns reuse its branch.
+                _run_git(self.registry.repo, ["worktree", "add", wt_path, job["git"]["branch"]])
             response = self.runner(job, bundle, wt_path, log_path)
         except Exception as first_error:
             if job["model_tier"] == "fast" and "not found" not in str(first_error).lower():
@@ -687,16 +795,14 @@ class CellRegistryAgentManager:
                 try:
                     response = self.runner(job, bundle, wt_path, log_path)
                 except Exception as second_error:
-                    job["status"] = "failed"
-                    job["error"] = str(second_error)
-                    job["summary"] = f"Agent failed after escalation: {second_error}"
-                    self._save_job(job)
+                    self._fail_job(
+                        job, wt_path,
+                        f"Agent failed after escalation: {second_error}",
+                        str(second_error),
+                    )
                     return
             else:
-                job["status"] = "failed"
-                job["error"] = str(first_error)
-                job["summary"] = f"Agent failed: {first_error}"
-                self._save_job(job)
+                self._fail_job(job, wt_path, f"Agent failed: {first_error}", str(first_error))
                 return
 
         if response.get("status") == "escalate" and job["model_tier"] == "fast":
@@ -713,10 +819,7 @@ class CellRegistryAgentManager:
             try:
                 response = self.runner(job, bundle, wt_path, log_path)
             except Exception as esc_error:
-                job["status"] = "failed"
-                job["error"] = str(esc_error)
-                job["summary"] = f"Escalated agent failed: {esc_error}"
-                self._save_job(job)
+                self._fail_job(job, wt_path, f"Escalated agent failed: {esc_error}", str(esc_error))
                 return
 
         if response.get("model_id"):
@@ -725,6 +828,11 @@ class CellRegistryAgentManager:
             job["model_label"] = response["model_label"]
         job["summary"] = response.get("summary") or job["summary"]
         job["compatible"] = bool(response.get("compatible", False))
+        if program:
+            evidence = bundle["evidence"]
+            job["compatible"] = (job["compatible"] and bundle["program"]["compatibility"] == "compatible"
+                                 and len(evidence) == bundle["program"]["total_entries"]
+                                 and all(item["matches_active_scope"] for item in evidence))
         job["messages"].append(dict(
             role="assistant",
             model=job["model_label"],
@@ -733,11 +841,12 @@ class CellRegistryAgentManager:
             at=utc_now(),
         ))
 
-        todos = append_n100_todos(
-            self.registry.repo, job["asset_id"], job["id"], response.get("n100_todos") or [],
-        )
-        if todos:
-            job.setdefault("n100_todos", []).extend(todos)
+        if not program:
+            todos = append_n100_todos(
+                self.registry.repo, job["asset_id"], job["id"], response.get("n100_todos") or [],
+            )
+            if todos:
+                job.setdefault("n100_todos", []).extend(todos)
 
         if response.get("status") == "needs_input":
             question = response.get("question") or response.get("summary") or "Additional operator input requested."
@@ -755,13 +864,13 @@ class CellRegistryAgentManager:
             return
 
         if response.get("status") == "failed":
-            job["status"] = "failed"
-            job["error"] = job["summary"]
-            self._save_job(job)
+            self._fail_job(job, wt_path, job["summary"], job["summary"])
             return
 
         # Finalize any worktree edits cleanly on completion.
-        if wt_path and Path(wt_path).is_dir():
+        if program:
+            GitWorktreeWorkflow.cleanup_worktree(self.registry.repo, wt_path)
+        elif wt_path and Path(wt_path).is_dir():
             git_result = GitWorktreeWorkflow.finalize_changes(
                 self.registry.repo,
                 wt_path,
@@ -788,7 +897,7 @@ class CellRegistryAgentManager:
 
         job["status"] = "completed"
         job["needs_input_prompt"] = None
-        if job["compatible"]:
+        if not program and job["compatible"]:
             self.registry.save_verification(job["asset_id"], dict(
                 asset_id=job["asset_id"],
                 cell_revision_id=job["cell_revision_id"],

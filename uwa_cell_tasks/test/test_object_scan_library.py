@@ -141,7 +141,7 @@ def test_scan_revisions_partial_capture_and_publish(tmp_path):
     scans.action(identifier, 'publish', {})
     scan = wait(scans, identifier)
     assert scan['status'] == 'ready', scan['error']
-    asset, = scans.assets()
+    carton, asset = scans.assets()
     assert asset['id'] == identifier and asset['manipulation_approved'] is False
     assert asset['model']['textured_faces'] == ['+z'] and asset['model']['dimensions_mm'] == [600, 38, 89]
     model_path, media = scans.artifact(identifier, asset['model']['url'].partition('/files/')[2])
@@ -149,7 +149,18 @@ def test_scan_revisions_partial_capture_and_publish(tmp_path):
     scans.action(identifier, 'capture', dict(label='Bottom', camera_ids=['oak4']))
     scan = wait(scans, identifier)
     assert scan['coverage'] is None and not scan['publish_available']
-    assert scans.assets() == [asset]
+    assert scans.assets() == [carton, asset]
+
+
+def test_registered_carton_is_listed_without_a_scan(tmp_path):
+    scans = Scans(tmp_path / 'object-scans', tmp_path)
+    carton, = scans.assets()
+    assert scans.list() == []
+    assert carton['id'] == 'carton_avocado_v1' and carton['status'] == 'registered'
+    assert carton['properties']['placement']['max_drop_m'] == .03
+    assert 'across_table_gap' in carton['properties']['placement']['allowed_areas']
+    assert carton['properties']['mass']['assessment'] == 'inconclusive'
+    assert carton['physical_dimensions']['length_m'] == .44
 
 
 def test_running_work_prevents_mutation_and_orphan_is_recoverable(tmp_path):

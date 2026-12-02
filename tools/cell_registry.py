@@ -1,13 +1,17 @@
-"""Cell revision tracking, asset compatibility checks, and N100 status for Cell Registry."""
+"""Cell revisions, asset and program compatibility, and N100 status for Cell Registry."""
 
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 from uuid import uuid4
 import yaml
+
+from carton_trajectory_catalog import TrajectoryCatalog
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -16,6 +20,28 @@ VALID_ANCHORS = ("world", "left_table_top", "right_table_top", "left_charuco", "
 JOB_ID_RE = re.compile(r"[a-f0-9]{32}")
 SAFE_ASSET_KEY_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 CLAIM_PATH_RE = re.compile(r"`([a-zA-Z0-9_./*-]+\.[a-zA-Z0-9_]+)`")
+PROGRAM_PHASE = "program_phase"
+PROGRAM_INFO = {
+    "carton-supported-simulation-v1": (
+        "Simulation-derived carton grasp",
+        ("Uses a carton grasp design developed in simulation.",
+         "Coordinates the two right arms to approach the supported carton."),
+    ),
+    "carton-supported-weigh-v1": (
+        "Carton grasp and weighing",
+        ("Uses both right arms to grasp and lift the carton.",
+         "Estimates carton mass and how the load is shared between the arms."),
+    ),
+    "carton-supported-v1": (
+        "Supported carton grasp",
+        ("Uses the two right arms to grasp a carton supported by the table.",),
+    ),
+}
+PHASE_INFO = {
+    "high": "High approach: brings both arms to their pregrasp poses.",
+    "entry": "Open entry: moves the open grippers to the grasp pose for inspection before closing.",
+    "followup": "Follow-up: covers the saved sequence after the initial approach.",
+}
 
 
 def utc_now():
@@ -186,7 +212,11 @@ def _trajectory_catalog_signatures(runs_dir):
     return None, None, None
 
 
-def active_work_claims(repo, *, exclude_files=("cell-registry-20261201.md",)):
+ACTIVE_STATUS_RE = re.compile(r"(?:^|\*\*|\s)status\s*:?\*?\*?\s*.*\b(in arbeit|aktiv|laufend|running)\b", re.IGNORECASE)
+CLOSED_STATUS_RE = re.compile(r"\b(abgeschlossen|freigegeben)\b", re.IGNORECASE)
+
+
+def active_work_claims(repo, *, exclude_files=("cell-registry-20261201.md", "cell-registry-acp-fix-20261202.md")):
     work_dir = Path(repo) / "work"
     claims = []
     if not work_dir.is_dir():
@@ -198,13 +228,17 @@ def active_work_claims(repo, *, exclude_files=("cell-registry-20261201.md",)):
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        head = "\n".join(text.splitlines()[:12]).lower()
-        is_active = any(token in head for token in ("in arbeit", "aktiv", "laufend", "running"))
-        is_closed = "abgeschlossen" in head or "freigegeben" in head
+        lines = text.splitlines()
+        head_lines = lines[:15]
+        head_text = "\n".join(head_lines)
+        is_active = any(ACTIVE_STATUS_RE.search(line) for line in lines[:12])
+        is_closed = bool(CLOSED_STATUS_RE.search(head_text))
         if not is_active or is_closed:
             continue
         files = []
         for match in CLAIM_PATH_RE.findall(text):
+            if "*" in match or "?" in match:
+                continue
             if "/" in match and not match.startswith(("http", "setup/")):
                 files.append(match)
         claims.append(dict(work_file=f"work/{path.name}", files=sorted(set(files))))
@@ -464,35 +498,50 @@ class CellRegistry:
             return self.n100_status(current_sig)
 
         ssh_config = self.workspace / "setup/n100/ssh_config"
+        runtime = Path(os.environ.get("UWA_MINIMAL_RUNTIME", ""))
+        error = None
         if not ssh_config.is_file():
+            error = "N100 SSH configuration (setup/n100/ssh_config) not found on this workstation."
+        elif not runtime.is_absolute():
+            error = "Set UWA_MINIMAL_RUNTIME to the absolute path of the active N100 protection runtime."
+        if error:
             payload = dict(
                 model_signature=None,
                 source="n100_live",
                 checked_at=checked_at,
-                error="N100 SSH configuration (setup/n100/ssh_config) not found on this workstation.",
+                error=error,
             )
             write_json(self.n100_status_path, payload)
             return self.n100_status(current_sig)
 
+        remote_command = shlex.join(["bash", str(runtime / "protection.sh"), "status", "--mode", "hardware"])
         last_err = "Could not query N100 minimal protection status."
         for host_alias in ("uwa-n100-robot-lan", "uwa-n100"):
             cmd = [
                 "/usr/bin/ssh", "-F", str(ssh_config),
                 "-o", "ConnectTimeout=5", "-o", "BatchMode=yes",
-                host_alias, "bash ~/uwa-ur-runtime/protection.sh status --mode hardware",
+                host_alias, remote_command,
             ]
             try:
                 proc = subprocess.run(cmd, text=True, capture_output=True, timeout=10, check=False)
-            except subprocess.SubprocessError as exc:
+            except (OSError, subprocess.SubprocessError) as exc:
                 last_err = str(exc)
                 continue
             if proc.returncode == 0 and proc.stdout.strip():
                 try:
                     data = json.loads(proc.stdout.strip().splitlines()[-1])
                 except ValueError:
+                    data = None
+                if not isinstance(data, dict):
                     last_err = f"Unexpected N100 status response from {host_alias}."
                     continue
-                sig = data.get("model_signature") or (data.get("status") or {}).get("model_signature")
+                sig = None
+                for status in (data.get("detail"), data, data.get("status")):
+                    if isinstance(status, dict):
+                        candidate = status.get("model_signature")
+                        if isinstance(candidate, str) and candidate.strip():
+                            sig = candidate.strip()
+                            break
                 payload = dict(
                     model_signature=sig,
                     source=f"n100_ssh:{host_alias}",
@@ -738,7 +787,7 @@ class CellRegistry:
             ))
         return rows
 
-    def collect_programs(self, revision):
+    def collect_programs(self, revision, jobs_by_phase=None):
         current_sig = revision.get("model_signature")
         checker_sig = revision.get("checker_identity")
         index_path = self.runs_dir / "trajectory-catalog/index.json"
@@ -781,16 +830,22 @@ class CellRegistry:
                     compat = "partial"
                 else:
                     compat = "outdated"
+                phase_id = f"{prog_id}:{phase_name}"
+                name, info = PROGRAM_INFO.get(prog_id, (prog_id, ()))
                 entries.append(dict(
-                    id=f"{prog_id}:{phase_name}",
+                    id=phase_id,
+                    name=name,
+                    kind=PROGRAM_PHASE,
                     program=prog_id,
                     phase=phase_name,
+                    info=[*info, PHASE_INFO.get(phase_name, f"Catalog phase: {phase_name}.")],
                     total_entries=total,
                     matching_current=matching,
                     outdated_entries=outdated,
                     signatures=sorted(sigs),
                     checkers=sorted(checkers),
                     compatibility=compat,
+                    agent_job=(jobs_by_phase or {}).get(phase_id),
                 ))
         return dict(
             current_model_signature=current_sig,
@@ -799,8 +854,10 @@ class CellRegistry:
             catalog_entries=entries,
         )
 
-    def build_context_bundle(self, asset_id):
+    def build_context_bundle(self, asset_id, *, program=False):
         revision = self.revision_summary()
+        if program:
+            return self._program_context_bundle(asset_id, revision)
         assets = self._repo_asset_entries(revision, {}) + self._scan_asset_entries(revision, {})
         asset = next((item for item in assets if item["id"] == asset_id), None)
         if asset is None:
@@ -828,13 +885,49 @@ class CellRegistry:
             active_work_claims=active_work_claims(self.repo),
         )
 
+    def _program_context_bundle(self, phase_id, revision):
+        entries = self.collect_programs(revision)["catalog_entries"]
+        row = next((item for item in entries if item["id"] == phase_id), None)
+        if row is None:
+            raise FileNotFoundError(f"Program phase '{phase_id}' not found in Cell Registry.")
+
+        catalog = TrajectoryCatalog(self.runs_dir / "trajectory-catalog")
+        candidates = catalog.candidates(row["program"], row["phase"])
+        current_model = revision.get("model_signature")
+        current_checker = revision.get("checker_identity")
+        evidence = []
+        for candidate in candidates:
+            scope = (candidate.get("context") or {}).get("clearance_scope") or {}
+            evidence.append(dict(
+                run_id=candidate["run_id"],
+                status=candidate["status"],
+                model_signature=scope.get("model"),
+                checker_identity=scope.get("checker"),
+                matches_active_scope=bool(current_model and scope.get("model") == current_model
+                                          and (not current_checker or scope.get("checker") == current_checker)),
+            ))
+        findings = [
+            f"{row['matching_current']} of {row['total_entries']} catalog entries match the active model/checker scope.",
+            f"{len(evidence)} saved references passed source and controller data integrity checks.",
+        ]
+        return dict(
+            generated_at=utc_now(),
+            program=dict(row, name=f"{row['name']} · {row['phase']}", findings=findings),
+            evidence=evidence,
+            cell_revision=revision,
+            n100_status=self.n100_status(current_model),
+            active_work_claims=active_work_claims(self.repo),
+        )
+
     def overview(self):
         revision = self.revision_summary()
         jobs = self.agent_manager.list_jobs() if self.agent_manager else []
         jobs_by_asset = {}
+        jobs_by_phase = {}
         for job in jobs:
             # Jobs are ordered newest-first.
-            jobs_by_asset.setdefault(job["asset_id"], job)
+            by_target = jobs_by_phase if job.get("asset_kind") == PROGRAM_PHASE else jobs_by_asset
+            by_target.setdefault(job["asset_id"], job)
         assets = self._repo_asset_entries(revision, jobs_by_asset) + self._scan_asset_entries(revision, jobs_by_asset)
         needs_input_jobs = [job for job in jobs if job.get("status") == "needs_input"]
         return dict(
@@ -842,7 +935,7 @@ class CellRegistry:
             revision=revision,
             n100=self.n100_status(revision.get("model_signature")),
             assets=assets,
-            programs=self.collect_programs(revision),
+            programs=self.collect_programs(revision, jobs_by_phase),
             jobs=jobs,
             needs_input_count=len(needs_input_jobs),
             active_work_claims=active_work_claims(self.repo),

@@ -606,6 +606,11 @@ function summarizeResult(result) {
     ["Contact", result.contact],
     ["Wrist check", result.wrist],
   ];
+  if (result.localization_quality) {
+    const q = result.localization_quality;
+    const mode = q.required_extended_limit ? " · extended limit used" : "";
+    rows.push(["Carton corner fit", `${q.camera} · ${q.max_corner_error_mm.toFixed(1)} mm / ${q.corner_limit_mm} mm${mode}`]);
+  }
   if (result.weighing) {
     const w = result.weighing;
     rows.push(["Estimated mass", Number.isFinite(w.mass_kg) ? `${w.mass_kg.toFixed(2)} kg (estimate)` : "UNAVAILABLE"]);
@@ -613,6 +618,13 @@ function summarizeResult(result) {
     for (const [arm, value] of Object.entries(w.arms || {})) {
       const fraction = Number.isFinite(value.load_fraction) ? ` · ${(100 * value.load_fraction).toFixed(0)}% of total` : "";
       rows.push([arm.replaceAll("_", " "), `${value.load_n.toFixed(2)} N additional vertical load${fraction}`]);
+    }
+    if (w.grip_wrench) {
+      const grip = w.grip_wrench;
+      rows.push(["Opposing axial force change", `${grip.opposing_axial_change_n.toFixed(1)} N`]);
+      rows.push(["Moment change about the grip axis", `${grip.axial_moment_sum_change_nm.toFixed(3)} Nm`]);
+    } else if (w.grip_wrench_error) {
+      rows.push(["Grip wrench", `UNAVAILABLE · ${w.grip_wrench_error}`]);
     }
     rows.push(["Measurement limits", "Sample scatter is not absolute weighing accuracy. Positive load does not prove all four pad contacts or exclude slipping."]);
     if (w.warnings?.length) rows.push(["Measurement warnings", w.warnings.join("; ")]);
@@ -810,7 +822,7 @@ function renderSidebar() {
   } else if (inAssets) {
     navigation.removeAttribute("aria-current");
     cellNavigation?.removeAttribute("aria-current");
-    assetNavigation.setAttribute("aria-current", scan.kind === "assets" ? "page" : "location");
+    assetNavigation.setAttribute("aria-current", scan.kind === "assets" && !scan.id ? "page" : "location");
   } else {
     navigation.setAttribute("aria-current", program || inProgramScan ? "location" : "page");
     assetNavigation.removeAttribute("aria-current");
@@ -872,11 +884,10 @@ function renderSidebar() {
       assetItems.push(element("li", "nav-subempty", "No saved assets yet"));
     } else {
       for (const asset of state.assets) {
-        const scanId = asset.scan_id || asset.id;
         const li = element("li");
-        const a = link(`#scan/${encodeURIComponent(scanId)}`, "nav-sublink", "");
+        const a = link(scanUI.assetUrl(asset), "nav-sublink", "");
         a.append(element("span", "nav-sublink-label", asset.name));
-        if (scan?.kind === "session" && scan.id === scanId) a.setAttribute("aria-current", "page");
+        if (a.hash === window.location.hash) a.setAttribute("aria-current", "page");
         li.append(a);
         assetItems.push(li);
       }

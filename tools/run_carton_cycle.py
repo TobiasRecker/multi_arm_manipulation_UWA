@@ -705,8 +705,11 @@ def approach(flow, args, store):
                        "--review-id", identifier, "--execute", "--reset-unloaded", "--command-velocity", joint,
                        "--tcp-speed-m-s", tcp, "--output", out/name,
                        *(["--start-ros-programs"] if starts and name == "high" else []))
-    flow.report.update(phase="WAITING_VISUAL_REVIEW", entry_finished_unix=time.time(),
-                       entry_state_sha256=digest((out/"entry/result.json").read_bytes()))
+    entry_finished = time.time()
+    entry_state = (out / "entry/result.json").read_bytes()
+    flow.report.update(phase="WAITING_VISUAL_REVIEW", entry_finished_unix=entry_finished,
+                       entry_state_sha256=digest(entry_state),
+                       entry_final_positions=json.loads(entry_state)["segments"][-1]["final_positions"])
 
 
 def checked_contact_lift(weigh, profile):
@@ -729,7 +732,8 @@ def close_after_entry(flow, args, store):
         raise ValueError("Work area changed since entry; reassess the scene before contact")
     preview = store.export(flow.report["motion_review"])["preview"]
     try:
-        image = entry_photo(args.entry_image, args.entry_metadata, flow.report["entry_finished_unix"], time.time())
+        image = entry_photo(args.entry_image, args.entry_metadata, flow.report["entry_finished_unix"], time.time(),
+                            entry_state_sha256=state_sha)
     except (ValueError, KeyError, OSError, TypeError) as exc:
         raise CaptureUnavailable(str(exc)) from exc
     preview = dict(preview, image=image, groups=[], duration_s=0, start=read_json(state_path)["segments"][-1]["final_positions"])

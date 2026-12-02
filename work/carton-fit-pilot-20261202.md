@@ -1,0 +1,10 @@
+# Kartonpilot mit erweitertem Eckrest
+
+- Agent: Codex
+- Status: abgeschlossen, 02.12.2026 15:25 Australia/Perth
+- Standardablauf Supported Carton Grasp mit Wägung verwendet in beiden Mesh-Kameraansichten 15 mm maximalen Eckrest. Mittelpunktstreuung 10 mm, Winkelstreuung 2° und Zweikamera-Abgleich mit 30 mm/3° gelten weiter. Lokales Snapping kann eine bereits zulässige Messung über 10 mm weiter verbessern und bevorzugt gültige Fits innerhalb der bisherigen Grenze. Das normale Einzelwerkzeug und andere Programmvarianten behalten 10 mm als Standard.
+- Die Program Library zeigt metrische Kamera, verwendeten Grenzwert, maximalen Eckrest und die Nutzung des erweiterten Bereichs. Nach dem Hub zeigt sie die Änderung der gegenläufigen axialen Kraft und des resultierenden Moments um die gemeinsame TCP-Linie. Im Laufbericht stehen zusätzlich Median und 5.–95. Perzentil pro Arm und Messfenster. Die Diagnose nutzt die vorhandene Messung vor dem Schließen und nach dem ruhigen Hub. Diese Daten beschreiben statische Änderungen und erlauben einen Vergleich zwischen Läufen.
+- Offline mit `21bef525` geprüft. Die manuell markierte OAK4-Ansicht hatte mit 10 mm keinen gültigen Fit. Mit 15 mm akzeptierte sie nach Verfeinerung 10,675 mm Eckrest. Die OAK-Pro-Ansicht blieb bei beiden Grenzen nach Verfeinerung bei 5,316 mm. Wrench-Replay `e009a722` ergab 25,639 N gegenläufige Änderung und 0,092925 Nm Momentänderung.
+- 103 gezielte Tests, JavaScript-Syntax, Diff-Prüfung und der lesende N100-Preflight einschließlich Import der Kraftauswertung bestanden. Neue Hardwareläufe zur Bewertung sind offen. Die Software zeigt die Messwerte rein diagnostisch an. Gegenläufiger axialer Druck oder Zug könnte später in einem getrennt geprüften gekoppelten Schritt entlastet werden.
+- Fünf Taskdateien auf dem aktiven N100-Kandidaten unter `tasks/backup-carton-fit-pilot-20261202.LT8tpw/original` gesichert und mit Prüfsummenabgleich übernommen.
+- Freigabe: Bearbeitete Dateien und Programmabläufe wieder freigegeben.

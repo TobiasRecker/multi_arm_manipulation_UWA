@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -297,9 +298,152 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_r
     yield "complete", result
 
 
+def _prepare_display_jpeg(image_path):
+    from PIL import Image
+    target = Path(image_path).with_name("display.jpg")
+    with Image.open(image_path) as image:
+        image.thumbnail((1920, 1440))
+        image.convert("RGB").save(target, format="JPEG", quality=91)
+    return target
+
+
+def wait_for_photo_boundary(completed_at):
+    # The N100 reports phase completion on its own wall clock. ROSmini must
+    # reach that timestamp before triggering the next native camera capture.
+    delay = completed_at - time.time()
+    if delay > 5.:
+        raise ValueError("ROSmini and N100 clocks differ by more than five seconds. Check time synchronisation before capturing.")
+    if delay >= 0.:
+        time.sleep(delay + .01)
+
+
+@contextmanager
+def remote_phase_worker(remote, digest, status, out):
+    script = """folder=$1
+cell=$2
+revision=$3
+session=$4
+area_at=$5
+executor_hash=$6
+review_hash=$7
+model_hash=$8
+lightweight_hash=$9
+source "$cell/scripts/control_env.bash"
+[[ $(sha256sum -- "$folder/execute_return_home.py" | cut -d ' ' -f 1) == "$executor_hash" ]]
+[[ $(sha256sum -- "$folder/return_home_review_store.py" | cut -d ' ' -f 1) == "$review_hash" ]]
+[[ $(sha256sum -- "$folder/return_home_model.py" | cut -d ' ' -f 1) == "$model_hash" ]]
+[[ $(sha256sum -- "$folder/lightweight_hardware_model.py" | cut -d ' ' -f 1) == "$lightweight_hash" ]]
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_return_home.py" \
+  --serve-phases --plan "$folder/plan.json" --sha256 "$revision" --session "$session" --area-at "$area_at"
+"""
+    worker = REPO / "tools/execute_return_home.py"
+    review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
+    model = REPO / "tools/return_home_model.py"
+    lightweight = REPO / "tools/lightweight_hardware_model.py"
+    run = n100(script, remote, CELL, digest, status["session_id"], status["area_released_at"],
+               sha(worker), sha(review), sha(model), sha(lightweight))
+    child = subprocess.Popen(
+        [str(arg) for arg in run],
+        cwd=WORKSPACE,
+        text=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    startup_log = out / "n100-worker-startup.log"
+    try:
+        with startup_log.open("w") as stream:
+            for line in child.stdout:
+                stream.write(line)
+                stream.flush()
+                if line.strip() == "WORKER_READY":
+                    break
+            else:
+                code = child.wait()
+                raise RuntimeError(f"N100 Return to Home worker did not start cleanly (exit {code}). See {startup_log.name}.")
+
+        def run_phase(index, phase, picture):
+            payload = dict(index=index)
+            if picture:
+                if len(picture) == 3:
+                    image, metadata, display_jpg = picture
+                    extras = (metadata, display_jpg)
+                else:
+                    image, metadata = picture
+                    extras = (metadata,)
+                name = f"photo-{index}"
+                logged_command(n100('mkdir -- "$1"', remote + "/" + name), out / f"remote-photo-{index}.log", 20)
+                upload(remote + "/" + name + "/", image, out / f"upload-photo-{index}.log", *extras)
+                payload["photo"] = remote + "/" + name + "/standard.png"
+                payload["metadata"] = remote + "/" + name + "/metadata.json"
+            child.stdin.write(json.dumps(payload, allow_nan=False) + "\n")
+            child.stdin.flush()
+            result = None
+            err_msg = None
+            phase_code = None
+            log = out / f"n100-{index}-{phase}.log"
+            done_prefix = f"PHASE_DONE {index} "
+            err_prefix = f"PHASE_ERROR {index} "
+            with log.open("w") as stream:
+                for line in child.stdout:
+                    stream.write(line)
+                    stream.flush()
+                    if line.startswith("PHASE_RESULT_JSON "):
+                        result = json.loads(line.split(" ", 1)[1])
+                    elif line.startswith(err_prefix):
+                        err_msg = line[len(err_prefix):].strip()
+                    elif line.startswith(done_prefix):
+                        phase_code = int(line[len(done_prefix):].strip())
+                        break
+                    elif line.strip() == "WAITING_FOR_OPERATOR_RESUME":
+                        yield "resume", None
+                    elif line.startswith("WAITING_FOR_"):
+                        yield "waiting", line.strip().rsplit(" ", 1)[-1]
+                    elif line.startswith("REVIEW_ACCEPTED_"):
+                        yield "accepted", line.strip().rsplit(" ", 1)[-1]
+            if phase_code is None:
+                phase_code = child.wait() or 1
+            if result is None:
+                try:
+                    saved = logged_command(n100('cat -- "$1/phase-$2.json"', remote, index),
+                                           out / f"n100-{index}-result.log", 15, separate_stdout=True)
+                    result = json.loads(saved)
+                except Exception:
+                    result = None
+            if result is not None:
+                write(out / f"phase-{index}.json", result)
+            if phase_code or not (result and result.get("success")):
+                raise RuntimeError((result or {}).get("error") or err_msg or f"N100 phase {phase} did not complete. See Safety log.")
+            yield "complete", result
+
+        yield run_phase
+    finally:
+        try:
+            if child.stdin and not child.stdin.closed:
+                child.stdin.write('{"action": "quit"}\n')
+                child.stdin.flush()
+                child.stdin.close()
+        except OSError:
+            pass
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
 def execute(plan, path, out, status, live_config, progress, result, *, camera=None):
     first_marker = out.parent / ".return-home-first-loaded-reviewed.json"
     wait_for_first_review(out, path, first_marker, progress, result)
+    phases = list(phase_list(plan))
+    if not phases:
+        if camera is not None:
+            camera.stop()
+        return result
     remote = f"setup/tasks/{PURPOSE}/{out.name}"
     worker = REPO / "tools/execute_return_home.py"
     review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
@@ -309,21 +453,37 @@ def execute(plan, path, out, status, live_config, progress, result, *, camera=No
                    out / "n100-handoff.log", 20)
     upload(remote + "/", path, out / "upload-execution.log", worker, model, lightweight)
     upload(remote + "/return_home_review_store.py", review, out / "upload-review-store.log")
+
+    def capture_and_scale(index, earliest):
+        wait_for_photo_boundary(earliest)
+        image, metadata = capture_oak(out, f"phase-{index}", camera)
+        display_jpg = _prepare_display_jpeg(image)
+        return image, metadata, display_jpg
+
     try:
         if plan["objects"] and camera is None:
             cam = live_inputs(live_config)
             camera = carton_camera(out, cam["focus"])
             camera.start()
-        for index, (phase, contact) in enumerate(phase_list(plan)):
-            photo = capture_oak(out, f"phase-{index}", camera) if contact else None
-            for event, value in remote_phase(remote, index, sha(path), status, out, phase, photo):
-                if event in ("waiting", "accepted"):
-                    message = ("Review the current phase in UWA Robot Power." if event == "waiting"
-                               else "Review accepted. Executing the frozen phase on the N100.")
-                    progress.update(phase, message, result=dict(result, review_id=value))
-                elif event == "resume":
-                    progress.update(phase, "Review approved. Waiting for explicit operator RESUME in UWA Robot Power.",
-                                    result=result)
+        with ThreadPoolExecutor(max_workers=1) as photo_pool:
+            earliest = status["area_released_at"]
+            first_photo_future = photo_pool.submit(capture_and_scale, 0, earliest) if phases[0][1] else None
+            with remote_phase_worker(remote, sha(path), status, out) as run_worker_phase:
+                for index, (phase, contact) in enumerate(phases):
+                    if index == 0 and first_photo_future is not None:
+                        photo = first_photo_future.result()
+                    else:
+                        photo = capture_and_scale(index, earliest) if contact else None
+                    for event, value in run_worker_phase(index, phase, photo):
+                        if event in ("waiting", "accepted"):
+                            message = ("Review the current phase in UWA Robot Power." if event == "waiting"
+                                       else "Review accepted. Executing the frozen phase on the N100.")
+                            progress.update(phase, message, result=dict(result, review_id=value))
+                        elif event == "resume":
+                            progress.update(phase, "Review approved. Waiting for explicit operator RESUME in UWA Robot Power.",
+                                            result=result)
+                        elif event == "complete":
+                            earliest = value["completed_at"]
     finally:
         if camera is not None:
             camera.stop()

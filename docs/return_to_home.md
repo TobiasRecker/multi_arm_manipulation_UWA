@@ -5,7 +5,10 @@ that should return. List every held object in the work area. The latest
 completed joint carton lift is available under **Use recorded carton lift**.
 That button selects the holder arms and preselects **Put down** and
 **Bounded drop**. You can change both choices before starting the program.
-The selected lift's placement profile supplies its maximum drop height.
+The Avocado carton has a 30 mm drop limit including planning allowance and
+can be placed on either table or across the gap. These properties are shown
+in **Asset Library → Avocado carton**. The original supported pose from each
+lift supplies the landing position.
 If the Library was already open when the lift completed, reload the page
 before adding the recorded lift. The planner verifies the saved model and
 holder joints and reads the exact hash-bound pose used for the grasp,
@@ -75,13 +78,13 @@ An earlier placement profile needs a new qualification if the model,
 geometry, or support changes. The current supported placement solver
 requires horizontal support geometry.
 
-An operator-confirmed return to the original grasp support can use a
-run-specific `avocado-carton-<run-id>.json` profile and matching evidence.
-For this stationary release, the planner checks the recorded lift endpoint,
-the original support, the physical carton footprint on the measured plane,
-the gripper opening, and the vertical fall. It also checks withdrawal and
-Home with the profiled landing allowance. Opening and withdrawal are rated
-high and each requires approval with a current photo.
+For a stationary release, the planner reads the placement properties and
+cell qualification from the registered carton's `properties.json`. The
+planner checks that the arms are at the original lift endpoint and that the
+downward path returns to the support recorded by that lift. Either table can
+make first contact when the carton spans the gap. The planner checks gripper opening, the
+vertical fall, withdrawal and Home with the landing allowance. Opening and
+withdrawal each require approval with a current photo.
 
 **Force-based placement** is a preview option pending qualification of a
 real force-based task. The contact criteria need a measured carried-load

@@ -1276,6 +1276,40 @@ main:focus { outline: none; }
   gap: .4rem;
 }
 
+.cell-program-title {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+
+.cell-info-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 1.8rem;
+  height: 1.8rem;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  color: inherit;
+  font-size: .88rem;
+  font-weight: 760;
+  cursor: pointer;
+}
+
+.cell-info-btn:hover, .cell-info-btn[aria-expanded="true"] {
+  background: #e9f2f6;
+  border-color: #486b7e;
+}
+
+.cell-info-btn:focus-visible { outline: 2px solid #486b7e; outline-offset: 2px; }
+
+.cell-program-info {
+  max-width: 30ch;
+  margin: .4rem 0 0;
+  font-size: .85rem;
+}
+
 .button.danger {
   background: #9f1212;
   color: #fff;

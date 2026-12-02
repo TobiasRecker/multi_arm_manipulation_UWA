@@ -40,7 +40,10 @@ def setup_case(tmp_path,monkeypatch,fail=None):
                     phase='CARTON_LIFTED_AND_WEIGHED',weighing=dict(mass_kg=.8),measurement_available=True)))
     store=SimpleNamespace(status=lambda:dict(session_id='session',settings=dict(speed_percent=100/3)),
         export=lambda identifier:dict(preview=dict(start={},groups=[],duration_s=0)))
-    monkeypatch.setattr(cycle,'entry_photo',lambda *args:dict(original_sha256='photo'))
+    def entry_photo(*args, entry_state_sha256):
+        assert entry_state_sha256 == report['entry_state_sha256']
+        return dict(original_sha256='photo')
+    monkeypatch.setattr(cycle, 'entry_photo', entry_photo)
     monkeypatch.setattr(cycle,'requested_program_starts',lambda *args:[])
     monkeypatch.setattr(weigh_phase, 'checked_plan', lambda directory, profile: (
         cycle.read_json(directory/'proof.json'), cycle.read_json(directory/'review.json'), None))
@@ -205,14 +208,19 @@ def test_approach_prepares_open_fingers_at_the_reviewed_required_boundary(tmp_pa
             if '--output' in args:
                 directory=Path(args[args.index('--output')+1]);directory.mkdir(parents=True,exist_ok=True)
                 phase='ACTIVE_OPEN_HELD' if name=='prepare_grippers' else 'DONE'
-                (directory/'result.json').write_text(json.dumps(dict(success=True,phase=phase)))
+                result = dict(success=True, phase=phase)
+                if name == 'entry':
+                    result['segments'] = [dict(final_positions={'right_front_joint': .2})]
+                (directory/'result.json').write_text(json.dumps(result))
     store=SimpleNamespace(status=lambda:dict(area_released=True,area_released_at=time.time()-10,session_id='area',settings=dict(speed_percent=100/3)),check_active=lambda *args:None)
     monkeypatch.setattr(cycle,'current_capture',lambda *args:(None,None,{}))
     monkeypatch.setattr(cycle,'staged_approach',lambda *args:(runners,paths))
     monkeypatch.setattr(cycle,'requested_program_starts',lambda *args:[])
     monkeypatch.setattr(cycle,'motion_packet',lambda *args:(dict(components=['high-hash','entry-hash'],reason='fixture',stage='motion'),{}))
     args=SimpleNamespace(image=None,metadata=None,prepared_approach=tmp_path/'prepared',start_ros_programs=False,risk='high',reason='approved fixture')
-    cycle.approach(Flow(),args,store)
+    flow = Flow()
+    cycle.approach(flow,args,store)
+    assert flow.report['entry_final_positions'] == {'right_front_joint': .2}
     order=[name for name,_ in events]
     assert order==(['prepare_grippers','high','entry'] if open_at_start else ['high','prepare_grippers','entry'])
     preparation=next(values for name,values in events if name=='prepare_grippers')
