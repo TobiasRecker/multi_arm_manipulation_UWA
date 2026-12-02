@@ -412,6 +412,7 @@ def test_unloaded_return_home_skips_hydrogen_and_loaded_runs_in_parallel(tmp_pat
         objects=[dict(source="carton", run_id="1" * 32, arms=["right_front", "right_rear"], action="place", release="drop")],
         scene_confirmed=True,
     )))
+    monkeypatch.setattr(runner, "last_carton", lambda _runs: dict(id="2" * 32))
 
     def fake_compile_carton(cmd, log, timeout):
         planning = out_carton / "planning"
@@ -428,6 +429,7 @@ def test_unloaded_return_home_skips_hydrogen_and_loaded_runs_in_parallel(tmp_pat
         runner.Progress(out_carton),
     )
     assert result_carton["strategy_source"] == "local_recorded_carton"
+    assert json.loads((out_carton / "request.json").read_text())["objects"][0]["run_id"] == "2" * 32
 
     # Loaded run: observe, strategy, and OAK4 warmup overlap concurrently, and camera stops on pre-execute error.
     out2 = tmp_path / "out2"
@@ -561,33 +563,41 @@ def test_serve_phases_runs_multiple_phases_with_single_problem_and_store(tmp_pat
     ]
 
 
-@pytest.mark.parametrize(("recorded_links", "first_plate"), [
-    (["left_table_plate", "right_table_plate"], "left_table_plate"),
-    (["left_table_plate"], "left_table_plate"),
-    (["right_table_plate"], "right_table_plate"),
+@pytest.mark.parametrize(("where", "first_plate", "gap"), [
+    ("gap", "left_table_plate", .0196),
+    ("left", "left_table_plate", .0196),
+    ("right", "right_table_plate", .02),
+    ("marker", "right_charuco_plate", .017),
 ])
-def test_recorded_carton_returns_to_the_support_of_each_lift(monkeypatch, recorded_links, first_plate):
+def test_recorded_carton_checks_current_support_geometry(monkeypatch, where, first_plate, gap):
     import prepare_return_home as compiler
+    import prepare_carton_weigh
 
     left, right = np.eye(4), np.eye(4)
     left[:3, 3] = [-.12, 0., .0004]
     right[0, 3] = .12
     half_size = np.array([.1, .2])
-    monkeypatch.setattr(compiler, "support_boxes", lambda _: [
+    surfaces = [
         ("left_table_plate", left, half_size, 0.),
         ("right_table_plate", right, half_size, 0.),
-    ])
+    ]
+    if where == "marker":
+        marker = right.copy()
+        marker[2, 3] = .003
+        surfaces.append(("right_charuco_plate", marker, np.array([.04, .04]), .003))
+    monkeypatch.setattr(compiler, "support_boxes", lambda _: surfaces)
+    monkeypatch.setattr(prepare_carton_weigh, "support_boxes", lambda _: surfaces)
     bounds = dict(lo=[-.13, -.08, 0.], hi=[.13, .08, .1])
     shape = dict(vertices=compiler.corners(bounds), triangles=[
         [a, b, c] for face in compiler.BOX_FACES
         for a, b, c in ((face[0], face[1], face[2]), (face[0], face[2], face[3]))
     ])
     held, seated = np.eye(4), np.eye(4)
-    if len(recorded_links) == 1:
-        held[0, 3] = seated[0, 3] = -.16 if first_plate == "left_table_plate" else .16
+    if where != "gap":
+        held[0, 3] = seated[0, 3] = -.16 if where == "left" else .16
     held[2, 3] = .02
     obj = dict(name="Avocado carton", arms=list(compiler.CARTON_ARMS), table="right",
-               release="drop", original_lift_end=True, lift_supports=recorded_links,
+               release="drop", original_lift_end=True, lift_supports=["archived_contact"],
                lift_height_m=.02, lift_pose_tolerance_m=.001, pose=held, support=seated,
                carton_scene=dict(shapes=[shape]), boxes=[bounds],
                qualification=dict(recorded_vertical_drop=True, recorded_table_area=True,
@@ -595,18 +605,18 @@ def test_recorded_carton_returns_to_the_support_of_each_lift(monkeypatch, record
                                   lift_support_links=["left_table_plate", "right_table_plate"],
                                   max_release_gap_m=.03, position_error_m=.005, landing_xy_error_m=.005))
     problem = SimpleNamespace(original_description="")
-    release, _, gap, _ = compiler.support_check(problem, obj)
+    release, _, measured_gap, _ = compiler.support_check(problem, obj)
     np.testing.assert_allclose(release, held)
-    assert gap == pytest.approx(.0196 if first_plate == "left_table_plate" else .02)
+    assert measured_gap == pytest.approx(gap)
     assert obj["recorded_drop"]["link"] == first_plate
     obj["support"] = seated
-    if len(recorded_links) == 2:
+    if where == "gap":
         obj["qualification"]["allow_table_gap"] = False
-        with pytest.raises(ValueError, match="profiled table supports"):
+        with pytest.raises(ValueError, match="approved table"):
             compiler.support_check(problem, obj)
         obj["qualification"]["allow_table_gap"] = True
     held[2, 3] += .01
-    with pytest.raises(ValueError, match="recorded carton support"):
+    with pytest.raises(ValueError, match="approved table"):
         compiler.support_check(problem, obj)
 
 

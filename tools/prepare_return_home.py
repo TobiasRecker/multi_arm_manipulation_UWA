@@ -131,7 +131,8 @@ def recorded_object(row, directory, problem, start):
     estimates = []
     for arm in CARTON_ARMS:
         if max(abs(a - b) for a, b in zip(q_of(start, arm), q_of(expected, arm), strict=True)) > START_TOLERANCE:
-            raise ValueError(f"{arm}: current joints differ from the saved lift or reviewed probe end.")
+            raise ValueError(f"{arm}: the current grasp does not match the recorded carton pose. "
+                             "The carton pose needs a current measurement or a matching lift.")
         chain = problem.chains[arm]
         estimates.append(chain.forward(start) @ np.linalg.inv(chain.forward(proof["end"])) @ raised)
     if (np.linalg.norm(estimates[0][:3, 3] - estimates[1][:3, 3]) > .001
@@ -212,18 +213,28 @@ def load_profile(obj, problem):
 def recorded_drop_support(problem, obj):
     profile = obj["qualification"]
     plate = f"{obj['table']}_table_plate"
-    recorded_links = set(obj["lift_supports"])
     allowed_links = set(profile.get("lift_support_links", [plate]))
     table_area = profile.get("recorded_table_area") is True
+    held = obj["pose"]
     if table_area:
-        matches_lift = (bool(recorded_links) and recorded_links <= allowed_links and
-                        (len(recorded_links) == 1 or profile["allow_table_gap"]))
+        # Find the actual support below the current held pose, including thin
+        # flush-mounted marker plates accepted by the cell's support model.
+        seated = held.copy()
+        seated[2, 3] -= obj["lift_height_m"]
+        contact_links = set(separating_supports(problem.original_description, seated,
+                                               obj["carton_scene"], obj["boxes"]))
+        table_links = {link for link in contact_links if link.endswith("_table_plate")}
+        expected_markers = {link.removesuffix("_table_plate") + "_charuco_plate" for link in table_links}
+        matches_lift = (bool(table_links) and table_links <= allowed_links
+                        and contact_links <= table_links | expected_markers
+                        and (len(table_links) == 1 or profile["allow_table_gap"]))
     else:
+        contact_links = table_links = set(obj["lift_supports"])
         matches_lift = (profile.get("lift_proof_sha256") == obj["lift_proof_sha256"] and
-                        recorded_links == allowed_links and plate in recorded_links)
+                        table_links == allowed_links and plate in table_links)
     if (obj["release"] != "drop" or not obj["original_lift_end"] or not matches_lift
-            or not recorded_links <= {"left_table_plate", "right_table_plate"}):
-        raise ValueError("The in-place drop requires the original lift endpoint and the profiled table supports.")
+            or not table_links <= {"left_table_plate", "right_table_plate"}):
+        raise ValueError("The carton cannot return straight down onto an approved table from its current pose.")
     margin = profile["position_error_m"]
     drift = profile["landing_xy_error_m"]
     maximum = profile["max_release_gap_m"]
@@ -231,7 +242,6 @@ def recorded_drop_support(problem, obj):
         raise ValueError("Invalid bounds for the in-place drop.")
     supports = {name: (top, half_size) for name, top, half_size, _
                 in support_boxes(problem.original_description)}
-    held = obj["pose"]
     original = obj["support"]
     if np.linalg.norm(held[:2, 3] - original[:2, 3]) > margin:
         raise ValueError("The held carton does not align with the recorded support.")
@@ -247,7 +257,7 @@ def recorded_drop_support(problem, obj):
         if np.linalg.norm(held[:3, 2] - original[:3, 2]) > .002:
             raise ValueError("The held carton does not align with the recorded support.")
         gaps = {}
-        for link in sorted(recorded_links):
+        for link in sorted(contact_links):
             top, half_size = supports[link]
             gaps[link] = minimum_support_clearance(skin, top, half_size) / top[2, 2]
         plate = min(gaps, key=gaps.__getitem__)
@@ -286,7 +296,7 @@ def recorded_drop_support(problem, obj):
                                       hi=np.asarray(box["hi"]) + padding)))
         shell.extend(vertices[list(face)] for face in BOX_FACES)
     shell_contacts = {}
-    for link in recorded_links:
+    for link in contact_links:
         adjacent, adjacent_half = supports[link]
         if link != plate and not table_area:
             offset = held[:3, :2].T @ adjacent[:3, :3]
@@ -299,10 +309,10 @@ def recorded_drop_support(problem, obj):
         adjacent_shell_gap = minimum_support_clearance(shell, adjacent, adjacent_half) / adjacent[2, 2]
         if link == plate or adjacent_shell_gap < gap:
             shell_contacts[link] = float(gap - adjacent_shell_gap)
-    marker_sides = (link.removesuffix("_table_plate") for link in recorded_links) if table_area else (obj["table"],)
+    marker_sides = (link.removesuffix("_table_plate") for link in table_links) if table_area else (obj["table"],)
     for side in marker_sides:
         marker_link = f"{side}_charuco_plate"
-        if marker_link not in supports:
+        if marker_link in contact_links or marker_link not in supports:
             continue
         marker, marker_half = supports[marker_link]
         displacement = held[:3, :2].T @ marker[:3, :3]
@@ -316,7 +326,7 @@ def recorded_drop_support(problem, obj):
             if marker_gap < gap:
                 shell_contacts[marker_link] = float(gap - marker_gap)
     obj.update(support=landed, tolerance=margin, reported_gap_m=gap,
-               support_sides=[link.removesuffix("_table_plate") for link in sorted(recorded_links)],
+               support_sides=[link.removesuffix("_table_plate") for link in sorted(table_links)],
                recorded_drop=dict(link=plate, shell_contacts_m=shell_contacts, **support_report))
     return held.copy(), None, gap, drift
 
@@ -852,7 +862,7 @@ def assemble(args):
         obj = (recorded_object(row, args.runs / row["run_id"], problem, start)
                if row["source"] == "carton" else manual_object(row))
         obj["link"] = f"return_object_{index}"
-        obj["qualification"] = load_profile(obj, problem)
+        obj["qualification"] = load_profile(obj, problem) if obj["action"] == "place" else {}
         objects.append(obj)
     placed = [obj for obj in objects if obj["action"] == "place"]
     kept = [obj for obj in objects if obj["action"] == "keep"]

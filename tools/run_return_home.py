@@ -80,6 +80,20 @@ def last_carton(runs):
     return None
 
 
+def use_current_carton(request, runs):
+    # Open browser tabs may still send the run shown when the catalog loaded.
+    # Only the commissioning command names a specific recorded lift.
+    if not any(row["source"] == "carton" and not row.get("commissioning") for row in request["objects"]):
+        return request
+    latest = last_carton(runs)
+    if latest is None:
+        raise ValueError("No completed carton lift provides the current grip and carton pose.")
+    return dict(request, objects=[
+        dict(row, run_id=latest["id"]) if row["source"] == "carton" and not row.get("commissioning") else row
+        for row in request["objects"]
+    ])
+
+
 def catalog(runs, live):
     carton = last_carton(runs)
     return dict(id=PROGRAM, kind="return_to_home", title="Return to Home",
@@ -516,7 +530,7 @@ def run(args, progress):
                 progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
                 recommendation = strategy(request)
         else:
-            request = validate_request(load_json(args.request))
+            request = use_current_carton(validate_request(load_json(args.request)), args.runs)
             fixed = None if args.advice else local_strategy(request)
             need_hydrogen = not args.advice and fixed is None
             need_camera = args.mode == "live" and bool(request["objects"]) and args.live_config is not None

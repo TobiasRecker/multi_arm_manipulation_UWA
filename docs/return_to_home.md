@@ -9,10 +9,9 @@ The Avocado carton has a 30 mm drop limit including planning allowance and
 can be placed on either table or across the gap. These properties are shown
 in **Asset Library → Avocado carton**. The original supported pose from each
 lift supplies the landing position.
-If the Library was already open when the lift completed, reload the page
-before adding the recorded lift. The planner verifies the saved model and
-holder joints and reads the exact hash-bound pose used for the grasp,
-including a selected 180° carton orientation.
+The runner selects the latest completed lift at planning time and verifies
+it against the current holder joints. It uses the lift to reconstruct the
+carton's pose from the measured wrists, including the 180° orientation.
 For other objects, enter the member arms, a measured position and enclosing
 geometry in the shared world frame. One group can have one to four arms.
 Choose **Put down** or **Keep holding** for each object. Kept loads and their
@@ -80,9 +79,10 @@ requires horizontal support geometry.
 
 For a stationary release, the planner reads the placement properties and
 cell qualification from the registered carton's `properties.json`. The
-planner checks that the arms are at the original lift endpoint and that the
-downward path returns to the support recorded by that lift. Either table can
-make first contact when the carton spans the gap. The planner checks gripper opening, the
+planner checks the vertical gap from the current carton pose to the modeled
+table surfaces. Either table can make first contact when the carton spans
+the gap. Thin flush-mounted marker plates are included at their actual
+height. The planner checks gripper opening, the
 vertical fall, withdrawal and Home with the landing allowance. Opening and
 withdrawal each require approval with a current photo.
 
