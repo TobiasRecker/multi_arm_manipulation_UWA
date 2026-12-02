@@ -30,8 +30,10 @@ def support_exemptions(problem,object_pose):
     for table_id,table in problem.layout['tables'].items():
         inv=np.linalg.inv(transform(table['xyz'],table['rpy']))
         points=world@inv[:3,:3].T+inv[:3,3]
-        shallow=-.001<=points[:,2].min()-table['height']<=.001
-        problem.collision.scene.allowed_collision_matrix.set_entry(table_id+'_table_plate',problem.scene_record['object_id'],bool(shallow))
+        dz=points[:,2].min()-table['height']
+        acm=problem.collision.scene.allowed_collision_matrix
+        acm.set_entry(table_id+'_table_plate',problem.scene_record['object_id'],bool(-.001<=dz<=.001))
+        acm.set_entry(table_id+'_charuco_plate',problem.scene_record['object_id'],bool(-.0015<=dz<=.0065))
 
 
 def actual_names(description, layout):

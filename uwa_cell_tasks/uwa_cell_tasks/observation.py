@@ -162,7 +162,7 @@ def worker(inputs,reference,output,support_height_m=None):
         if any(r['K']!=selected[0]['K'] or r['D']!=selected[0]['D'] for r in selected):
             raise ValueError('Camera calibration changed during static burst')
         estimator=TexturePose(Path(reference),width=2400)
-        if arm=='oak' and support_height_m is not None:estimator=OakFeatureFallback(estimator)
+        if arm=='oak':estimator=OakFeatureFallback(estimator)
         frames=[np.load(r['image'],allow_pickle=False) for r in selected]
         K=np.array(selected[-1]['K']).reshape(3,3);D=np.array(selected[-1]['D'])
         result=rendered_static_pose(estimator,frames,K,D,selected)

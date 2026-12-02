@@ -119,3 +119,75 @@ def test_drawing_model_tool0_length():
     tip[2, 3] = 1.0
     tool0 = dm.tool0_target(tip)
     assert np.isclose(tool0[2, 3], 1.0 - 0.2835)
+
+
+def test_support_exemptions_charuco_plate():
+    from types import SimpleNamespace
+    from uwa_cell_tasks.planning import support_exemptions
+
+    calls = {}
+
+    class _ACM:
+        def set_entry(self, a, b, val):
+            calls[(a, b)] = val
+
+    prob = SimpleNamespace(
+        layout={'tables': {'right': {'xyz': [0.5, 0.0, 0.0], 'rpy': [0.0, 0.0, 0.0], 'height': 0.9}}},
+        scene_record={'object_id': 'avocado_carton', 'shapes': [{'vertices': [[0.0, 0.0, 0.0], [0.44, 0.345, 0.18]]}]},
+        collision=SimpleNamespace(scene=SimpleNamespace(allowed_collision_matrix=_ACM())),
+    )
+    pose_on_board = np.eye(4)
+    pose_on_board[2, 3] = 0.903
+    support_exemptions(prob, pose_on_board)
+    assert calls[('right_charuco_plate', 'avocado_carton')] is True
+    assert calls[('right_table_plate', 'avocado_carton')] is False
+
+    pose_lifted = np.eye(4)
+    pose_lifted[2, 3] = 0.920
+    support_exemptions(prob, pose_lifted)
+    assert calls[('right_charuco_plate', 'avocado_carton')] is False
+    assert calls[('right_table_plate', 'avocado_carton')] is False
+
+
+def test_prepare_review_offline_snapshot(tmp_path):
+    pkg = REPO.parents[1] / 'setup/tasks/carton-drawing-1to1-20261201'
+    if not (pkg / 'hardware_0p1/proof.json').is_file():
+        return
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from prepare_carton_drawing_1to1_review import prepare_review
+    from return_home_model import model_identity
+    from uwa_cell_description.configuration import joint_names
+    from uwa_cell_motion.common import ROBOT_IDS, config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+    from uwa_cell_tasks.motion_review import ReviewStore
+
+    lift0 = json.loads((pkg / 'hardware_0p1/lift.json').read_text())
+    hw_prob = HardwareProblem(
+        tmp_path / 'hw',
+        config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
+        REPO / 'config/hardware_inventory.yaml',
+    )
+    snap_file = tmp_path / 'mock_snapshot.json'
+    snap_file.write_text(json.dumps({
+        'snapshot': {
+            'model_signature': hw_prob.signature,
+            'model_identity': model_identity(hw_prob),
+            'protection_backend': 'minimal',
+            'arms': {
+                arm: {'samples': [{'actual_q': [lift0['start'][j] for j in joint_names(arm)]}]}
+                for arm in ROBOT_IDS
+            },
+        },
+        'protection_status': {'known_collisions': [], 'unavailable_arms': []},
+    }))
+
+    out_dir = tmp_path / 'n100_review'
+    report = prepare_review(pkg, out_dir, snapshot_file=snap_file)
+    assert report['executable'] is False
+    assert report['robot_commands_sent'] is False
+    assert report['model_identity_match'] is True
+    assert report['start_ready'] is True
+    store = ReviewStore(out_dir / 'isolated_review_store')
+    exported = store.export(report['isolated_ticket_id'])
+    assert exported['sha256'] == report['isolated_ticket_sha256']

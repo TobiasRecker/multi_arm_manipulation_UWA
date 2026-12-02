@@ -29,7 +29,7 @@ lift_m: 0.03
 mass_kg: 0.5
 max_object_speed_m_s: 0.1
 maximum_attempts: 3
-maximum_observation_age_s: 5.0
+maximum_observation_age_s: 15.0
 measured_carton: true
 object_anchor:
   frame: right_table_top
