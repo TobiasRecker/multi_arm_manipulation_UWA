@@ -445,7 +445,7 @@ def position_in_drop_range(gap, uncertainty, maximum):
     return gap - uncertainty > 0. and gap + uncertainty <= maximum
 
 
-def scene_model(problem, objects, carried, directory, *, open_arms=(), inflate=None):
+def scene_model(problem, objects, carried, directory, *, open_arms=(), inflate=None, upward_sweep=None):
     """Use the full tool envelope except where an explicit jaw pose/transition is checked."""
     root = ET.fromstring(problem.description)
     original = ET.fromstring(problem.original_description)
@@ -475,8 +475,12 @@ def scene_model(problem, objects, carried, directory, *, open_arms=(), inflate=N
         ET.SubElement(anchor, "parent", link=name)
         body = ET.SubElement(root, "link", name=name + "_body")
         ET.SubElement(anchor, "child", link=body.get("name"))
+        # Express a world-vertical translation in the possibly tilted box frame.
+        upward = 0. if upward_sweep is None else upward_sweep.get(name, 0.)
+        shift = obj["pose"][2, :3] * upward
         for box in obj["boxes"]:
-            lo, hi = np.asarray(box["lo"]), np.asarray(box["hi"])
+            lo = np.asarray(box["lo"]) + np.minimum(shift, 0.)
+            hi = np.asarray(box["hi"]) + np.maximum(shift, 0.)
             padding = 0. if inflate is None else inflate.get(name, 0.)
             collision = ET.SubElement(body, "collision")
             ET.SubElement(collision, "origin", xyz=xyz((lo + hi) / 2))
@@ -528,6 +532,31 @@ def actual_scene(model, objects, state, *, moving=None, pose=None):
                              <= support_top+extension+1e-7)
                 model.scene.allowed_collision_matrix.set_entry(obj['link']+'_body',link,contact)
     return combined
+
+
+def check_stationary_drop(problem, objects, carried, obj, state, jaws, folder):
+    """Cover the entire vertical fall with a box envelope for each jaw sample."""
+    sweep = {obj["link"]: obj["gap"]}
+    landed = obj["support"]
+    opened_state = dict(state, **jaws)
+    fall = scene_model(problem, objects, carried, folder / "fall-sweep", open_arms=obj["arms"],
+                       inflate={obj["link"]: obj["landing_drift"]}, upward_sweep=sweep)
+    for item in carried:
+        allow_pads(fall, item, True)
+    if not fall.check(actual_scene(fall, objects, opened_state, moving=obj, pose=landed))[0]:
+        return False
+
+    partial = scene_model(problem, objects, carried, folder / "partial-sweep",
+                          open_arms=obj["arms"], upward_sweep=sweep)
+    for item in [*carried, obj]:
+        allow_pads(partial, item, True)
+    for arm in obj["arms"]:
+        joint = problem.names[arm][6]
+        for jaw in np.linspace(obj["nominal_jaws"][joint], 0., 33):
+            sample = dict(opened_state, **{joint: jaw})
+            if not partial.check(actual_scene(partial, objects, sample, moving=obj, pose=landed))[0]:
+                return False
+    return True
 
 
 def determine_jaws(model, problem, objects, carried, state):
@@ -907,7 +936,11 @@ def assemble(args):
                     raise ValueError(f"{arm}: gripper opening sweep intersects the object or cell.")
         carried = [item for item in carried if item is not obj]
         jaws = {key: value for item in carried for key, value in item["nominal_jaws"].items()}
-        if obj["gap"]:
+        # Certified table contacts are evaluated at the bottom of the swept
+        # volume. Other pairs stay enabled. A conservative box overlap can
+        # fall back to the more detailed qualification.
+        if obj["gap"] and not (obj.get("recorded_drop") and check_stationary_drop(
+                problem, objects, carried, obj, state, jaws, folder)):
             fall = scene_model(problem, objects, carried, folder / "fall", open_arms=obj["arms"],
                                inflate={obj["link"]: obj["landing_drift"]})
             for item in carried:
@@ -938,7 +971,11 @@ def assemble(args):
                                   and obj["qualification"].get("release_hardware_risk") == "low") else "high"
         landing_envelope = ({obj["link"]: obj["landing_drift"]}
                             if release_risk == "low" or obj.get("recorded_drop") else None)
-        retreat_model = scene_model(problem, objects, carried, folder / "retreat", open_arms=obj["arms"])
+        # The required inflated scene contains the nominal one and uses the
+        # same contact rules. Prove the withdrawal once against that scene.
+        required_envelope = landing_envelope if obj.get("recorded_drop") else None
+        retreat_model = scene_model(problem, objects, carried, folder / "retreat", open_arms=obj["arms"],
+                                    inflate=required_envelope)
         for item in carried:
             allow_pads(retreat_model, item, True)
         extra = StaticScene(retreat_model, objects, jaws)
@@ -953,14 +990,16 @@ def assemble(args):
         retreat = group_from_proof(state, trajectories, proof, "Withdraw straight up")
         check_cartesian(problem, retreat_model, objects, state, retreat, delta, nominal=jaws)
         withdraw_risk = "high"
-        if landing_envelope:
+        if required_envelope:
+            withdraw_risk = release_risk
+            retreat["landing_envelope_proof"] = proof
+            obj["placed_padding_m"] = obj["landing_drift"]
+        elif landing_envelope:
             spread = scene_model(problem, objects, carried, folder / "retreat-landing-envelope",
                                  open_arms=obj["arms"], inflate=landing_envelope)
             for item in carried:
                 allow_pads(spread, item, True)
             spread_proof, obstruction = prove_group(problem, state, trajectories, speed, StaticScene(spread, objects, jaws))
-            if obstruction and obj.get("recorded_drop"):
-                raise ValueError(f"{obj['name']}: withdrawal with the landing allowance: {obstruction}")
             if not obstruction:
                 withdraw_risk = release_risk
                 retreat["landing_envelope_proof"] = spread_proof

@@ -679,3 +679,30 @@ def test_withdraw_photo_waits_for_n100_open_completion(tmp_path, monkeypatch):
                    runner.Progress(tmp_path), {}, camera=camera)
     assert captures[0] == ("phase-0", 200.0)
     assert captures[1][0] == "phase-1" and captures[1][1] > 200.001
+
+
+def test_fall_sweep_contains_the_tilted_carton_at_every_height(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+    from scipy.spatial.transform import Rotation
+    import prepare_return_home as compiler
+
+    description = '<robot name="test"><link name="world"/></robot>'
+    (tmp_path / "moveit").mkdir()
+    (tmp_path / "moveit/robot.srdf").write_text('<robot name="test"/>')
+    problem = SimpleNamespace(description=description, original_description=description, directory=tmp_path)
+    pose = np.eye(4)
+    pose[:3, :3] = Rotation.from_euler("xy", [2., -1.], degrees=True).as_matrix()
+    bounds = dict(lo=[-.2, -.17, 0.], hi=[.2, .17, .18])
+    obj = dict(link="carton", pose=pose, boxes=[bounds])
+    monkeypatch.setattr(compiler, "CollisionModel", lambda xml, _: SimpleNamespace(xml=xml, bounds={}))
+    gap, drift = .02, .005
+    model = compiler.scene_model(problem, [obj], [], tmp_path,
+                                 inflate={"carton": drift}, upward_sweep={"carton": gap})
+    box = ET.fromstring(model.xml).find("link[@name='carton_body']/collision")
+    centre = np.fromstring(box.find("origin").get("xyz"), sep=" ")
+    size = np.fromstring(box.find("geometry/box").get("size"), sep=" ")
+    pad = np.array([drift, drift, 0.])
+    corners = compiler.corners(dict(lo=np.asarray(bounds["lo"]) - pad, hi=np.asarray(bounds["hi"]) + pad))
+    for fraction in (0., .3, 1.):
+        translated = corners + pose[2, :3] * gap * fraction
+        assert np.all(np.abs(translated - centre) <= size / 2 + 1e-12)

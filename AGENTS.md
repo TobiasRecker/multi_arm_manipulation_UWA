@@ -1,5 +1,13 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
+
+- Für eine feststehende Aufnahme darf der UR5 vorne links das iPhone 17 Pro
+  am Rahmen im Querformat halten. Die Kamerapose wird mit leerem Greifer
+  angefahren. Für eine spätere Fahrt mit iPhone sind zwei anschraubbare
+  Adapter vorgesehen. Das maßlich passende Paar mit Dummy prüfen und die
+  zusätzliche Werkzeug- und Handyhülle in den Bahnnachweis aufnehmen.
+
 ## Cell Registry, Git-Worktree-Update und N100-TODO-Ablage, Nutzerentscheidung 01.12.2026
 
 - Die Weboberfläche unter `scripts/skill_library_server.py` enthält neben

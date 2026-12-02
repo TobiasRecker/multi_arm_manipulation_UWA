@@ -85,6 +85,10 @@ the gap. Thin flush-mounted marker plates are included at their actual
 height. The planner checks gripper opening, the
 vertical fall, withdrawal and Home with the landing allowance. Opening and
 withdrawal each require approval with a current photo.
+For this stationary release, the planner first checks a volume enclosing
+the entire drop. It uses the detailed check if the enclosing volume
+overlaps nearby geometry. The withdrawal uses one proof against the
+inflated landing geometry.
 
 **Force-based placement** is a preview option pending qualification of a
 real force-based task. The contact criteria need a measured carried-load

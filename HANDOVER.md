@@ -1,5 +1,41 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## iPhone-Kamera für Supported carton grasp, 02.12.2026
+
+- Nutzeridee: iPhone 17 Pro im Querformat am freien UR5 vorne links
+  (`left_front`). Eine Kamerafahrt im linken Bereich soll möglichst wenig
+  neue Prüfung am bestehenden Kartonablauf erfordern. Vorschlag für den
+  ersten Take: eine feste Einstellung mit Blick auf beide Greifer.
+- Optische Schätzung am archivierten Wiegelauf `4c09b4b3`: 65° × 39° als
+  konservativer 16:9-Planungswert für das 1×-Objektiv. Linse im Zellframe
+  bei (−0,65; −0,17; 1,45) m, Blick etwa 23° nach unten auf
+  (0,20; 0,03; 1,08) m. Karton und Greiferhüllen bleiben während offener
+  Einfahrt und 20-mm-Hub im Bild. Die hohe Anfahrt ist teilweise abgeschnitten.
+- Numerische Kinematik für eine hypothetische Halterung entlang eines 12-cm-
+  Wegs nach hinten gefunden. Halter, iPhone und kombinierter Freiraum sind
+  noch zu prüfen. Der beispielhafte Verlauf erreicht über die archivierten
+  8,09 s Einfahrt etwa 0,111 rad/s. Kamerafahrt daher vor Einfahrt beginnen,
+  wenn die 12 cm bei der geltenden Grenze von 0,1 rad/s beibehalten werden.
+  [Bildvorschau](../../setup/tasks/carton-iphone-camera-20261202/bildausschnitt.png) ·
+  [Arbeitsprotokoll](../../work/carton-iphone-camera-20261202.md)
+- Folgeauftrag: stationäre Aufnahme mit direktem Rahmengriff, kurze
+  Leerfahrt nur für `left_front`. Bahn aus vier gemessenen Gelenkständen
+  geplant und gegen die Zelle, die rechte Tischklemme und die dokumentierte
+  Kartonablage geprüft. Dauer 23,347 s bei maximal 0,1 rad/s, modellierter
+  unterer Abstand zu anderen Armen 664 mm. N100 las dieselbe Modellidentität,
+  eine bestehende Arbeitsraumfreigabe und rund 0,000084 rad maximale
+  Startabweichung. Nach Nutzerfreigabe gegen 17:56 AWST mit leerem Greifer
+  ausgeführt. Unabhängiger N100-Snapshot bestätigt die Kamerapose mit
+  0,000073 rad maximalem Gelenkfehler und 0,0 rad/s gemeldeter Geschwindigkeit.
+  `left_front` hält im `collision_hold_controller`. Keine aktive Action,
+  keine gemeldete Kollision und keine Greiferbefehle.
+  [Parkvorschau](../../setup/tasks/carton-iphone-camera-20261202/park/parkvorschau.png)
+- Zwei verschraubte CAD-Backen mit Rahmenlippen und versetzten
+  Längsanschlägen für das Gehäuse ohne Hülle entworfen. STEP-Volumenkörper
+  rückimportiert, nominale Passung im CAD geprüft. Greiferrevision,
+  Kamerabuckel, Tasten, Einlagen und physischer Greiferhub am realen Paar
+  prüfen. [Adaptervorschau](../../setup/tasks/carton-iphone-camera-20261202/adapter/adaptervorschau.png)
+
 ## Karton-Bemal-Demo 1:1 – Bindung an realen Kartonhub & N100-ReviewStore, 02.12.2026
 
 - **Live-Bindung ab realem `Supported carton grasp`-Hub (`tools/plan_carton_drawing_1to1.py --bind-held-run`):** Plant die vollständige 30-Phasen-3-Seiten-Folge (`0,1 rad/s`, `1/12 m/s` TCP, `0,2 rad/s²`, `>= 40 mm` Nachbarmarge, `executable: false`) ab einem per SHA-256 geprüften `CARTON_LIFTED_AND_WEIGHED`-Lauf inkl. `2π`-Zweigsuche für `left_rear` und C¹-Übergang auf den Zeichenarbeitsbereich. Auf realem Lauf `e009a7225aed4a70b2a9d54c96b5a57b` (`setup/tasks/carton-drawing-1to1-20261201/bound_e009a722/`) qualifiziert (`440,753 s`, `minimum_neighbor_gap_m = 130,403 mm`, `max_fixed_grip_error_m = 6,69e-09 m`, `max_pen_tip_error_m = 1,25e-10 m`).
