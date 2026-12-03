@@ -7,24 +7,30 @@ shell), right_table_mount obstacles (clamp, mobile board, Ø19x1200 mm tube),
 and left_rear (UR7e) carrying pen_grasp_v1 (283.5 mm along tool0 +Z).
 """
 import argparse
+import atexit
+from concurrent.futures import ProcessPoolExecutor
 import copy
 import hashlib
 import itertools
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import struct
 import sys
+from tempfile import TemporaryDirectory
 import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from scipy.interpolate import BPoly, make_interp_spline
+from scipy.interpolate import BPoly, PPoly, PchipInterpolator, make_interp_spline
 from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation, Slerp
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 
+from lightweight_hardware_model import lightweight_hardware_problem
 from uwa_cell_calibration.model import CollisionModel, set_origin
 from uwa_cell_control.parallel_scan import collision_signature
 from uwa_cell_control.scan_separation import Geometry
@@ -34,14 +40,14 @@ from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.carton_paths import solve_near
 from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config
 from uwa_cell_motion.geometry import SphereModel
-from uwa_cell_motion.hardware_model import HardwareProblem
 from uwa_cell_motion.object_transport import skew
 from uwa_cell_motion.smooth_paths import plan_segment, sample_segment
 from task_obstacles import append_boxes
 from uwa_cell_tasks.box_drawing import DrawingModel, STANDOFF, SURFACES
 from uwa_cell_tasks.contact_drawing import controller_spline
 from uwa_cell_tasks.core import ARMS, seal
-from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, speed_envelope
+from uwa_cell_tasks.reviewed_carton import START_TOLERANCE
+from carton_drawing_limits import JERK_RAD_S3, START_PERCENT, drawing_envelope, drawing_limits
 from uwa_cell_tasks.scene import append_obstacle_boxes, carton_shapes, right_table_mount_obstacles
 from uwa_cell_tasks.timing import interpolation_peaks
 from uwa_cell_tasks.workpiece_paths import SurfacePolyline, point_segment_distance
@@ -315,8 +321,18 @@ class Measured1to1Teacher:
         return bool(self.held_model.check(combined)[0])
 
     def distances(self, pose_center, state, gradients=False):
-        world = self.problem.spheres.world(state)
-        return [dict(self.problem.spheres.nearest(world, a, b), arms=[a, b]) for a, b in PAIRS]
+        world, bounds = self.problem.spheres.planning_world(state)
+        out = []
+        for a, b in PAIRS:
+            lo_a, hi_a = bounds[a]
+            lo_b, hi_b = bounds[b]
+            gap_vec = np.maximum(np.maximum(lo_a - hi_b, lo_b - hi_a), 0.0)
+            aabb_lb = float(np.sqrt(np.dot(gap_vec, gap_vec)))
+            if aabb_lb - 1e-12 >= MIN_NEIGHBOR_GAP_M:
+                out.append(dict(clearance_m=aabb_lb, arms=[a, b]))
+            else:
+                out.append(dict(self.problem.spheres.nearest(world, a, b), arms=[a, b]))
+        return out
 
 
 def setup_table_grasp(problem, held_model, layout, cfg, shapes, T_world_table_carton, dims_nom):
@@ -435,12 +451,26 @@ def _plan_worker_route(model, problem, lifted_center, lifted_state, park_q, targ
     def edge_ok(qa, qb, step=0.01):
         qa = np.asarray(qa, dtype=float)
         qb = np.asarray(qb, dtype=float)
+        if not state_ok(qb):
+            return False
         n = max(2, int(np.ceil(float(np.max(np.abs(qb - qa))) / step)))
-        for k in range(1, n):
-            u = k / n
-            if not state_ok((1.0 - u) * qa + u * qb):
-                return False
-        return state_ok(qb)
+        if n <= 2:
+            return state_ok(0.5 * (qa + qb)) if n == 2 else True
+        # Midpoint-first bisection rejects colliding edges in 1-3 checks while checking all samples on passing edges.
+        queue = [(0, n)]
+        dq = qb - qa
+        while queue:
+            next_queue = []
+            for lo, hi in queue:
+                if hi - lo <= 1:
+                    continue
+                mid = (lo + hi) // 2
+                if not state_ok(qa + (mid / n) * dq):
+                    return False
+                next_queue.append((lo, mid))
+                next_queue.append((mid, hi))
+            queue = next_queue
+        return True
 
     # 1) Direct joint linear route
     if edge_ok(park_q, target_q, step=0.005):
@@ -718,36 +748,79 @@ def _plan_bound_lift(teacher, T_held_center, start_q, *, target=None):
     raise ValueError('Failed to transition bound held carton to drawing workspace: ' + '; '.join(errors))
 
 
+def _exact_min_neighbor_gap(spheres, state, current_min, required_min=MIN_NEIGHBOR_GAP_M):
+    """Exact minimum neighbor-arm clearance with outward-rounded AABB pruning."""
+    world, bounds = spheres.planning_world(state)
+    min_gap = float('inf')
+    cutoff = current_min if current_min > required_min else float('inf')
+    for a, b in PAIRS:
+        lo_a, hi_a = bounds[a]
+        lo_b, hi_b = bounds[b]
+        gap_vec = np.maximum(np.maximum(lo_a - hi_b, lo_b - hi_a), 0.0)
+        aabb_lb = float(np.sqrt(np.dot(gap_vec, gap_vec)))
+        # sphere_aabb is outward-rounded; keep pairs that could fall below required_min or improve current_min.
+        if aabb_lb - 1e-12 >= required_min and aabb_lb - 1e-12 >= cutoff:
+            min_gap = min(min_gap, aabb_lb)
+            continue
+        gap = float(spheres.nearest(world, a, b)['clearance_m'])
+        if gap < required_min:
+            raise ValueError(f'{a}/{b}: neighbor gap {gap:.4f} m < 40 mm')
+        min_gap = min(min_gap, gap)
+        if min_gap < cutoff:
+            cutoff = min_gap
+    return min_gap
+
+
 def audit_controller_samples(teacher, pid, start, names, samples, face=None, stroke=None):
     from uwa_cell_tasks.box_drawing import point_box_distance
 
     problem = teacher.problem
     dims_nom = teacher.dimensions
+    dims_half = dims_nom / 2.0
+    inv_offset_0 = np.linalg.inv(teacher.offsets[HOLDERS[0]])
+    chain_holder0 = problem.chains[HOLDERS[0]]
+    chain_worker = problem.chains[WORKER]
+    other_holders = [(a, problem.chains[a], teacher.offsets[a]) for a in HOLDERS if a != HOLDERS[0]]
+    lengths = np.linspace(0.18, PEN_LENGTH_M, max(61, int(np.ceil((PEN_LENGTH_M - 0.18) / 0.002)) + 1))
+    radii = PEN_RADIUS_M * np.minimum(1.0, (PEN_LENGTH_M - lengths) / max(0.006, 2.0 * PEN_RADIUS_M))
+    face_axis, face_sign = SURFACES[face] if (face is not None and stroke is None) else (None, None)
+
     phase_min_gap = float('inf')
     phase_max_cm = 0.0
     phase_max_cr = 0.0
     phase_max_pen = 0.0
+    st = dict(start)
     for q in samples:
-        st = dict(start, **dict(zip(names, q)))
-        pose_c = problem.chains[HOLDERS[0]].forward(st) @ np.linalg.inv(teacher.offsets[HOLDERS[0]])
+        st.update(zip(names, q))
+        holder0_pose = chain_holder0.forward(st)
+        pose_c = holder0_pose @ inv_offset_0
         if not teacher.full_check(pose_c, st):
             raise ValueError(f'{pid}: FCL collision on hardware interpolant')
         # Check virtual marker envelope clearance explicitly without raw-IK 1e-6m clamp
-        tool = problem.chains[WORKER].forward(st)
-        lengths = np.linspace(0.18, PEN_LENGTH_M, max(61, int(np.ceil((PEN_LENGTH_M - 0.18) / 0.002)) + 1))
+        tool = chain_worker.forward(st)
         pts = tool[:3, 3] + lengths[:, None] * tool[:3, 2]
-        radii = PEN_RADIUS_M * np.minimum(1.0, (PEN_LENGTH_M - lengths) / max(0.006, 2.0 * PEN_RADIUS_M))
         local_pts = (pts - pose_c[:3, 3]) @ pose_c[:3, :3]
-        box_d, _ = point_box_distance(local_pts, dims_nom / 2.0)
+        box_d, _ = point_box_distance(local_pts, dims_half)
         if float(np.min(box_d - radii)) < -2e-4:
             raise ValueError(f'{pid}: virtual marker enters carton envelope on hardware interpolant')
-        gap = min(d['clearance_m'] for d in teacher.distances(pose_c, st))
+        try:
+            gap = _exact_min_neighbor_gap(problem.spheres, st, phase_min_gap, MIN_NEIGHBOR_GAP_M)
+        except ValueError as err:
+            raise ValueError(f'{pid}: {err}') from err
         if gap < MIN_NEIGHBOR_GAP_M:
             raise ValueError(f'{pid}: neighbor gap {gap:.4f} m < 40 mm')
         phase_min_gap = min(phase_min_gap, gap)
-        for a in HOLDERS:
-            actual = problem.chains[a].forward(st)
-            desired = pose_c @ teacher.offsets[a]
+
+        desired0 = pose_c @ teacher.offsets[HOLDERS[0]]
+        em0 = float(np.linalg.norm(holder0_pose[:3, 3] - desired0[:3, 3]))
+        er0 = float(np.linalg.norm(Rotation.from_matrix(holder0_pose[:3, :3] @ desired0[:3, :3].T).as_rotvec()))
+        phase_max_cm = max(phase_max_cm, em0)
+        phase_max_cr = max(phase_max_cr, er0)
+        if em0 > 1e-4 or er0 > 1e-3:
+            raise ValueError(f'{pid}: holder closure error {em0} m / {er0} rad')
+        for a, chain_a, offset_a in other_holders:
+            actual = chain_a.forward(st)
+            desired = pose_c @ offset_a
             em = float(np.linalg.norm(actual[:3, 3] - desired[:3, 3]))
             er = float(np.linalg.norm(Rotation.from_matrix(actual[:3, :3] @ desired[:3, :3].T).as_rotvec()))
             phase_max_cm = max(phase_max_cm, em)
@@ -755,15 +828,13 @@ def audit_controller_samples(teacher, pid, start, names, samples, face=None, str
             if em > 1e-4 or er > 1e-3:
                 raise ValueError(f'{pid}: holder closure error {em} m / {er} rad')
         if face is not None:
-            tip = tool.copy()
-            tip[:3, 3] += PEN_LENGTH_M * tool[:3, 2]
-            local = pose_c[:3, :3].T @ (tip[:3, 3] - pose_c[:3, 3])
+            tip_pos = tool[:3, 3] + PEN_LENGTH_M * tool[:3, 2]
+            local = pose_c[:3, :3].T @ (tip_pos - pose_c[:3, 3])
             if stroke is not None:
                 pe = float(point_segment_distance(local, *stroke))
             else:
-                axis, sign = SURFACES[face]
-                pe = float(max(abs(local[axis] - sign * dims_nom[axis] / 2.0),
-                               abs(np.linalg.norm(np.delete(local, axis)) - CIRCLE_RADIUS_M)))
+                pe = float(max(abs(local[face_axis] - face_sign * dims_half[face_axis]),
+                               abs(np.linalg.norm(np.delete(local, face_axis)) - CIRCLE_RADIUS_M)))
             phase_max_pen = max(phase_max_pen, pe)
             if pe > 2.5e-4:
                 raise ValueError(f'{pid}: pen tip error {pe*1000:.3f} mm > 0.25 mm')
@@ -787,16 +858,19 @@ def interpolated_samples(times, values):
     return spline(samples)
 
 
-def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke=None):
+def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke=None, *,
+                             knots=None, envelope=None, audit=True):
     all_names_24 = [j for a in ROBOT_IDS for j in joint_names(a)]
-    envelope_hw = speed_envelope(teacher.problem, list(ROBOT_IDS), 0.1, 1.0 / 12.0)
-    hw_limits = (0.1, 0.2, 2.0)
+    limits = drawing_limits(teacher.speed_percent)
+    envelope_hw = envelope or drawing_envelope(teacher.problem, list(ROBOT_IDS), teacher.speed_percent)
+    hw_limits = (limits['joint_rad_s'], limits['acceleration_rad_s2'], JERK_RAD_S3)
     rows = [[st[j] for j in all_names_24] for st in states]
     # Snap exact phase junction within floating point
     if max(abs(np.array(rows[0]) - np.array([prev_state[j] for j in all_names_24]))) > 1e-6:
         raise ValueError(f'{pid}: phase junction discontinuity')
     rows[0] = [prev_state[j] for j in all_names_24]
-    knots = np.linspace(0.0, 1.0, len(rows))
+    if knots is None:
+        knots = np.linspace(0.0, 1.0, len(rows))
     times, values, _, _ = controller_spline(rows, knots, hw_limits, pid)
     # Ensure TCP & joint envelopes on hardware speed_envelope
     trajs = {}
@@ -817,7 +891,7 @@ def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke
         try:
             envelope_hw.check_trajectory(arm, tr['points'])
         except ValueError:
-            # Binary search uniform scale factor for TCP <= 1/12 m/s
+            # Binary search uniform scale factor for TCP <= limit
             lo_s, hi_s = 1.0, 4.0
             for _ in range(18):
                 mid_s = 0.5 * (lo_s + hi_s)
@@ -849,14 +923,287 @@ def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke
     for arm in ROBOT_IDS:
         envelope_hw.check_trajectory(arm, trajs[arm]['points'])
 
-    audit = audit_controller_samples(
-        teacher, pid, prev_state, all_names_24, interpolated_samples(times, values),
-        face, stroke,
-    )
-
     end_state = dict(prev_state, **dict(zip(all_names_24, values[-1, 0, :])))
-    return dict(id=pid, duration_s=float(times[-1]), start=prev_state, end=end_state,
-                trajectories=trajs, **audit)
+    samples = interpolated_samples(times, values)
+    record = dict(id=pid, duration_s=float(times[-1]), start=prev_state, end=end_state, trajectories=trajs)
+    if not audit:
+        return record, samples
+    record.update(audit_controller_samples(teacher, pid, prev_state, all_names_24, samples, face, stroke))
+    return record
+
+
+def _phase_holders_stationary(source, tol=1e-9):
+    """Return True if neither right-side holder moves or carries nonzero derivatives."""
+    for arm in HOLDERS:
+        names = joint_names(arm)
+        ref0 = [source['start'][j] for j in names]
+        tr = source['trajectories'].get(arm)
+        if tr is None:
+            continue
+        for point in tr['points']:
+            if (any(abs(q - q0) > tol for q, q0 in zip(point['positions'], ref0, strict=True))
+                    or any(abs(v) > tol for v in point['velocities'])
+                    or any(abs(a) > tol for a in point['accelerations'])):
+                return False
+    return True
+
+
+def _spline_derivative_peaks(spline, times):
+    """Exact Bernstein upper bounds on velocity, acceleration, and jerk of a quintic BPoly."""
+    widths = np.diff(times)
+    peaks = {}
+    for k in (1, 2, 3):
+        poly = PPoly.from_bernstein_basis(spline.derivative(k))
+        power = np.arange(len(poly.c) - 1, -1, -1)
+        scaled = poly.c * widths[None, :, None] ** power[:, None, None]
+        unit = PPoly(scaled, np.arange(len(times), dtype=float))
+        peak = float(np.max(np.abs(BPoly.from_power_basis(unit).c)))
+        if k == 3:
+            quadratic, linear, constant = scaled
+            vertex = np.divide(-linear, 2 * quadratic, out=np.zeros_like(linear), where=quadratic != 0)
+            vertex = np.clip(vertex, 0.0, 1.0)
+            peak = float(np.max(np.abs([
+                constant, quadratic + linear + constant,
+                (quadratic * vertex + linear) * vertex + constant,
+            ])))
+        peaks[k] = peak
+    return peaks
+
+
+def _retime_controller_phase_uniform(source, names, prev_state, limits, envelope, *,
+                                     retime=False, holder_override=False):
+    """Preserve or uniformly rescale an existing quintic controller phase without double-easing."""
+    pid = source['id']
+    parked = joint_names('left_front')
+    w_names = joint_names(WORKER)
+    check_names = w_names if holder_override else [j for a in (*HOLDERS, WORKER) for j in joint_names(a)]
+    if any(abs(source['start'][j] - prev_state[j]) > 1e-9 for j in check_names):
+        raise ValueError(f'{pid}: discontinuous reference')
+
+    end_updates = {j: source['end'][j] for j in check_names}
+    start = dict(prev_state)
+    end = dict(prev_state, **end_updates)
+    trajectories = dict(source['trajectories'])
+    fixed_arms = ('left_front', *HOLDERS) if holder_override else ('left_front',)
+    for arm in fixed_arms:
+        old = trajectories.get(arm)
+        if old:
+            arm_names = joint_names(arm)
+            hold_pos = [prev_state[j] for j in arm_names]
+            zeros = [0.0] * len(arm_names)
+            trajectories[arm] = dict(
+                old,
+                points=[dict(time=p['time'], positions=list(hold_pos),
+                             velocities=list(zeros), accelerations=list(zeros))
+                        for p in old['points']],
+            )
+
+    phase = dict(source, start=start, end=end, trajectories=trajectories)
+    times, values = phase_controller_arrays(phase, names)
+    v_lim = float(limits['joint_rad_s'])
+    a_lim = float(limits['acceleration_rad_s2'])
+    j_lim = float(JERK_RAD_S3)
+
+    if not retime:
+        valid = True
+        for arm, trajectory in trajectories.items():
+            try:
+                envelope.check_trajectory(arm, trajectory['points'])
+                if max(interpolation_peaks(trajectory, 2)) > a_lim + 1e-8:
+                    valid = False
+                    break
+            except ValueError:
+                valid = False
+                break
+        if valid:
+            return phase, interpolated_samples(times, values)
+
+    spline = BPoly.from_derivatives(times, values)
+    peaks = _spline_derivative_peaks(spline, times)
+    s_candidates = [
+        v_lim / max(peaks[1], 1e-12),
+        float(np.sqrt(a_lim / max(peaks[2], 1e-12))),
+        float((j_lim / max(peaks[3], 1e-12)) ** (1.0 / 3.0)),
+    ]
+    s_max = max(1e-4, 0.999 * min(s_candidates))
+    period = min(0.04, 0.004 / v_lim)
+
+    def _build_scaled(scale):
+        new_dur = float(times[-1]) / scale
+        n_pts = max(3, int(np.ceil(new_dur / period)) + 1)
+        new_times = np.round(np.linspace(0.0, new_dur, n_pts) * 1e9) / 1e9
+        t_orig = np.clip(new_times * scale, times[0], times[-1])
+        vals = np.stack([spline(t_orig), scale * spline(t_orig, 1), (scale ** 2) * spline(t_orig, 2)], axis=1)
+        vals[0, 0] = [start[j] for j in names]
+        vals[-1, 0] = [end[j] for j in names]
+        vals[0, 1:] = 0.0
+        vals[-1, 1:] = 0.0
+        scaled_trajs = {}
+        for arm in ROBOT_IDS:
+            jns = joint_names(arm)
+            cols = [names.index(j) for j in jns]
+            scaled_trajs[arm] = dict(
+                joint_names=jns,
+                duration_s=float(new_times[-1]),
+                points=[dict(time=float(t), positions=val[0, cols].tolist(),
+                             velocities=val[1, cols].tolist(), accelerations=val[2, cols].tolist())
+                        for t, val in zip(new_times, vals)],
+            )
+        return new_times, vals, scaled_trajs
+
+    def _passes(scaled_trajs):
+        for arm, tr in scaled_trajs.items():
+            try:
+                envelope.check_trajectory(arm, tr['points'])
+                if max(interpolation_peaks(tr, 2)) > a_lim + 1e-8:
+                    return False
+                if max(interpolation_peaks(tr, 3)) > j_lim + 1e-6:
+                    return False
+            except ValueError:
+                return False
+        return True
+
+    new_times, new_values, scaled_trajs = _build_scaled(s_max)
+    if not _passes(scaled_trajs):
+        lo_s, hi_s = min(0.05, 0.25 * s_max), s_max
+        while lo_s > 1e-4:
+            _, _, check_lo = _build_scaled(lo_s)
+            if _passes(check_lo):
+                break
+            hi_s = lo_s
+            lo_s *= 0.5
+        best = lo_s
+        for _ in range(18):
+            mid = 0.5 * (lo_s + hi_s)
+            _, _, check_mid = _build_scaled(mid)
+            if _passes(check_mid):
+                best = mid
+                lo_s = mid
+            else:
+                hi_s = mid
+        new_times, new_values, scaled_trajs = _build_scaled(best)
+    for arm, tr in scaled_trajs.items():
+        envelope.check_trajectory(arm, tr['points'])
+        if max(interpolation_peaks(tr, 2)) > a_lim + 1e-8:
+            raise ValueError(f'{pid}: retimed acceleration exceeds {a_lim} rad/s²')
+
+    retimed_phase = dict(
+        id=pid, duration_s=float(new_times[-1]), start=start, end=end, trajectories=scaled_trajs,
+    )
+    return retimed_phase, interpolated_samples(new_times, new_values)
+
+
+def _arc_length_resample(times, values, *, target_step=0.015, max_knots=200):
+    """Resample a timed BPoly trajectory uniformly by smooth joint arc length."""
+    spline = BPoly.from_derivatives(times, values)
+    n_dense = max(len(times) * 4, 1600)
+    t_dense = np.linspace(times[0], times[-1], n_dense)
+    speed = np.linalg.norm(spline.derivative(1)(t_dense), axis=1)
+    dt = np.diff(t_dense)
+    ds = 0.5 * (speed[:-1] + speed[1:]) * dt
+    s = np.concatenate([[0.0], np.cumsum(ds)])
+    total_s = float(s[-1])
+    if total_s < 1e-12:
+        return values[[0, -1], 0, :], np.array([0.0, 1.0])
+    n_pts = max(12, min(max_knots, int(np.ceil(total_s / target_step)) + 1))
+    keep = np.concatenate([[True], ds > 1e-14])
+    t_grid = PchipInterpolator(s[keep], t_dense[keep])(np.linspace(0.0, total_s, n_pts))
+    t_grid[0], t_grid[-1] = times[0], times[-1]
+    q_grid = spline(t_grid)
+    q_grid[0] = values[0, 0, :]
+    q_grid[-1] = values[-1, 0, :]
+    return q_grid, np.linspace(0.0, 1.0, len(q_grid))
+
+
+_AUDIT_WORKER_CTX = {}
+
+
+def _init_audit_worker(worker_cfg):
+    """Initialize per-process MoveIt/SphereModel/Chain context once per worker."""
+    tmp = TemporaryDirectory(prefix='drawing-audit-')
+    atexit.register(tmp.cleanup)
+    tmp_path = Path(tmp.name)
+
+    env_urdf = Path(worker_cfg['env_urdf_path']).read_text()
+    orig_env_urdf = Path(worker_cfg['orig_env_urdf_path']).read_text()
+    held_urdf = Path(worker_cfg['held_urdf_path']).read_text()
+    srdf_pairs = [
+        (pair.get('link1'), pair.get('link2'))
+        for pair in ET.parse(worker_cfg['base_srdf_path']).findall('disable_collisions')
+    ]
+
+    col_env = CollisionModel(env_urdf, tmp_path / 'env-moveit')
+    for l1, l2 in srdf_pairs:
+        col_env.scene.allowed_collision_matrix.set_entry(l1, l2, True)
+
+    held_model = CollisionModel(held_urdf, tmp_path / 'held-model')
+    held_model.bounds.update({'air_demo_' + axis + '_joint': (-10.0, 10.0) for axis in ('x', 'y', 'z')})
+    for l1, l2 in srdf_pairs:
+        held_model.scene.allowed_collision_matrix.set_entry(l1, l2, True)
+    for arm in HOLDERS:
+        for side in ('left', 'right'):
+            held_model.scene.allowed_collision_matrix.set_entry(
+                'air_demo_carton', f'{arm}_robotiq_85_{side}_finger_tip_link', True)
+    for side in ('left', 'right'):
+        held_model.scene.allowed_collision_matrix.set_entry(
+            'pen_task_adapter', f'{WORKER}_robotiq_85_{side}_finger_tip_link', True)
+    held_model.scene.allowed_collision_matrix.set_entry('pen_task_adapter', 'pen_task_shaft', True)
+    held_model.scene.allowed_collision_matrix.set_entry('pen_task_adapter', f'{WORKER}_tool0', True)
+
+    spheres = SphereModel(env_urdf, worker_cfg['names_map'], worker_cfg['sphere_spacing_m'])
+    chains = {a: Chain(orig_env_urdf, 'world', a + '_tool0') for a in ROBOT_IDS}
+
+    from types import SimpleNamespace
+    w_problem = SimpleNamespace(
+        collision=col_env,
+        spheres=spheres,
+        chains=chains,
+        names=worker_cfg['names_map'],
+    )
+    w_teacher = Measured1to1Teacher(
+        w_problem,
+        held_model,
+        worker_cfg['dimensions'],
+        np.zeros((0, 3, 3), dtype=float),
+        worker_cfg['initial'],
+        {},
+        worker_cfg['tcp_offsets'],
+        worker_cfg['offsets'],
+        [],
+        worker_cfg['nominal_jaws'],
+        held_above_table=worker_cfg['held_above_table'],
+    )
+    _AUDIT_WORKER_CTX['tmp'] = tmp
+    _AUDIT_WORKER_CTX['teacher'] = w_teacher
+
+
+def _audit_phase_worker(task):
+    pid, start, names, samples, face, stroke = task
+    return pid, audit_controller_samples(_AUDIT_WORKER_CTX['teacher'], pid, start, names, samples, face, stroke)
+
+
+def _audit_phase_records(teacher, records_with_tasks, *, workers=None):
+    """Audit all prepared phase records inline or across a MoveIt/FCL worker pool."""
+    if not records_with_tasks:
+        return
+    worker_cfg = getattr(teacher, 'audit_worker_cfg', None)
+    if workers is None:
+        workers = getattr(teacher, 'audit_workers', 0)
+    if workers <= 1 or worker_cfg is None or len(records_with_tasks) <= 1:
+        for record, task in records_with_tasks:
+            pid, start, names, samples, face, stroke = task
+            record.update(audit_controller_samples(teacher, pid, start, names, samples, face, stroke))
+        return
+
+    by_id = {task[0]: record for record, task in records_with_tasks}
+    # Longest processing time first (LPT): start largest sample phases first across cores.
+    ordered_tasks = sorted((task for _, task in records_with_tasks), key=lambda t: len(t[3]), reverse=True)
+    ctx = multiprocessing.get_context('spawn')
+    max_workers = min(workers, len(ordered_tasks))
+    with ProcessPoolExecutor(max_workers=max_workers, mp_context=ctx,
+                             initializer=_init_audit_worker, initargs=(worker_cfg,)) as pool:
+        for pid, audit in pool.map(_audit_phase_worker, ordered_tasks):
+            by_id[pid].update(audit)
 
 
 def phase_controller_arrays(phase, names):
@@ -924,19 +1271,68 @@ def checked_reference(reference, teacher):
     return path, phases
 
 
+def _adapt_holder_moving_phase(source, pid, prev, face, stroke, names, teacher, problem, grasp_inverse, envelope):
+    """Retarget a holder-moving reference phase via arc-length resampling (no double-easing)."""
+    w_names = joint_names(WORKER)
+    times, values = phase_controller_arrays(source, names)
+    last_error = None
+    for max_knots in (200, 400):
+        q_grid, knots = _arc_length_resample(times, values, target_step=0.015, max_knots=max_knots)
+        states = [prev]
+        try:
+            for q in q_grid[1:]:
+                ref_state = dict(zip(names, q))
+                ref_pose = problem.chains[HOLDERS[0]].forward(ref_state) @ grasp_inverse
+                moved = teacher.solve(ref_pose, states[-1])
+                moved.update({j: ref_state[j] for j in w_names})
+                states.append(moved)
+            return qualify_controller_phase(
+                teacher, pid, states, prev, face, stroke, knots=knots, envelope=envelope, audit=False,
+            )
+        except ValueError as error:
+            last_error = error
+    raise last_error
+
+
 def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
     problem, start, pose = teacher.problem, teacher.start, teacher.initial
     names = model.names
+    ref_hw = reference / 'hardware_0p1'
+    ref_proof_path = ref_hw / 'proof.json'
+    reference_proof = json.loads(ref_proof_path.read_bytes())
+    if (reference_proof['success'] is not True or reference_proof['executable'] is not False
+            or reference_proof['robot_commands_sent'] is not False
+            or reference_proof['model_signature'] != problem.signature
+            or reference_proof['worker_arm'] != WORKER
+            or reference_proof['pen_length_m'] != PEN_LENGTH_M
+            or not np.array_equal(reference_proof['measured_carton']['dimensions_nominal_m'], teacher.dimensions)):
+        raise ValueError('Reference has incompatible model, tool or carton dimensions')
+
+    limits = drawing_limits(teacher.speed_percent)
+    retime = reference_proof.get('speed_percent', START_PERCENT) != teacher.speed_percent
+    envelope = drawing_envelope(problem, list(ROBOT_IDS), teacher.speed_percent)
+
+    inv_offset = np.linalg.inv(teacher.offsets[HOLDERS[0]])
+    grasp_inverse = inv_offset
+    if not adapt_grip:
+        # Reject mismatched right-arm grip on phase 0 before hashing all 26 reference files.
+        first_phase = json.loads((ref_hw / 'approach_y_max.json').read_bytes())
+        entry_check = dict(start)
+        for arm in (*HOLDERS, WORKER):
+            entry_check.update({j: first_phase['start'][j] for j in joint_names(arm)})
+        target_check = problem.chains[HOLDERS[0]].forward(entry_check) @ grasp_inverse
+        actual = problem.chains[HOLDERS[1]].forward(entry_check)
+        desired = target_check @ teacher.offsets[HOLDERS[1]]
+        if (np.linalg.norm(actual[:3, 3] - desired[:3, 3]) > 1e-4
+                or Rotation.from_matrix(actual[:3, :3] @ desired[:3, :3].T).magnitude() > 1e-3):
+            raise ValueError('The recorded right-arm grip cannot join this reference within closure tolerance')
+
     path, phases = checked_reference(reference, teacher)
-    envelope = speed_envelope(problem, list(ROBOT_IDS), .1, 1 / 12)
     entry = dict(start)
     for arm in (*HOLDERS, WORKER):
         entry.update({j: phases[0][0]['start'][j] for j in joint_names(arm)})
-    inv_offset = np.linalg.inv(teacher.offsets[HOLDERS[0]])
-    grasp_inverse = inv_offset
     if adapt_grip:
-        proof = json.loads(path.read_bytes())
-        offsets = proof.get('grasp_offsets')
+        offsets = reference_proof.get('grasp_offsets')
         if offsets is None:
             recipe = json.loads((reference / 'gazebo_1p0/drawing_recipe.json').read_bytes())
             from uwa_cell_tasks.core import verify
@@ -946,12 +1342,6 @@ def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
         grasp_inverse = np.linalg.inv(np.asarray(offsets[HOLDERS[0]]))
     target = problem.chains[HOLDERS[0]].forward(entry) @ grasp_inverse
     if not adapt_grip:
-        # A connector cannot fix a changed relative grasp at the archived endpoint.
-        actual = problem.chains[HOLDERS[1]].forward(entry)
-        desired = target @ teacher.offsets[HOLDERS[1]]
-        if (np.linalg.norm(actual[:3, 3] - desired[:3, 3]) > 1e-4
-                or Rotation.from_matrix(actual[:3, :3] @ desired[:3, :3].T).magnitude() > 1e-3):
-            raise ValueError('The recorded right-arm grip cannot join this reference within closure tolerance')
         mark = next(phase for phase, _ in phases if phase['id'] == 'draw_y_max')
         left_front = joint_names('left_front')
         audit_controller_samples(teacher, mark['id'], entry, names,
@@ -970,10 +1360,19 @@ def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
                                  np.array([at_work[j] for j in w_names]),
                                  np.array([entry[j] for j in w_names]))
     worker_states = [dict(at_work, **dict(zip(w_names, row))) for row in worker_q]
-    records = [
-        qualify_controller_phase(teacher, 'to_drawing_pose', holder_states, start),
-        qualify_controller_phase(teacher, 'join_drawing_standoff', worker_states, at_work),
+
+    to_pose_rec, to_pose_samples = qualify_controller_phase(
+        teacher, 'to_drawing_pose', holder_states, start, envelope=envelope, audit=False,
+    )
+    join_rec, join_samples = qualify_controller_phase(
+        teacher, 'join_drawing_standoff', worker_states, at_work, envelope=envelope, audit=False,
+    )
+    records = [to_pose_rec, join_rec]
+    audit_jobs = [
+        (to_pose_rec, ('to_drawing_pose', start, names, to_pose_samples, None, None)),
+        (join_rec, ('join_drawing_standoff', at_work, names, join_samples, None, None)),
     ]
+
     parked = joint_names('left_front')
     for source, digest in phases:
         pid = source['id']
@@ -986,40 +1385,27 @@ def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
         face, stroke = drawing_mark(pid, teacher.dimensions)
         prev = records[-1]['end']
         if adapt_grip:
-            _, values = phase_controller_arrays(source, names)
-            states = [prev]
-            for q in values[1:, 0, :]:
-                ref_state = dict(zip(names, q))
-                ref_pose = problem.chains[HOLDERS[0]].forward(ref_state) @ grasp_inverse
-                moved = teacher.solve(ref_pose, states[-1])
-                moved.update({j: ref_state[j] for j in w_names})
-                states.append(moved)
-            phase = qualify_controller_phase(teacher, pid, states, prev, face, stroke)
+            if _phase_holders_stationary(source):
+                phase, samples = _retime_controller_phase_uniform(
+                    source, names, prev, limits, envelope, retime=retime, holder_override=True,
+                )
+            else:
+                phase, samples = _adapt_holder_moving_phase(
+                    source, pid, prev, face, stroke, names, teacher, problem, grasp_inverse, envelope,
+                )
         else:
-            states = {key: dict(entry, **{j: source[key][j] for j in names if j not in parked})
-                      for key in ('start', 'end')}
-            if any(abs(states['start'][j] - prev[j]) > 1e-9 for j in names):
-                raise ValueError(f'{pid}: discontinuous reference')
-            trajectories = dict(source['trajectories'])
-            if old:
-                # Keep the saved arm group; substitute only the constant parked pose if it differs.
-                hold = dict(old, points=[dict(p, positions=[entry[j] for j in parked])
-                                         for p in old['points']])
-                trajectories['left_front'] = hold
-            phase = dict(source, **states, trajectories=trajectories)
-            times, values = phase_controller_arrays(phase, names)
-            for arm, trajectory in trajectories.items():
-                points = trajectory['points']
-                envelope.check_trajectory(arm, points)
-                if max(interpolation_peaks(trajectory, 2)) > .2 + 1e-8:
-                    raise ValueError(f'{pid}: archived acceleration exceeds 0.2 rad/s²')
-            phase.update(audit_controller_samples(
-                teacher, pid, phase['start'], names, interpolated_samples(times, values), face, stroke,
-            ))
-        records.append(dict(phase, reference_sha256=digest))
-    return records, dict(kind='adapted' if adapt_grip else 'reused', join=phases[0][0]['id'],
+            phase, samples = _retime_controller_phase_uniform(
+                source, names, prev, limits, envelope, retime=retime, holder_override=False,
+            )
+        rec = dict(phase, reference_sha256=digest)
+        records.append(rec)
+        audit_jobs.append((rec, (pid, phase['start'], names, samples, face, stroke)))
+
+    _audit_phase_records(teacher, audit_jobs)
+    kind = 'adapted' if adapt_grip else 'retimed' if retime else 'reused'
+    return records, dict(kind=kind, join=phases[0][0]['id'],
                          reference=str(reference), reference_proof_sha256=sha256_file(path),
-                         reused_phases=0 if adapt_grip else len(phases))
+                         reused_phases=len(phases) if kind == 'reused' else 0)
 
 
 def continuation_proof(out, records, proof):
@@ -1040,13 +1426,15 @@ def continuation_proof(out, records, proof):
     write_json(hw_dir / 'proof.json', proof)
 
 
-def write_continuation_viewer(out, teacher, proof, model):
+def write_continuation_viewer(out, teacher, proof, model, *, records=None):
     frames = []
     elapsed = 0.
     inverse_offset = np.linalg.inv(teacher.offsets[HOLDERS[0]])
-    for summary in proof['phases']:
-        pid = summary['id']
-        phase = json.loads((out / 'hardware_0p1' / f'{pid}.json').read_bytes())
+    phases_iter = records if records is not None else (
+        json.loads((out / 'hardware_0p1' / f"{summary['id']}.json").read_bytes()) for summary in proof['phases']
+    )
+    for phase in phases_iter:
+        pid = phase['id']
         times, values = phase_controller_arrays(phase, model.names)
         spline = BPoly.from_derivatives(times, values)
         face, _ = drawing_mark(pid, teacher.dimensions)
@@ -1058,7 +1446,7 @@ def write_continuation_viewer(out, teacher, proof, model):
                 time_s=float(elapsed + t), phase=pid, drawing=face is not None, face=face,
                 pose=pose.tolist(), tip=tip[:3, 3].tolist(),
                 marker_base=(tip[:3, 3] - .12 * tip[:3, 2]).tolist(),
-                world={arm: pts.round(5).tolist() for arm, pts in teacher.problem.spheres.world(state).items()},
+                world={arm: pts.round(5).tolist() for arm, pts in teacher.problem.spheres.planning_world(state)[0].items()},
             ))
         elapsed += times[-1]
     model.write_viewer(
@@ -1082,8 +1470,8 @@ def plan_and_qualify(args):
     hw_cfg = config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml')
     layout = load_layout()
 
-    # Build base problem (ROSmini standard signature 3f196081...)
-    problem = HardwareProblem(out / 'model', hw_cfg, REPO / 'config/hardware_inventory.yaml')
+    # Build lightweight base metadata (skip redundant un-augmented MoveIt/SphereModel build)
+    problem = lightweight_hardware_problem(out / 'model', hw_cfg, REPO / 'config/hardware_inventory.yaml')
     hw_signature = problem.signature
     if getattr(args, 'keep_holding', False) and getattr(args, 'snapshot_file', None):
         from return_home_model import model_identity
@@ -1104,6 +1492,8 @@ def plan_and_qualify(args):
     for pair in ET.parse(problem.directory / 'moveit/robot.srdf').findall('disable_collisions'):
         col.scene.allowed_collision_matrix.set_entry(pair.get('link1'), pair.get('link2'), True)
     problem.collision = col
+    orig_env_urdf_path = out / 'model/env-moveit/orig_robot.urdf'
+    orig_env_urdf_path.write_text(orig_env_urdf)
 
     # Measured carton dimensions & thin-wall shell
     dims_path = REPO / 'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json'
@@ -1165,8 +1555,30 @@ def plan_and_qualify(args):
         T_table_center, start_table_q, tcp_offsets, offsets_table, env_boxes, nominal_jaws,
         held_above_table=(bound is not None),
     )
+    default_workers = min(8, max(1, (os.cpu_count() or 1) // 2))
+    audit_workers = getattr(args, 'audit_workers', None)
+    teacher.audit_workers = default_workers if audit_workers is None else int(audit_workers)
+    teacher.audit_worker_cfg = dict(
+        env_urdf_path=str(out / 'model/env-moveit/robot.urdf'),
+        orig_env_urdf_path=str(orig_env_urdf_path),
+        held_urdf_path=str(out / 'held-fcl/held-model/robot.urdf'),
+        base_srdf_path=str(problem.directory / 'moveit/robot.srdf'),
+        sphere_spacing_m=float(problem.cfg['sphere_spacing_m']),
+        names_map={k: list(v) for k, v in problem.names.items()},
+        dimensions=dims_nom.copy(),
+        initial=T_table_center.copy(),
+        tcp_offsets={a: v.copy() for a, v in tcp_offsets.items()},
+        offsets={a: v.copy() for a, v in offsets_table.items()},
+        nominal_jaws=dict(nominal_jaws),
+        held_above_table=(bound is not None),
+    )
 
     keep_holding = getattr(args, 'keep_holding', False)
+    speed_percent = getattr(args, 'speed_percent', START_PERCENT)
+    if speed_percent != START_PERCENT and not keep_holding:
+        raise ValueError('A custom drawing speed requires a held-carton continuation.')
+    limits = drawing_limits(speed_percent)
+    teacher.speed_percent = speed_percent
     if keep_holding and bound is None:
         raise ValueError('The drawing continuation needs a recorded held carton')
     if keep_holding:
@@ -1254,11 +1666,11 @@ def plan_and_qualify(args):
                          measured_carton=dict(dimensions_nominal_m=dims_nom.tolist(), collision_outer_m=outer),
                          task_obstacles=obstacles, bound_held_run=bound['metadata'],
                          grasp_offsets={a: v.tolist() for a, v in teacher.offsets.items()},
-                         limits=dict(joint_rad_s=.1, tcp_m_s=1 / 12, acceleration_rad_s2=.2),
+                         speed_percent=speed_percent, limits=limits,
                          geometry_check_step_rad=.0025, wall_s=time.monotonic() - begun,
                          continuation=dict(continuation, rejected_references=rejected_references))
             continuation_proof(out, records, proof)
-            write_continuation_viewer(out, teacher, proof, model)
+            write_continuation_viewer(out, teacher, proof, model, records=records)
             return
         print('Planning the full drawing sequence for the current grip', flush=True)
         lift_states, lift_poses = _plan_bound_lift(teacher, T_table_center, start_table_q)
@@ -1383,23 +1795,36 @@ def plan_and_qualify(args):
                            [lifted_center] * len(worker_path_states), None, False, None))
         all_raw_phases.append(('set_down', list(reversed(lift_states)), list(reversed(lift_poses)), None, False, None))
 
-    # --- Export A: Hardware 0.1 rad/s qualification ---
+    # --- Export A: Hardware qualification ---
     hw_dir = out / 'hardware_0p1'
     hw_dir.mkdir(parents=True, exist_ok=True)
     hw_phases_report = []
     hw_controller_files = {}
     hw_total_s = 0.0
     prev_state = dict(start_table_q)
+    envelope_hw = drawing_envelope(problem, list(ROBOT_IDS), teacher.speed_percent)
+    all_names_24 = [j for a in ROBOT_IDS for j in joint_names(a)]
+    hw_records = []
+    replan_audit_jobs = []
+
+    for pid, states, poses, face, is_draw, stroke in all_raw_phases:
+        print(f"Qualifying phase {pid} at up to {limits['joint_rad_s']:.4g} rad/s", flush=True)
+        rec, samples = qualify_controller_phase(
+            teacher, pid, states, prev_state, face if is_draw else None, stroke,
+            envelope=envelope_hw, audit=False,
+        )
+        hw_records.append(rec)
+        replan_audit_jobs.append((rec, (pid, prev_state, all_names_24, samples, face if is_draw else None, stroke)))
+        prev_state = rec["end"]
+
+    _audit_phase_records(teacher, replan_audit_jobs)
+
     max_closure_m = 0.0
     max_closure_rad = 0.0
     max_pen_err_m = 0.0
     min_nb_gap_m = float('inf')
-
-    for pid, states, poses, face, is_draw, stroke in all_raw_phases:
-        print('Qualifying HW 0.1 rad/s phase:', pid, flush=True)
-        rec = qualify_controller_phase(
-            teacher, pid, states, prev_state, face if is_draw else None, stroke,
-        )
+    for rec in hw_records:
+        pid = rec['id']
         max_closure_m = max(max_closure_m, rec['fixed_grip_error_m'])
         max_closure_rad = max(max_closure_rad, rec['fixed_grip_error_rad'])
         max_pen_err_m = max(max_pen_err_m, rec['virtual_task_error_m'])
@@ -1408,7 +1833,6 @@ def plan_and_qualify(args):
         write_json(pfile, rec)
         hw_controller_files[pid] = sha256_file(pfile)
         hw_phases_report.append({k: v for k, v in rec.items() if k not in ('trajectories', 'start', 'end')})
-        prev_state = rec["end"]
         hw_total_s += rec["duration_s"]
 
     hw_proof = dict(
@@ -1424,7 +1848,7 @@ def plan_and_qualify(args):
         physical_tool_modes=['dry_run_empty_gripper', 'real_pen_grasp_v1'],
         measured_carton=dict(dimensions_nominal_m=dims_nom.tolist(), collision_outer_m=outer),
         task_obstacles=obstacles,
-        limits=dict(joint_rad_s=0.1, tcp_m_s=1.0 / 12.0, acceleration_rad_s2=0.2),
+        speed_percent=speed_percent, limits=limits,
         geometry_check_step_rad=0.0025,
         minimum_neighbor_gap_m=min_nb_gap_m,
         max_fixed_grip_error_m=max_closure_m,
@@ -1517,7 +1941,7 @@ def plan_and_qualify(args):
                 time_s=float(elapsed + t_local), phase=pid, drawing=bool(is_draw), face=face,
                 pose=pose_c.tolist(), tip=tip[:3, 3].tolist(),
                 marker_base=(tip[:3, 3] - 0.12 * tip[:3, 2]).tolist(),
-                world={arm: pts.round(5).tolist() for arm, pts in problem.spheres.world(st).items()},
+                world={arm: pts.round(5).tolist() for arm, pts in problem.spheres.planning_world(st)[0].items()},
             ))
         elapsed += phase_dur
 
@@ -1553,6 +1977,9 @@ def main():
     parser.add_argument('--snapshot-file', type=Path, default=None,
                         help='Optional N100 snapshot JSON to verify and bind exact live 4-arm joints')
     parser.add_argument('--keep-holding', action='store_true')
+    parser.add_argument('--speed-percent', type=float, default=START_PERCENT)
+    parser.add_argument('--audit-workers', type=int, default=None,
+                        help='Worker processes for parallel phase controller audits (default: auto)')
     parser.add_argument('--reuse-from', type=Path, action='append', default=[])
     args = parser.parse_args()
     plan_and_qualify(args)

@@ -449,3 +449,34 @@ def test_program_start_cannot_expand_to_newly_stopped_arm(tmp_path):
     store.check_startup(identifier, "motion", "right_front")
     with pytest.raises(ValueError, match="not included"):
         store.check_startup(identifier, "motion", "right_rear")
+
+
+def test_drawing_speed_and_trust_are_independent_and_bound_to_its_review(tmp_path):
+    from uwa_cell_tasks.motion_review import DRAWING_TASK
+
+    store = ReviewStore(tmp_path)
+    store.area("new", True)
+    old = store.submit("supported-grasp", packet(), {})
+    assert store.status(DRAWING_TASK)["settings"]["speed_percent"] == START_PERCENT
+    store.settings(task=DRAWING_TASK, speed=50., trust=100)
+    assert store.status(TASK)["settings"]["speed_percent"] == START_PERCENT
+    assert store.status(TASK)["settings"]["trust"] == 0
+    assert any(item["id"] == old for item in store.status()["pending"])
+    settings = store.status(DRAWING_TASK)["settings"]
+    assert settings["speed_percent"] == 50. and settings["trust"] == 100
+    drawing = dict(packet(risk="high"), task=DRAWING_TASK, speed_percent=50., explicit_regular_start=True)
+    with pytest.raises(ValueError, match="Speed changed"):
+        store.submit("stale-drawing", dict(drawing, speed_percent=START_PERCENT), {})
+    initial = store.submit("initial-drawing", drawing, {})
+    store.settings(task=DRAWING_TASK, speed=60.)
+    with pytest.raises(ValueError, match="Review already revoked"):
+        store.claim(initial)
+    ticket = store.submit("current-drawing", dict(drawing, speed_percent=60.), {})
+    store.settings(task=TASK, speed=40.)
+    assert [item["id"] for item in store.status()["pending"]] == [ticket]
+    assert not store.claim(ticket)
+    store.decide(ticket, store.export(ticket)["sha256"], "approve")
+    assert store.claim(ticket)
+    with pytest.raises(ValueError, match="Finish the drawing run"):
+        store.settings(task=DRAWING_TASK, speed=65.)
+    assert store.finish(ticket, True) == "done"

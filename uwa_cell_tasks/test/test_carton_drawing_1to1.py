@@ -372,3 +372,91 @@ def test_drawing_force_comparison_is_signed_and_only_flags_changes_above_10_n():
     current['right_front'][0]['payload_kg'] = .4
     with pytest.raises(ValueError, match='payload or TCP changed'):
         compare_windows(windows, weighing, rotations, snapshot)
+
+
+def test_uniform_retime_and_arc_resample_avoid_double_easing():
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import (
+        _arc_length_resample,
+        _phase_holders_stationary,
+        _retime_controller_phase_uniform,
+        interpolated_samples,
+    )
+    from carton_drawing_limits import drawing_envelope, drawing_limits
+    from uwa_cell_description.configuration import joint_names
+    from uwa_cell_motion.common import ROBOT_IDS, config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+    from uwa_cell_tasks.contact_drawing import controller_spline
+    from uwa_cell_tasks.timing import interpolation_peaks
+
+    pkg = REPO.parents[1] / 'setup/tasks/uwa_program_library/5f27325fe0e34423aeacb917502a9553/drawing'
+    proof_path = pkg / 'hardware_0p1/proof.json'
+    if not proof_path.is_file():
+        return
+    draw_ph = json.loads((pkg / 'hardware_0p1/draw_y_max.json').read_bytes())
+    present_ph = json.loads((pkg / 'hardware_0p1/present_z_min.json').read_bytes())
+    assert _phase_holders_stationary(draw_ph) is True
+    assert _phase_holders_stationary(present_ph) is False
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        prob = HardwareProblem(
+            Path(tmp), config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
+            REPO / 'config/hardware_inventory.yaml',
+        )
+        names = [j for a in ROBOT_IDS for j in joint_names(a)]
+        # Same speed: stationary-holder retiming must preserve duration with zero double-easing.
+        lim33 = drawing_limits(33.333333333333336)
+        env33 = drawing_envelope(prob, list(ROBOT_IDS), 33.333333333333336)
+        kept, samples33 = _retime_controller_phase_uniform(
+            draw_ph, names, draw_ph['start'], lim33, env33, retime=False, holder_override=True,
+        )
+        assert abs(kept['duration_s'] - draw_ph['duration_s']) < 1e-9
+        assert len(samples33) >= 100
+
+        # Faster speed (50%): uniformly sped-up curve stays within acceleration & TCP bounds and is faster.
+        lim50 = drawing_limits(50.0)
+        env50 = drawing_envelope(prob, list(ROBOT_IDS), 50.0)
+        fast, _ = _retime_controller_phase_uniform(
+            present_ph, names, present_ph['start'], lim50, env50, retime=True, holder_override=False,
+        )
+        assert fast['duration_s'] < present_ph['duration_s']
+        for arm, tr in fast['trajectories'].items():
+            env50.check_trajectory(arm, tr['points'])
+            assert max(interpolation_peaks(tr, 2)) <= lim50['acceleration_rad_s2'] + 1e-8
+
+        # Arc-length resampling of present_z_min preserves ~69.2 s at 33% instead of ~96.6 s double-easing.
+        pts = present_ph['trajectories']['left_rear']['points']
+        times = np.array([p['time'] for p in pts])
+        vals = np.zeros((len(times), 3, 24))
+        for ai, arm in enumerate(ROBOT_IDS):
+            for ki, key in enumerate(('positions', 'velocities', 'accelerations')):
+                vals[:, ki, ai * 6:(ai + 1) * 6] = [p[key] for p in present_ph['trajectories'][arm]['points']]
+        q_grid, knots = _arc_length_resample(times, vals, target_step=0.015, max_knots=200)
+        t_new, _, _, _ = controller_spline(q_grid, knots, (0.1, 0.2, 2.0), 'present_z_min')
+        assert 60.0 < float(t_new[-1]) <= present_ph['duration_s'] + 1.0
+
+
+def test_exact_min_neighbor_gap_matches_brute_force(tmp_path):
+    import sys
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import _exact_min_neighbor_gap
+    from uwa_cell_description.configuration import joint_names, load_layout
+    from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config
+    from uwa_cell_motion.hardware_model import HardwareProblem
+
+    prob = HardwareProblem(
+        tmp_path / 'hw_gap',
+        config(REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),
+        REPO / 'config/hardware_inventory.yaml',
+    )
+    layout = load_layout()
+    base = {j: float(v) for a in ROBOT_IDS for j, v in zip(joint_names(a), layout['robots'][a]['initial_positions'])}
+    base.update({j: 0.0 for a in ROBOT_IDS for j in prob.names[a][6:]})
+    for shift in (0.0, 0.25, -0.25):
+        st = dict(base)
+        st['left_rear_shoulder_pan_joint'] += shift
+        brute = min(prob.spheres.nearest(prob.spheres.world(st), a, b)['clearance_m'] for a, b in PAIRS)
+        pruned = _exact_min_neighbor_gap(prob.spheres, st, float('inf'), 0.04)
+        assert abs(pruned - brute) < 1e-12

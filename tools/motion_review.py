@@ -28,7 +28,7 @@ def main():
     modes["area"].add_argument("--session", required=True)
     modes["settings"].add_argument("--trust", type=int, choices=(0, 50, 100))
     for name in ("status", "settings"):
-        modes[name].add_argument("--task", default=TASK, help="Task-specific trust setting")
+        modes[name].add_argument("--task", default=TASK, help="Task settings, including the separate speed limit for carton drawing")
     modes["settings"].add_argument("--speed-percent", type=float)
     modes["settings"].add_argument("--series-name")
     modes["settings"].add_argument("--series-min-percent", type=float)

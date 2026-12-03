@@ -15,6 +15,10 @@ try:
 except ModuleNotFoundError:
     from execute_return_home import approval,check_start,follow_loaded,follow_unloaded
 from return_home_model import model_identity
+try:
+    from lightweight_hardware_model import lightweight_hardware_problem
+except ModuleNotFoundError:
+    lightweight_hardware_problem = None
 from uwa_cell_motion.common import config,dump
 from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.hardware_model import HardwareProblem
@@ -27,6 +31,30 @@ ROOT=Path('src/multi_arm_manipulation_UWA')
 
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def read(path):return json.loads(Path(path).read_text())
+
+
+def drawing_review_details(force):
+    summary = 'Turn and draw held carton · empty-gripper dry run'
+    reason = (
+        'Both right arms carry and turn the carton. Left rear traces the three checked drawings with an '
+        'empty gripper, then the carton returns upright and stays held. Confirm that the grasp was '
+        'maintained and both left grippers are empty. Inspect the current held-carton photo and the complete path.'
+    )
+    if force and force.get('exceeded'):
+        labels = {'right_front': 'Right front', 'right_rear': 'Right rear'}
+        readings = ', '.join(
+            f"{labels[arm]} {row['deviation_n']:+.2f} N" for arm, row in force['arms'].items()
+        )
+        summary = 'Static force change · inspect the held carton'
+        reason = (
+            f"Static vertical force change at the same held pose: {readings}. "
+            f"Review threshold: change greater than {force['threshold_n']:g} N on either right arm. "
+            'Check the grip and decide whether to approve the dry run.\n' + reason
+        )
+    elif force and not force.get('comparable'):
+        summary = 'Static force comparison unavailable · inspect the held carton'
+        reason = 'Check the maintained grip in the current photo.\n' + reason
+    return dict(summary=summary, reason=reason, explicit_regular_start=True)
 
 
 def completion_ack(client,arms):
@@ -52,24 +80,37 @@ def run(args):
     def save():dump(path,result)
     save();store=ReviewStore()
     try:
-        status=store.status('carton_supported_grasp')
+        if continuation:
+            from carton_drawing_limits import DRAWING_TASK
+
+        task = DRAWING_TASK if continuation else 'carton_supported_grasp'
+        status=store.status(task)
         if (not status['area_released'] or status['session_id']!=args.session
                 or status['settings']['speed_percent']!=plan['speed_percent']):
             raise ValueError('Work area or task speed changed')
-        p=HardwareProblem(args.plan.parent/'native-model',
+        problem_factory = lightweight_hardware_problem or HardwareProblem
+        p=problem_factory(args.plan.parent/'native-model',
             config(ROOT/'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),ROOT/'config/hardware_inventory.yaml')
         if model_identity(p)!=plan['model_identity']:
             raise ValueError('Native cell model differs from the qualified air trial')
         groups=plan['phases'];selected=sorted({a for g in groups for a in g['arms']})
-        envelope=speed_envelope(p,selected,.1,1/12)
+        if continuation:
+            from carton_drawing_limits import drawing_envelope, drawing_limits
+
+            limits = drawing_limits(plan['speed_percent'])
+            if limits != plan['limits']:
+                raise ValueError('Drawing speed limits differ from the reviewed time histories.')
+            envelope = drawing_envelope(p, selected, plan['speed_percent'])
+        else:
+            envelope = speed_envelope(p, selected, .1, 1 / 12)
         check_boundaries(dict(start=plan['start'],groups=groups),plan['start'],plan['end'],selected)
         for group in groups:
             for arm,trajectory in group['trajectories'].items():envelope.check_trajectory(arm,trajectory['points'])
         # Show the actual new held carton, acquired after the completed lift.
-        photo=entry_photo(args.photo,args.metadata,args.after_lift,time.time())
-        preview=dict(plan['preview'],image=photo)
+        photo=entry_photo(args.photo,args.metadata,args.after_lift,time.time(),entry_state_sha256=args.sha256)
+        preview=dict(plan['preview'],groups=plan['preview'].get('groups',groups),image=photo)
         component=hashlib.sha256((args.sha256+'/'+photo['original_sha256']).encode()).hexdigest()
-        meta=dict(task='carton_supported_grasp',stage='motion',risk='high',
+        meta=dict(task=task,stage='motion',risk='high',
             summary='Carton drawing trial · empty worker gripper',
             reason='Both right arms carry and turn the empty carton. Left front follows the rehearsed house, circle and six virtual drilling cycles with an empty gripper; left rear parks. No physical tool, contact drawing or drilling. The complete hardware sequence and camera-holder obstacle have been checked offline. First real large coupled rotations; the model proof is not a measured synchronization or grip-strength guarantee.',
             arms=selected,components=[component],duration_s=plan['duration_s'],speed_percent=plan['speed_percent'],
@@ -77,11 +118,8 @@ def run(args):
         if continuation:
             if selected != ['left_rear', 'right_front', 'right_rear'] or groups[-1]['phase'] != 'return_box':
                 raise ValueError('Drawing continuation must end upright with both holders and the left-rear worker.')
-            meta.update(
-                summary='Turn and draw held carton · empty-gripper dry run',
-                reason='Both right arms carry and turn the carton. Left rear traces the three checked drawings with an empty gripper, then the carton returns upright and stays held. Confirm that the grasp was maintained and both left grippers are empty. Inspect the current held-carton photo and the complete path.',
-                explicit_regular_start=True,
-            )
+            meta.update(drawing_review_details(plan.get('force_comparison')),
+                        joint_limit_rad_s=limits['joint_rad_s'])
         with approval(store,'carton-air/'+args.plan.parent.name+'/'+args.sha256,meta,preview) as ticket:
             with motion_context():
                 client=MinimalHardwareClient(p,'hardware',selected)

@@ -26,6 +26,7 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 from plan_carton_drawing_1to1 import attach_pen_geometry
+from carton_drawing_limits import drawing_envelope, drawing_limits
 from return_home_model import model_identity
 from uwa_cell_calibration.model import CollisionModel
 from uwa_cell_description.configuration import joint_names, load_layout
@@ -34,7 +35,7 @@ from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.common import ROBOT_IDS, config
 from uwa_cell_motion.hardware_model import HardwareProblem
 from uwa_cell_tasks.motion_review import ReviewStore, START_PERCENT, TASK
-from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, check_boundaries, speed_envelope
+from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, check_boundaries
 from uwa_cell_tasks.scene import append_obstacle_boxes, right_table_mount_obstacles
 
 N100_RUNTIME = '/home/rosmatch/uwa-ur-runtime/minimal-candidates/ros-joint.t7QsG7Bj'
@@ -113,7 +114,11 @@ def verify_hardware_package(package_dir, problem):
 
     selected = list(REQUIRED_ARMS)
     check_boundaries(dict(start=start_state, groups=groups), start_state, end_state, selected)
-    envelope = speed_envelope(problem, selected, 0.1, 1.0 / 12.0)
+    speed = proof.get('speed_percent', START_PERCENT)
+    limits = drawing_limits(speed)
+    if any(not np.isclose(limits[key], proof['limits'][key], atol=1e-12, rtol=0) for key in limits):
+        raise ValueError('Drawing limits differ from the qualified task speed.')
+    envelope = drawing_envelope(problem, selected, speed)
     for group in groups:
         for arm, tr in group['trajectories'].items():
             envelope.check_trajectory(arm, tr['points'])

@@ -1,5 +1,44 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Beschleunigung & Bewegungs-Optimierung für Turn and draw held carton, 03.12.2026
+
+- Vorlauf- und Bewegungsoptimierungen für `carton-turn-draw-v1` umgesetzt ([Arbeitsprotokoll](../../work/carton-drawing-speedup-20261203.md)), ohne `uwa-minimal-protection.service`, `0,1 rad/s`-/`83,33 mm/s`-/`0,2 rad/s²`-Grenzen (33⅓ %) oder die Kraft-Review-Regel (`> 10 N`) zu verändern:
+  - Doppel-S-Curve-Streckung im `adapt_grip=True`- und `retime=True`-Pfad ([`plan_carton_drawing_1to1.py`](tools/plan_carton_drawing_1to1.py)) über `_retime_controller_phase_uniform` (21 Halter-still-Phasen direkt beibehalten/uniform skaliert) und `_arc_length_resample` (`PchipInterpolator` auf den 4 Halter-Drehphasen) behoben. Nominelle Roboter-Fahrzeit am Realgriff `8e5c3d65` sinkt bei **33⅓ %** von **489,911 s auf 353,011 s** (−136,9 s) und bei **50 %** von **482,640 s auf 284,675 s** (−198,0 s) bei `max_closure_mm = 0,00120`, `max_pen_mm = 0,00000` und `min_gap_mm = 130,421`.
+  - Redundanten initialen MoveIt-Aufbau durch `lightweight_hardware_problem` ersetzt, `SphereModel.planning_world()` + exakt abrundenden AABB-Vorfilter in Audit/Distanzen sowie Bisektion in `_plan_worker_route` genutzt, und das 28-Phasen-Audit per `ProcessPoolExecutor` (`spawn`, bis zu 8 Worker) parallelisiert: Offline-Planung im Modus `adapted` sinkt von **219,85 s auf 52,03 s** (`wall_s = 49,74 s`), im `demo`-Lauf von **180,02 s auf 54,61 s**.
+  - [`build_carton_drawing_dispatch.py`](tools/build_carton_drawing_dispatch.py), [`execute_carton_air_demo.py`](tools/execute_carton_air_demo.py), [`stage_carton_drawing_continuation.py`](tools/stage_carton_drawing_continuation.py) und [`run_carton_drawing_continuation.py`](tools/run_carton_drawing_continuation.py): Dispatch auf `lightweight_hardware_problem` (`MoveItLoads=0`, **3,67 s**, `plan.json` **11,58 MB** statt 35,62 MB durch Entfernung doppelter `preview['groups']`), N100-Start ohne MoveIt + mit auf ROSmini vorab skaliertem `entry-display.jpg` (**2,37 s** Prüfzeit im Offline-Check statt 23,6 s am N100), parallele Vorlauf-Schritte (`observe`+`drawing_status`, Planung+`force_check`+OAK4-Aufnahme, `dispatch`+`mkdir`, gebündelter Helper-Upload).
+- Gezielte Tests (`test_carton_drawing_1to1.py`, `test_carton_drawing_operator_review.py`, `test_carton_air_demo.py`, `test_motion_review_gui.py`): **49 bestanden, 0 fehlgeschlagen** (35,67 s). Keine Hardware-/Kamerabewegung ausgelöst.
+
+## Eigenes Trust und Speed limit für den Karton-Trockenlauf, 03.12.2026
+
+- **UWA Robot Power → Motion review → Task settings → Turn and draw held
+  carton** mit eigenem Trust und eigenem Tempo. Neue Aufgabe startet bei
+  Unsure und 33⅓ %. Der bestehende Kartongriff bleibt bei seinen bisherigen
+  Werten. Tempoänderungen binden die Controllerzeiten und die neue
+  Qualifikation, high-risk Motion Review bleibt ausdrücklich erforderlich.
+- Versioniertes N100-Review-Overlay `drawing-settings.uZIS2JKi`, lokale
+  Oberfläche neu geladen, Port 39147. Auf N100 beide Einstellungen
+  getrennt lesend bestätigt. 21 gezielte Tests einschließlich UI-Klicks
+  im Mock und getrennter Speicherung bestanden.
+- Offline-Prüfung bei 50 % am archivierten Realgriff `8e5c3d65` bestand
+  alle 28 Phasen bei 0,15 rad/s und 125 mm/s Obergrenze, 482,640 s
+  nominal und 130,421 mm kleinstem Nachbararmabstand. Kein realer Wert
+  erhöht. [Arbeitsprotokoll](../../work/carton-drawing-task-settings-20261203.md)
+
+## Bedienerentscheid bei auffälliger Kraft, 03.12.2026
+
+- Nutzerentscheidung für den Karton-Zeichentrockenlauf. Auffällige
+  Aufgabenbefunde in Motion Review zur Entscheidung vorlegen. Bei
+  einer statischen Kraftänderung über 10 N je Arm hebt die Anfrage
+  beide Abweichungen und die Grenze zusammen mit Kartonbild und
+  vollständiger Bahn hervor. Der Bediener kann freigeben, ablehnen
+  oder Neuplanung verlangen.
+- Der laufende erste reale Trockenlauf `8e5c3d65` wurde nach ausdrücklicher
+  Freigabe unverändert bis zum Abschluss um 15:46:02 AWST ausgeführt.
+  28 von 28 Phasen bestätigt, keine Fingerkommandos. Programm meldete
+  Karton aufrecht und weiter gehalten. Die neue Review-Regel danach
+  übernommen und auf Program-Library-Port 39147 geprüft. 43 Tests
+  bestanden. [Arbeitsprotokoll](../../work/carton-drawing-operator-review-20261203.md)
+
 ## Kraftbewertung beim Karton-Zeichentrockenlauf, 03.12.2026
 
 - Nutzer bestätigt beidseitigen Greiferkontakt und passende Lastverteilung.

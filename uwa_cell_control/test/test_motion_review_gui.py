@@ -112,3 +112,43 @@ def test_mock_contact_photo_decision_and_quit(tmp_path, monkeypatch):
     finally:
         if window.isVisible():
             window.finish_quit()
+
+
+def test_drawing_controls_apply_speed_and_trust_to_the_selected_task(tmp_path):
+    from uwa_cell_tasks.motion_review import DRAWING_TASK, TASK
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    window = Window(review_mock=tmp_path)
+    window.show()
+    panel = window.review
+    store = ReviewStore(tmp_path)
+
+    def wait(condition):
+        deadline = time.monotonic() + 5.
+        while not condition() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        assert condition(), panel.feedback.text()
+
+    try:
+        wait(lambda: panel.status is not None)
+        panel.speed.setValue(120)
+        assert panel.save_speed.isEnabled()
+        panel.task.setCurrentIndex(panel.task.findData(DRAWING_TASK))
+        assert not panel.save_speed.isEnabled()
+        wait(lambda: panel.status['settings']['task'] == DRAWING_TASK)
+        panel.speed.setValue(150)
+        panel.save_speed.click()
+        wait(lambda: panel.status['settings']['speed_percent'] == 50.)
+        panel.trust.setValue(2)
+        panel.save_trust.click()
+        wait(lambda: panel.status['settings']['trust'] == 100)
+        assert store.status(TASK)['settings']['speed_percent'] == START_PERCENT
+        assert store.status(TASK)['settings']['trust'] == 0
+        panel.task.setCurrentIndex(panel.task.findData(TASK))
+        wait(lambda: panel.status['settings']['task'] == TASK)
+        assert panel.speed.value() == 100
+        assert panel.trust.value() == 0
+    finally:
+        window.finish_quit()
+        app.processEvents()

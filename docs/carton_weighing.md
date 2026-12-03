@@ -63,9 +63,10 @@ Greiferaktion aus dem Messergebnis ableiten. Nach einem Messfehler wird ein
 bereits abgeschlossener Hub nicht wiederholt; fehlende Messung klar melden.
 
 Für **Turn and draw held carton** ist `INCONCLUSIVE` eine Messdiagnose.
-Der Trockenlauf verlangt vor der Motion Review eine Kraftklärung erst bei
-einer Änderung von mehr als 10 N an einem rechten Arm zwischen den
-statischen Fenstern an derselben gehaltenen Pose. Die beobachtete
+Bei einer Änderung von mehr als 10 N an einem rechten Arm zwischen den
+statischen Fenstern an derselben gehaltenen Pose zeigt **Motion Review**
+die gemessenen Abweichungen und das aktuelle Kartonbild. Der Bediener
+entscheidet über die geprüfte Bahn. Die beobachtete
 Kurzzeitstreuung und die vom Hersteller angegebene Genauigkeit bleiben
 getrennte Werte.
 

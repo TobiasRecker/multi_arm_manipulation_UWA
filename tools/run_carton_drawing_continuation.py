@@ -2,17 +2,20 @@
 """Continue a completed Supported carton grasp into the three-face drawing program."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
 from datetime import datetime
 from pathlib import Path
 import sys
 
 from return_home_request import RUN_ID, recorded_carton
 from run_carton_program import (
-    Progress, WORKSPACE, load_json, logged_command, offline_tool, selected_runtime,
+    Progress, WORKSPACE, load_json, logged_command, n100, offline_tool, selected_runtime,
 )
 from run_return_home import observe, write
 
 PROGRAM = 'carton-turn-draw-v1'
+DRAWING_TASK = 'carton_drawing_continuation'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-1to1-20261201'
 RECORDED_REFERENCE = REFERENCE / 'bound_e009a722'
 
@@ -81,7 +84,7 @@ def catalog(runs, live):
                 stages=[
                     dict(id='snapshot', title='Read the held carton start', description='Match the current right-arm joints to the latest completed grasp and read all four arm positions.'),
                     dict(id='planning', title='Find the entry point', description='Try the saved standoff before the first stroke. Check the approach and the full remaining path, or plan it with the current grip.'),
-                    dict(id='force_check', title='Compare the held force', description='Compare finite static samples at the same pose. A change greater than 10 N on either right arm needs inspection.'),
+                    dict(id='force_check', title='Compare the held force', description='Compare finite static samples at the same pose. A change greater than 10 N on either right arm is highlighted in Motion Review.'),
                     dict(id='drawing_review', title='Review the dry run', description='Inspect the carton photo and the complete path in UWA Robot Power.'),
                     dict(id='drawing', title='Turn, trace and hold', description='Left rear traces the circles and house with an empty gripper. Both right arms return the carton upright and keep holding.'),
                 ])
@@ -93,6 +96,12 @@ def references(runs):
     return [*(p.parents[1] for p in recent), RECORDED_REFERENCE, REFERENCE]
 
 
+def drawing_status(out):
+    raw = logged_command(n100('exec bash "$PWD/review.sh" status --task "$1" --json', DRAWING_TASK),
+                         out / 'drawing-settings.log', 15, separate_stdout=True)
+    return json.loads(raw)
+
+
 def run(args, progress):
     out = progress.output
     progress.update('snapshot', 'Binding the completed two-arm carton lift.')
@@ -102,37 +111,68 @@ def run(args, progress):
         if selected_runtime() is None:
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
         validate_request(load_json(args.request) if args.request else None)
-        snapshot, status = observe(out)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            obs_future = pool.submit(observe, out)
+            status_future = pool.submit(drawing_status, out)
+            snapshot, _ = obs_future.result()
+            status = status_future.result()
         write(out / 'n100-snapshot.json', snapshot)
-        planner_args += ['--snapshot-file', out / 'n100-snapshot.json']
+        planner_args += ['--snapshot-file', out / 'n100-snapshot.json',
+                         '--speed-percent', status['settings']['speed_percent']]
         if args.mode == 'live' and not status['area_released']:
             raise ValueError('Release the work area before requesting the drawing dry run.')
     for reference in references(args.runs):
         planner_args += ['--reuse-from', reference]
     progress.update('planning', f'Checking the drawing sequence from grasp {source.name[:8]}.')
-    logged_command(offline_tool('plan_carton_drawing_1to1.py', *planner_args), out / 'drawing-plan.log', 1500)
+    if args.mode == 'live':
+        import carton_drawing_force
+        import stage_carton_drawing_continuation
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            plan_future = pool.submit(
+                logged_command, offline_tool('plan_carton_drawing_1to1.py', *planner_args),
+                out / 'drawing-plan.log', 1500,
+            )
+            force_future = pool.submit(carton_drawing_force.check_static_force, out, source, report, snapshot)
+            photo_future = (
+                pool.submit(stage_carton_drawing_continuation.capture_review_photo, out, source)
+                if (source / 'camera-session.json').is_file() else None
+            )
+            try:
+                plan_future.result()
+            finally:
+                # Drain background hardware/camera tasks cleanly before propagating any error.
+                for fut in (photo_future, force_future):
+                    if fut is not None:
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+            force_result = force_future.result()
+            photo_capture = photo_future.result() if photo_future is not None else None
+    else:
+        logged_command(offline_tool('plan_carton_drawing_1to1.py', *planner_args), out / 'drawing-plan.log', 1500)
+
     proof = load_json(out / 'drawing/hardware_0p1/proof.json')
     result = dict(grasp_run=source.name, **proof['continuation'], phases=len(proof['phases']),
                   duration_s=proof['total_duration_s'], min_neighbor_gap_mm=1000 * proof['minimum_neighbor_gap_m'],
                   artifacts=dict(drawing_preview='drawing/viewer.html', drawing_proof='drawing/hardware_0p1/proof.json'))
+    if 'speed_percent' in proof:
+        result['speed_percent'] = proof['speed_percent']
     summary = {
+        'retimed': 'Checked the saved drawing geometry with new timing at the selected task speed.',
         'reused': f"Reused {result.get('reused_phases', 0)} checked phases from the first drawing standoff.",
         'adapted': 'Preserved the saved carton and drawing path with new controller curves for the held grip.',
         'replanned': 'Replanned the full drawing sequence for the held grip.',
     }[result['kind']]
     if args.mode != 'live':
         return result, summary
-    from carton_drawing_force import check_static_force
-    from stage_carton_drawing_continuation import stage_and_run
 
     progress.update('force_check', 'Comparing the static force at the same held pose.', result=result)
-    force = check_static_force(out, source, report, snapshot)
-    if force['exceeded']:
-        detail = ', '.join(f"{arm}: {force['arms'][arm]['deviation_n']:+.2f} N" for arm in force['exceeded'])
-        raise ValueError(f"Static force changed by more than {force['threshold_n']:g} N. Inspect the held carton before requesting Motion Review. {detail}")
-    result['force_comparison'] = force
+    result['force_comparison'] = force_result
 
-    execution = stage_and_run(progress, result, source, status)
+    stage_kwargs = {'pre_captured': photo_capture} if photo_capture is not None else {}
+    execution = stage_carton_drawing_continuation.stage_and_run(progress, result, source, status, **stage_kwargs)
     return dict(result, execution=execution), 'Dry run completed. Both right arms keep holding the carton upright.'
 
 

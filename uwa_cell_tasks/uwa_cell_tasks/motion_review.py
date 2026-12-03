@@ -11,7 +11,8 @@ import time
 import uuid
 
 TASK = "carton_supported_grasp"
-SUPPORTED_TASKS = {TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
+DRAWING_TASK = "carton_drawing_continuation"
+SUPPORTED_TASKS = {TASK, DRAWING_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
 START_PERCENT = 100 / 3
 RISKS = {"low": 1, "medium": 2, "high": 3}
 TRUST = {0: 0, 50: 1, 100: 2}
@@ -43,6 +44,12 @@ def percent(value):
 
 def caps(value):
     return .3 * (percent(value) / 100), .25 * (percent(value) / 100)
+
+
+def task_speed(state, task):
+    if task == DRAWING_TASK:
+        return state.get("drawing_speed_percent", START_PERCENT)
+    return state["speed_percent"]
 
 
 class ReviewStore:
@@ -109,10 +116,11 @@ class ReviewStore:
         db.execute("UPDATE control SET data=? WHERE id=1", (encoded(value),))
 
     @staticmethod
-    def _invalidate(db, reason):
+    def _invalidate(db, reason, clause="", parameters=()):
         db.execute("UPDATE tickets SET invalid=1, reason=?, changed=?, "
                    "status=CASE WHEN status='running' THEN 'running' ELSE 'revoked' END "
-                   "WHERE status IN ('pending','approved','running')", (reason, time.time()))
+                   "WHERE status IN ('pending','approved','running')" + clause,
+                   (reason, time.time(), *parameters))
 
     def area(self, session, release):
         with self.write() as db:
@@ -137,9 +145,16 @@ class ReviewStore:
                  end_series=False, agent_series=None):
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", task):
             raise ValueError("Invalid task name")
+        drawing = task == DRAWING_TASK
+        if drawing and (series_name is not None or series_min is not None or end_series or agent_series is not None):
+            raise ValueError("Drawing speed is set by the operator.")
         with self.write() as db:
             state = self._control(db)
-            old_speed = state["speed_percent"]
+            if drawing and (speed is not None or trust is not None) and db.execute(
+                    "SELECT 1 FROM tickets WHERE status='running' AND json_extract(meta,'$.task')=?",
+                    (DRAWING_TASK,)).fetchone():
+                raise ValueError("Finish the drawing run before changing its task settings.")
+            old_speed = task_speed(state, task)
             old_trust = state["task_trust"].get(task, 0)
             if agent_series is not None:
                 series = state["series"]
@@ -152,7 +167,7 @@ class ReviewStore:
                     raise ValueError("Choose a configured task trust level")
                 state["task_trust"][task] = trust
             if speed is not None:
-                state["speed_percent"] = percent(speed)
+                state["drawing_speed_percent" if drawing else "speed_percent"] = percent(speed)
             if (series_min is None) != (series_name is None):
                 raise ValueError("Both series name and minimum speed are required")
             if series_name is not None:
@@ -162,13 +177,12 @@ class ReviewStore:
                 state["series"] = dict(name=series_name.strip(), min_percent=percent(series_min))
             if end_series:
                 state["series"] = None
-            if state["speed_percent"] != old_speed:
-                self._invalidate(db, "Speed or task trust changed; reassess the plan")
-            elif trust is not None and trust < old_trust:
-                db.execute("UPDATE tickets SET invalid=1,reason='Task trust reduced',changed=?, "
-                           "status=CASE WHEN status='running' THEN 'running' ELSE 'revoked' END "
-                           "WHERE status IN ('pending','approved','running') AND json_extract(meta,'$.task')=?",
-                           (time.time(), task))
+            if task_speed(state, task) != old_speed:
+                scope = " AND json_extract(meta,'$.task') "
+                scope += "=?" if drawing else "!=?"
+                self._invalidate(db, "Speed changed; reassess the plan", scope, (DRAWING_TASK,))
+            if trust is not None and trust < old_trust:
+                self._invalidate(db, "Task trust reduced", " AND json_extract(meta,'$.task')=?", (task,))
             self._save(db, state)
 
     def submit(self, operation, meta, preview):
@@ -183,7 +197,7 @@ class ReviewStore:
         sha = digest(encoded([operation, meta, digest(content.encode())]).encode())
         with self.write() as db:
             state = self._control(db)
-            if meta["speed_percent"] != state["speed_percent"]:
+            if meta["speed_percent"] != task_speed(state, meta["task"]):
                 raise ValueError("Speed changed since preparation; generate a new revision")
             if meta.get("scene_session") and state["session_id"] != meta["scene_session"]:
                 raise ValueError("Work area changed since capture; refresh the scene and plan")
@@ -210,7 +224,7 @@ class ReviewStore:
     @staticmethod
     def _eligible(state, row, meta):
         return (state["session_id"] and state["session_id"] == row["session"] and not row["invalid"]
-                and state["speed_percent"] == meta["speed_percent"])
+                and task_speed(state, meta["task"]) == meta["speed_percent"])
 
     def decide(self, identifier, sha, decision):
         actions = {"approve": "approved", "reject": "rejected", "replan": "replan"}
@@ -308,8 +322,8 @@ class ReviewStore:
                            decision_reason=r["reason"], decided_by=r["actor"]) for r in rows]
             history = [dict(r) for r in db.execute("SELECT id,status,reason,actor FROM tickets "
                        "WHERE status NOT IN ('pending','approved','running') ORDER BY changed DESC LIMIT 8")]
-        return dict(settings=dict(task=task, trust=state["task_trust"].get(task, 0), speed_percent=state["speed_percent"],
-                                  series=state["series"]), session_id=state["session_id"],
+        return dict(settings=dict(task=task, trust=state["task_trust"].get(task, 0), speed_percent=task_speed(state, task),
+                                  series=None if task == DRAWING_TASK else state["series"]), session_id=state["session_id"],
                     area_released=bool(state["session_id"]), area_released_at=state.get("area_released_at"),
                     pending=active, history=history)
 

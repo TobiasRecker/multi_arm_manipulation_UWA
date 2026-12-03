@@ -16,9 +16,18 @@
 - Nutzerkorrektur 03.12.2026 für den Karton-Zeichentrockenlauf. Bestätigter
   Greiferkontakt und passende Lastverteilung bleiben als Bedienerbeobachtung
   dokumentiert. `INCONCLUSIVE` aus der Wägung ist eine Diagnose. Für eine
-  Kraftklärung vor der Motion Review zählt erst eine Änderung von mehr als
+  Kraftmeldung in Motion Review zählt erst eine Änderung von mehr als
   10 N pro rechtem Arm zwischen endlichen statischen Kraftfenstern bei
-  gleicher Haltepose, TCP- und Payload-Einstellung. Kein Laufzeitwächter.
+  gleicher Haltepose, TCP- und Payload-Einstellung. Auffällige
+  Aufgabenmessungen dem Bediener mit Messwert, Bild und geprüfter Bahn
+  zur Entscheidung vorlegen. Kein Abbruch allein aufgrund eines Verdachts,
+  kein Laufzeitwächter.
+- Nutzerauftrag 03.12.2026. In **UWA Robot Power → Motion review → Task
+  settings** hat **Turn and draw held carton** eigene Werte für Trust und
+  Speed limit. Auslieferungswert 33⅓ % (0,1 rad/s, 83,33 mm/s). Der Bediener
+  stellt höhere Werte selbst ein. Das gewählte Tempo bindet neue
+  Controllerzeiten, Offline-Nachweis und konkrete Motion Review zusammen.
+  Die Auftragseinstufung bleibt high und verlangt die Bedienerfreigabe.
 
 ## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
 

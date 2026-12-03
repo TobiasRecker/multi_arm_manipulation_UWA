@@ -791,6 +791,7 @@ function updateStatus() {
     const method = {
       reused: `${result.reused_phases} phases reused`,
       adapted: "Saved geometry adapted to the held grip",
+      retimed: "Saved geometry timed for the selected speed",
       replanned: "Replanned for the held grip",
     }[result.kind];
     next.push(element("p", "", `${method} · ${result.phases} phases · ${result.duration_s.toFixed(1)} s nominal · ${result.min_neighbor_gap_mm.toFixed(1)} mm minimum neighbour gap`));

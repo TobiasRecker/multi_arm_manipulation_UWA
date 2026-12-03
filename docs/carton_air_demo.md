@@ -29,10 +29,24 @@ Die Wägeanzeige `INCONCLUSIVE` bleibt als Messdiagnose sichtbar. Der
 Trockenlauf vergleicht vor der Motion Review einmal die vertikalen
 Kraftmediane am gehaltenen Karton mit denen nach dem abgeschlossenen Hub.
 Für den Vergleich müssen Gelenkstellung, TCP und Payload zusammenpassen.
-Erst eine Kraftänderung im Betrag **über 10 N** an einem rechten Arm
-fordert eine Klärung. Der Ablauf erfasst keine Kraftüberwachung während
-der Fahrt. Bei fehlendem vergleichbarem Messfenster gilt die aktuelle
-Griff- und Bahnprüfung in Motion Review.
+Eine Kraftänderung im Betrag **über 10 N** an einem rechten Arm wird
+in **Motion Review** mit den Abweichungen beider Halter, aktuellem Foto
+und geprüfter Bahn hervorgehoben. Der Bediener entscheidet dort über
+Freigabe, Ablehnung oder Neuplanung. Bei fehlendem vergleichbarem
+Messfenster zeigt Motion Review den Hinweis zur Sichtprüfung.
+Die Kraftmessung endet vor der Fahrt.
+
+### Trust und Speed limit
+
+In **UWA Robot Power → Motion review → Task settings** **Turn and draw held
+carton** auswählen. **Apply trust** und **Apply speed** speichern die Werte
+für diese Aufgabe. Mit 33⅓ % gelten 0,1 rad/s je Gelenk und 83,33 mm/s am
+Werkzeug. 50 % entsprechen 0,15 rad/s und 125 mm/s. Der offline berechnete
+Ablauf verwendet die eingestellten Obergrenzen und höchstens 0,2 rad/s²
+Gelenkbeschleunigung. Alle tragenden Arme erhalten die gemeinsamen
+Phasenzeiten. Eine Tempoänderung erfordert eine neu geprüfte Bahn mit
+aktueller Motion Review. Auch bei **Confident** erfordert der als high
+eingestufte reale Trockenlauf eine ausdrückliche Freigabe.
 
 ## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten, 01.12.2026)
 

@@ -141,10 +141,11 @@ class ReviewPanel(QtWidgets.QWidget):
         grid = QtWidgets.QGridLayout(settings)
         self.task = QtWidgets.QComboBox()
         self.task.addItem('Supported carton grasp', 'carton_supported_grasp')
+        self.task.addItem('Turn and draw held carton', 'carton_drawing_continuation')
         self.task.addItem('Pick pen from holder', 'pen_holder_grasp')
         self.task.addItem('Return to Home', 'return_to_home')
-        self.task.setAccessibleName('Task for trust setting')
-        self.task.currentIndexChanged.connect(self.refresh)
+        self.task.setAccessibleName('Task for trust and speed settings')
+        self.task.currentIndexChanged.connect(self.task_changed)
         grid.addWidget(self.task, 0, 1, 1, 2)
         self.trust = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         self.trust.setRange(0, 2)
@@ -168,7 +169,8 @@ class ReviewPanel(QtWidgets.QWidget):
         self.speed_value = plain()
         self.speed.valueChanged.connect(self.change_speed)
         self.save_speed = QtWidgets.QPushButton('Apply speed')
-        self.save_speed.clicked.connect(lambda: self.command(['settings', '--speed-percent', str(self.speed_draft)]))
+        self.save_speed.clicked.connect(lambda: self.command(
+            ['settings', '--task', self.task.currentData(), '--speed-percent', str(self.speed_draft)]))
         grid.addWidget(plain('Speed limit'), 3, 0)
         grid.addWidget(self.speed, 3, 1)
         grid.addWidget(self.speed_value, 4, 1)
@@ -201,7 +203,10 @@ class ReviewPanel(QtWidgets.QWidget):
         trust_current = connected and self.status['settings'].get('task') == self.task.currentData()
         self.trust.setEnabled(bool(enabled and trust_current))
         self.save_trust.setEnabled(bool(enabled and trust_current))
-        self.save_speed.setEnabled(bool(enabled and self.speed_draft is not None))
+        self.speed.setEnabled(bool(enabled and trust_current))
+        self.save_speed.setEnabled(bool(enabled and trust_current and self.speed_draft is not None))
+        self.series_button.setEnabled(bool(enabled and trust_current
+                                           and self.task.currentData() != 'carton_drawing_continuation'))
         self.area_button.setEnabled(bool((self.active_session or enabled) and not self.revoking))
         self.series_button.setEnabled(bool(enabled and self.status['area_released']))
         self.preview.setEnabled(bool(self.export and self.export['preview'].get('robot_description')
@@ -214,6 +219,11 @@ class ReviewPanel(QtWidgets.QWidget):
                 if self.item and self.item.get('stage') == 'contact':
                     allowed = allowed and not self.photo.isNull()
             button.setEnabled(bool(allowed))
+
+    def task_changed(self):
+        self.speed_draft = None
+        self.controls()
+        self.refresh()
 
     def change_speed(self, value):
         self.speed_draft = value / 3
@@ -366,14 +376,18 @@ class ReviewPanel(QtWidgets.QWidget):
                 settings['task'] != previous.get('task') or settings['trust'] != previous.get('trust')):
             self.trust.setValue((0, 50, 100).index(settings['trust']))
             self.trust_value.setText(TRUST[self.trust.value()])
-        if settings['speed_percent'] != previous.get('speed_percent'):
+        if settings['task'] == self.task.currentData() and (
+                settings['task'] != previous.get('task') or settings['speed_percent'] != previous.get('speed_percent')):
             with QtCore.QSignalBlocker(self.speed):
                 self.speed.setValue(round(3*settings['speed_percent']))
             self.speed_draft = None
             self.speed_value.setText(speed_text(settings['speed_percent']))
         series = settings.get('series')
-        self.series.setText(f"Test series · {series['name']} · minimum {series['min_percent']:g}%"
-                            if series else 'Agent speed reductions require your consent.')
+        if settings['task'] == 'carton_drawing_continuation':
+            self.series.setText('Drawing settings · High-risk dry runs require explicit Motion Review.')
+        else:
+            self.series.setText(f"Test series · {series['name']} · minimum {series['min_percent']:g}%"
+                                if series else 'Agent speed reductions require your consent.')
         self.series_button.setText('End test series' if series else 'Authorize test series…')
         fresh = [item for item in items if item['status'] == 'pending' and item['id'] not in self.unseen and self.awaiting_operator(item)]
         self.unseen = {item['id'] for item in items if self.awaiting_operator(item)}
