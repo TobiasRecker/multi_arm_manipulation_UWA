@@ -61,10 +61,10 @@ def demo_grasp(runs):
 
 def catalog(runs, live):
     try:
-        source, report = current_grasp(runs)
-        blocker = None if load_plausible(report) else 'Planning is available. The dry run needs plausible load on both right arms.'
+        source, _ = current_grasp(runs)
+        blocker = None
     except (OSError, ValueError, TypeError, KeyError) as error:
-        source = report = None
+        source = None
         blocker = str(error)
     try:
         demo_grasp(runs)
@@ -75,20 +75,16 @@ def catalog(runs, live):
                 description='Continue a completed Supported carton grasp, turn the carton and follow the checked three-face drawing sequence.',
                 object='Held avocado carton', arms=['Right front', 'Right rear', 'Left rear'],
                 demo_available=demo, plan_available=bool(live and source),
-                live_available=bool(live and source and load_plausible(report)),
+                live_available=bool(live and source),
                 live_blocker=(blocker if live else 'Open the N100-enabled UWA Robot Power Library.'),
                 grasp_run=source.name if source else None,
                 stages=[
                     dict(id='snapshot', title='Read the held carton start', description='Match the current right-arm joints to the latest completed grasp and read all four arm positions.'),
                     dict(id='planning', title='Find the entry point', description='Try the saved standoff before the first stroke. Check the approach and the full remaining path, or plan it with the current grip.'),
+                    dict(id='force_check', title='Compare the held force', description='Compare finite static samples at the same pose. A change greater than 10 N on either right arm needs inspection.'),
                     dict(id='drawing_review', title='Review the dry run', description='Inspect the carton photo and the complete path in UWA Robot Power.'),
                     dict(id='drawing', title='Turn, trace and hold', description='Left rear traces the circles and house with an empty gripper. Both right arms return the carton upright and keep holding.'),
                 ])
-
-
-def load_plausible(report):
-    return (report.get('measurement_available') is True
-            and (report.get('weighing') or {}).get('assessment') == 'BOTH_ARMS_LOAD_PLAUSIBLE')
 
 
 def references(runs):
@@ -109,8 +105,8 @@ def run(args, progress):
         snapshot, status = observe(out)
         write(out / 'n100-snapshot.json', snapshot)
         planner_args += ['--snapshot-file', out / 'n100-snapshot.json']
-        if args.mode == 'live' and (not status['area_released'] or not load_plausible(report)):
-            raise ValueError('Release the work area and use a completed grasp with plausible load on both arms.')
+        if args.mode == 'live' and not status['area_released']:
+            raise ValueError('Release the work area before requesting the drawing dry run.')
     for reference in references(args.runs):
         planner_args += ['--reuse-from', reference]
     progress.update('planning', f'Checking the drawing sequence from grasp {source.name[:8]}.')
@@ -126,7 +122,15 @@ def run(args, progress):
     }[result['kind']]
     if args.mode != 'live':
         return result, summary
+    from carton_drawing_force import check_static_force
     from stage_carton_drawing_continuation import stage_and_run
+
+    progress.update('force_check', 'Comparing the static force at the same held pose.', result=result)
+    force = check_static_force(out, source, report, snapshot)
+    if force['exceeded']:
+        detail = ', '.join(f"{arm}: {force['arms'][arm]['deviation_n']:+.2f} N" for arm in force['exceeded'])
+        raise ValueError(f"Static force changed by more than {force['threshold_n']:g} N. Inspect the held carton before requesting Motion Review. {detail}")
+    result['force_comparison'] = force
 
     execution = stage_and_run(progress, result, source, status)
     return dict(result, execution=execution), 'Dry run completed. Both right arms keep holding the carton upright.'

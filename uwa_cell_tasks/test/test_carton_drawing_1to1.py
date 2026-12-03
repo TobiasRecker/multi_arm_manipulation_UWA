@@ -285,7 +285,7 @@ def test_continuation_uses_latest_held_grasp_and_invalidates_after_other_motion(
     import pytest
 
     sys.path.insert(0, str(REPO / 'tools'))
-    from run_carton_drawing_continuation import PROGRAM, current_grasp, validate_request
+    from run_carton_drawing_continuation import PROGRAM, catalog, current_grasp, validate_request
 
     def record(value, program, mode):
         directory = tmp_path / (f'{value:032x}')
@@ -296,11 +296,13 @@ def test_continuation_uses_latest_held_grasp_and_invalidates_after_other_motion(
 
     grasp = record(1, 'carton-supported-v1', 'live')
     (grasp / 'progress.json').write_text(json.dumps(dict(phase='done', result={})))
-    report = dict(success=True, phase='CARTON_LIFTED_AND_WEIGHED', closing_control_result_success=True)
+    report = dict(success=True, phase='CARTON_LIFTED_AND_WEIGHED', closing_control_result_success=True,
+                  measurement_available=True, weighing=dict(assessment='INCONCLUSIVE'))
     (grasp / 'n100-contact-workflow.json').write_text(json.dumps(report))
     record(2, 'oak4-camera-calibration-v1', 'calibrate')
     planning = record(3, PROGRAM, 'live')
     assert current_grasp(tmp_path) == (grasp, report)
+    assert catalog(tmp_path, live=True)['live_available'] is True
     (planning / 'motion-may-have-run').touch()
     with pytest.raises(ValueError, match='Finish Supported carton grasp'):
         current_grasp(tmp_path)
@@ -343,3 +345,30 @@ def test_continuation_reference_keeps_full_three_face_suffix_and_controller_grid
     raw['trajectories']['right_front']['points'][0]['velocities'][0] = .001
     with pytest.raises(ValueError, match='boundaries must be at rest'):
         phase_controller_arrays(raw, names)
+
+
+def test_drawing_force_comparison_is_signed_and_only_flags_changes_above_10_n():
+    import sys
+    import pytest
+
+    sys.path.insert(0, str(REPO / 'tools'))
+    from carton_drawing_force import HOLDERS, compare_windows
+
+    def samples(force):
+        return [dict(q=[0.] * 6, wrench_base=[0., 0., -force, 0., 0., 0.],
+                     payload_kg=.3, payload_cog=[0.] * 3, tcp_offset=[0.] * 6)
+                for _ in range(3)]
+
+    rotations = {arm: np.eye(3) for arm in HOLDERS}
+    snapshot = dict(arms={arm: dict(samples=[dict(actual_q=[0.] * 6)]) for arm in HOLDERS})
+    weighing = dict(arms={arm: dict(lifted=dict(downward_median_n=0.)) for arm in HOLDERS})
+    current = dict(right_front=samples(10.), right_rear=samples(-.48))
+    windows = dict(recorded=dict(arms={arm: samples(0.) for arm in HOLDERS}), current=dict(arms=current))
+    assert compare_windows(windows, weighing, rotations, snapshot)['exceeded'] == []
+    current['right_front'] = samples(10.01)
+    current['right_rear'] = samples(-10.01)
+    result = compare_windows(windows, weighing, rotations, snapshot)
+    assert result['exceeded'] == list(HOLDERS)
+    current['right_front'][0]['payload_kg'] = .4
+    with pytest.raises(ValueError, match='payload or TCP changed'):
+        compare_windows(windows, weighing, rotations, snapshot)

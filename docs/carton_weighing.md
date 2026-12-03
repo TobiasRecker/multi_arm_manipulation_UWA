@@ -62,6 +62,13 @@ Pads oder vollständiger Freiheit von Fremdkontakt. Keine globale Pause oder
 Greiferaktion aus dem Messergebnis ableiten. Nach einem Messfehler wird ein
 bereits abgeschlossener Hub nicht wiederholt; fehlende Messung klar melden.
 
+Für **Turn and draw held carton** ist `INCONCLUSIVE` eine Messdiagnose.
+Der Trockenlauf verlangt vor der Motion Review eine Kraftklärung erst bei
+einer Änderung von mehr als 10 N an einem rechten Arm zwischen den
+statischen Fenstern an derselben gehaltenen Pose. Die beobachtete
+Kurzzeitstreuung und die vom Hersteller angegebene Genauigkeit bleiben
+getrennte Werte.
+
 UR nennt für UR5e±4N Kraftgenauigkeit je Sensor. Eine gespeicherte Referenz
 kann konstante Offsets reduzieren, belegt aber keine genaue Waage. Die
 angegebene5–95%-Messstreuung und das daraus abgeleitete empirische Masseband

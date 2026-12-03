@@ -25,6 +25,15 @@ drehen den Karton anschließend aufrecht und halten ihn in der Arbeitslage.
 Keine Greiferaktion gehört zu dieser Folge. Die Erprobung mit echtem Stift
 und Oberflächenkontakt ist noch offen.
 
+Die Wägeanzeige `INCONCLUSIVE` bleibt als Messdiagnose sichtbar. Der
+Trockenlauf vergleicht vor der Motion Review einmal die vertikalen
+Kraftmediane am gehaltenen Karton mit denen nach dem abgeschlossenen Hub.
+Für den Vergleich müssen Gelenkstellung, TCP und Payload zusammenpassen.
+Erst eine Kraftänderung im Betrag **über 10 N** an einem rechten Arm
+fordert eine Klärung. Der Ablauf erfasst keine Kraftüberwachung während
+der Fahrt. Bei fehlendem vergleichbarem Messfenster gilt die aktuelle
+Griff- und Bahnprüfung in Motion Review.
+
 ## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten, 01.12.2026)
 
 Aktiver Nachfolger der veralteten `left_front`-/`run05`-Luftprobe für das eingemessene Zellmodell (`3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`) und das aktuelle Hardware-Inventar (`config/hardware_inventory.yaml`):

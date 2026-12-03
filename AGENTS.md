@@ -13,6 +13,12 @@
   und ausdrücklicher Motion Review der vollständigen Bahn sowie eines
   aktuellen Kartonbilds. Nach der Rückdrehung aufrecht weiter halten.
   [Bedienung](docs/carton_air_demo.md#turn-and-draw-held-carton)
+- Nutzerkorrektur 03.12.2026 für den Karton-Zeichentrockenlauf. Bestätigter
+  Greiferkontakt und passende Lastverteilung bleiben als Bedienerbeobachtung
+  dokumentiert. `INCONCLUSIVE` aus der Wägung ist eine Diagnose. Für eine
+  Kraftklärung vor der Motion Review zählt erst eine Änderung von mehr als
+  10 N pro rechtem Arm zwischen endlichen statischen Kraftfenstern bei
+  gleicher Haltepose, TCP- und Payload-Einstellung. Kein Laufzeitwächter.
 
 ## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
 

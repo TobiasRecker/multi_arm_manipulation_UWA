@@ -1,5 +1,57 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Kraftbewertung beim Karton-Zeichentrockenlauf, 03.12.2026
+
+- Nutzer bestätigt beidseitigen Greiferkontakt und passende Lastverteilung.
+  Temperaturdrift nennt der Nutzer als mögliche Erklärung. Für den
+  Trockenlauf gilt vor Motion Review erst eine Kraftänderung im Betrag
+  über 10 N pro rechtem Arm zwischen statischen Messfenstern in derselben
+  gehaltenen Pose als Klärungsgrund. `INCONCLUSIVE` bleibt Wägeinformation
+  und sperrt den Trockenlauf für sich allein nicht.
+- Nachprüfung der gespeicherten Messungen für `3378cb1b`: vorne rechts
+  −1,079 N, hinten rechts −0,480 N zwischen den beiden Fenstern. Beide
+  unter der Grenze. Lokale Program Library neu geladen, **Review dry run**
+  wieder verfügbar. 12 gezielte Tests bestanden, keine Livefahrt beauftragt.
+  [Arbeitsprotokoll](../../work/carton-drawing-force-tolerance-20261203.md)
+- Erneuter Offline-Nachweis für `3378cb1b` vollständig bestanden. 28 Phasen,
+  525,088 s nominal, 130,453 mm kleinster Nachbararmabstand. Das Modell hält
+  den Karton nach der Rückdrehung weiter. Artefakte unter
+  `setup/tasks/carton-drawing-force-tolerance-20261203/drawing/`.
+
+## Erster Karton-Zeichentrockenlauf – Lastnachweis offen, 03.12.2026
+
+- Nutzer beauftragt eine reale Probe mit leerem linken Arbeitsgreifer nach
+  dem neuen Wiegehub `3378cb1b` (14:23:36 AWST). Die vier N100-Stellungen waren
+  verfügbar, Arbeitsraum war freigegeben und beide rechten Greifer waren
+  aktiv, ohne Fehler und meldeten Objektkontakt (`OBJ=2`).
+- Vertikaler Zuwachs hinten rechts beim Hub 0,466 N bei 0,481 N
+  Messstreuung. Finite Wiederholungsmessung im unveränderten Hubstand:
+  hinten rechts −0,015 N bei 0,441 N Streuung, vorne rechts 3,284 N bei
+  0,472 N Streuung. Beide Befunde `INCONCLUSIVE`. OAK4 zeigt Greifer am
+  Karton, Unterseite und Auflageabstand bleiben aus der Ansicht unbestimmt.
+- Die damalige Program-Library-Regel sperrte die Zeichendrehung bei diesem Lastbefund.
+  Kein Motion-Review-Ticket für die Drehung und keine Arm- oder
+  Greiferkommandos. Der Offline-Versuch für die Bahn mit aktuellem Griff
+  endete durch SIGTERM vor dem vollständigen Nachweis. [Arbeitsprotokoll](../../work/carton-drawing-dry-run-20261203.md)
+
+## Supported carton grasp – Robotiq-Fehler vorne rechts, 03.12.2026
+
+- Lauf `6c6a5452` erreichte mit beiden rechten Armen die hohe Vorposition und
+  brach um 13:32 AWST bei `prepare_grippers` ab. Hinten rechts war die Öffnung
+  bestätigt. Vorne rechts meldete der Robotiq `FLT=15` (hexadezimal `0x0F`).
+  Die Einfahrt und das Schließen wurden nicht gestartet. Das Textlog ist leer,
+  die konkrete Meldung steht in `cycle/prepare-grippers/result.json`.
+- Lesender N100-Abgleich um 13:35 AWST bestätigte den Fehler vorne rechts
+  (`ACT=0 STA=0 FLT=15`) und den offenen Greifer hinten rechts
+  (`ACT=1 STA=3 FLT=0 OBJ=3 POS=3`). Der Hersteller beschreibt den Code als
+  abgeschlossene automatische Notentriegelung. Ihr Auslöser ist unbekannt.
+- Zur Behebung den unbeladenen Greifer vorne rechts bei freiem Fingerweg am
+  Teach Pendant im Robotiq-Dashboard reaktivieren. Nach `ACT=1 STA=3 FLT=0`
+  einen neuen Kartonlauf aus der dann aktuellen Armstellung prüfen und
+  freigeben. Folgeabfrage um 13:56 AWST bestätigte vorne rechts
+  `ACT=1 STA=3 FLT=0`. Die Greiferöffnung im nächsten Lauf steht noch aus.
+  [Arbeitsprotokoll](../../work/carton-gripper-fault-20261203.md)
+
 ## Turn and draw held carton, 02.12.2026
 
 - Die Program Library setzt den letzten abgeschlossenen Wiegehub über eine
