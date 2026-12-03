@@ -28,6 +28,13 @@
   stellt höhere Werte selbst ein. Das gewählte Tempo bindet neue
   Controllerzeiten, Offline-Nachweis und konkrete Motion Review zusammen.
   Die Auftragseinstufung bleibt high und verlangt die Bedienerfreigabe.
+- Nutzerauftrag 03.12.2026: Nach erfolgreich abgeschlossenem **Turn and
+  draw held carton** kann **Carton is still held** den unveränderten Griff
+  für eine Wiederholung bestätigen. Neue Bahn an die bestätigte
+  Zeichnungsendpose und frische N100-Istwinkel binden. Die Buttons
+  **Plan held carton** und **Review dry run** verwenden diese Phase.
+  Wenn Endzustand und erste Zeichen-Vorpose zusammenfallen, direkt dort
+  einsteigen. Keine automatische Fahrt durch die Bestätigung.
 
 ## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
 

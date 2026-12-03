@@ -460,3 +460,64 @@ def test_exact_min_neighbor_gap_matches_brute_force(tmp_path):
         brute = min(prob.spheres.nearest(prob.spheres.world(st), a, b)['clearance_m'] for a, b in PAIRS)
         pruned = _exact_min_neighbor_gap(prob.spheres, st, float('inf'), 0.04)
         assert abs(pruned - brute) < 1e-12
+
+
+def test_repeat_is_available_only_for_the_latest_completed_drawing(tmp_path):
+    import sys
+    import pytest
+
+    sys.path.insert(0, str(REPO / 'tools'))
+    from carton_drawing_repeat import COMPLETED, PROGRAM, sha, repeat_evidence
+    from run_carton_drawing_continuation import catalog, current_repeat, validate_request
+
+    def record(n, program):
+        directory = tmp_path / f'{n:032x}'
+        directory.mkdir()
+        (directory / 'run.json').write_text(json.dumps(dict(
+            id=directory.name, program=program, mode='live', started_at=f'2026-12-03T16:00:{n:02d}+08:00')))
+        return directory
+
+    def write(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+        return sha(path.read_bytes())
+
+    source = record(1, 'carton-supported-v1')
+    report = dict(success=True, phase='CARTON_LIFTED_AND_WEIGHED', closing_control_result_success=True)
+    write(source / 'n100-contact-workflow.json', report)
+    write(source / 'progress.json', dict(phase='done', result={}))
+    last = record(2, PROGRAM)
+    (last / 'motion-may-have-run').touch()
+    write(last / 'exit.json', dict(code=0))
+    write(last / 'progress.json', dict(phase='done', result=dict(
+        grasp_run=source.name, execution=dict(phase=COMPLETED))))
+    arms = ['left_rear', 'right_front', 'right_rear']
+    end = dict(right_front_elbow_joint=-1.2)
+    binding = dict(run_id=source.name)
+    hw = last / 'drawing/hardware_0p1'
+    phase_shas = dict(
+        return_box=write(hw / 'return_box.json', dict(end=end)),
+        approach_y_max=write(hw / 'approach_y_max.json', dict(start=end)),
+    )
+    qualification = write(hw / 'proof.json', dict(bound_held_run=binding, controller_files=phase_shas,
+                          grasp_offsets={}, measured_carton=dict(dimensions_nominal_m=[.44, .34, .18])))
+    dispatch = dict(kind='carton_drawing_continuation', physical_tool=False, end=end,
+                    phases=[dict(phase='return_box', arms=arms)], grasp_binding=binding,
+                    model_identity='bound-model', qualification_sha256=qualification)
+    dispatch_sha = write(last / 'execution/plan.json', dispatch)
+    write(last / 'execution/result.json', dict(success=True, phase=COMPLETED, plan_sha256=dispatch_sha,
+          finger_commands={}, segments=[dict(phase='return_box', arms=arms, executed=True)]))
+
+    assert current_repeat(tmp_path) == (last, source, report)
+    assert repeat_evidence(last)['end'] == end
+    assert catalog(tmp_path, live=True)['held_drawing_run'] == last.name
+    assert catalog(tmp_path, live=True)['live_available']
+    validate_request(dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run=last.name))
+    with pytest.raises(ValueError, match='latest completed drawing'):
+        validate_request(dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run='../last'))
+    write(hw / 'return_box.json', dict(end=dict(right_front_elbow_joint=0.)))
+    with pytest.raises(ValueError, match='drawing files changed'):
+        repeat_evidence(last)
+    record(3, 'return-to-home-v1')
+    assert catalog(tmp_path, live=True)['held_drawing_run'] is None
+    assert not catalog(tmp_path, live=True)['live_available']

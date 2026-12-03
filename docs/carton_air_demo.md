@@ -36,6 +36,18 @@ Freigabe, Ablehnung oder Neuplanung. Bei fehlendem vergleichbarem
 Messfenster zeigt Motion Review den Hinweis zur Sichtprüfung.
 Die Kraftmessung endet vor der Fahrt.
 
+### Wiederholen mit gehaltenem Karton
+
+Nach erfolgreicher Rückdrehung erscheint **Carton is still held**. Damit
+bestätigst du, dass beide rechten Greifer den Karton seit Ende des Laufs
+im selben Griff halten. Bestätige zusätzlich **Both left grippers are
+empty**. **Plan held carton** und **Review dry run** verwenden nun die
+geprüfte Endpose des letzten Laufs und lesen die aktuellen N100-Gelenke.
+Bei identischem Einstieg vor dem ersten Kreis entfallen Hub und
+Anfahrt zur Zeichen-Vorpose. Die Entscheidung zur neuen Realfahrt
+erfolgt in **Motion Review**. Der ursprüngliche Wiegehub ist als
+Kraftreferenz an eine andere Pose gebunden.
+
 ### Trust und Speed limit
 
 In **UWA Robot Power → Motion review → Task settings** **Turn and draw held

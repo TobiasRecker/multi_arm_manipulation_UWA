@@ -1,5 +1,21 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Wiederholung mit weiterhin gehaltenem Karton, 03.12.2026
+
+- **Carton is still held** erscheint nach einem bestätigten Abschluss mit
+  aufrecht gehaltenem Karton. Die Bedienerbestätigung bezieht sich auf
+  genau den letzten verfügbaren Realablauf. Arbeitsgreifer weiter leer
+  bestätigen. Ursprünglicher Griffbeleg, ausgeführte Bahn und Endphase werden
+  anhand der SHA-256-Nachweise gebunden. Spätere Zellbewegungen oder ein
+  fehlgeschlagener Zeichendurchlauf sperren diesen Endpunkt.
+- Beim tatsächlichen Lauf `8e5c3d65` stimmt der aktuelle Start innerhalb
+  0,064 mrad mit der Endphase überein. 26 Phasen ab `approach_y_max` mit
+  unveränderten Controllerdaten der drei bewegten Arme offline erneut
+  geprüft. 412,909 s nominal, 130,421 mm kleinster Nachbararmabstand.
+  21 Tests, Browser-Klicktest mit abgefangener Plananfrage und
+  Offline-Dispatch-Prüfung bestanden. Geprüfter Stand auf Loopback-Port
+  39147 verfügbar. [Arbeitsprotokoll](../../work/carton-drawing-repeat-20261203.md)
+
 ## Beschleunigung & Bewegungs-Optimierung für Turn and draw held carton, 03.12.2026
 
 - Vorlauf- und Bewegungsoptimierungen für `carton-turn-draw-v1` umgesetzt ([Arbeitsprotokoll](../../work/carton-drawing-speedup-20261203.md)), ohne `uwa-minimal-protection.service`, `0,1 rad/s`-/`83,33 mm/s`-/`0,2 rad/s²`-Grenzen (33⅓ %) oder die Kraft-Review-Regel (`> 10 N`) zu verändern:

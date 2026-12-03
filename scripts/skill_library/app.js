@@ -47,7 +47,7 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  cellInputCount: 0,
+  cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
 
@@ -488,7 +488,18 @@ function actions(program) {
   const home = program.kind === "return_to_home";
   const drawing = program.kind === "carton_drawing_continuation";
   if (drawing) {
-    if (program.grasp_run) {
+    if (program.held_drawing_run) {
+      section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
+      const confirm = element("button", "button secondary", "Carton is still held");
+      confirm.type = "button";
+      confirm.id = "confirm-held-drawing";
+      confirm.addEventListener("click", () => {
+        state.heldDrawingConfirmation = state.heldDrawingConfirmation === program.held_drawing_run
+          ? null : program.held_drawing_run;
+        updateActions();
+      });
+      section.append(confirm);
+    } else if (program.grasp_run) {
       section.append(element("p", "", `Matched grasp record ${program.grasp_run.slice(0, 8)}. The actual start is checked from the N100.`));
     }
     if (program.plan_available) {
@@ -496,11 +507,12 @@ function actions(program) {
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.id = "held-carton-confirmed";
-      label.append(checkbox, document.createTextNode(
-        " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
+      label.append(checkbox, document.createTextNode(program.held_drawing_run
+        ? " Both left grippers are empty."
+        : " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
       section.append(label);
     }
-    if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
+    if (program.live_blocker && !program.held_drawing_run) section.append(element("p", "feedback", program.live_blocker));
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -996,8 +1008,16 @@ function updateActions() {
     }
   }
   const blocked = Boolean(state.pending) || state.run?.state === "running";
+  const confirm = document.querySelector("#confirm-held-drawing");
+  const repeatConfirmed = program?.held_drawing_run === state.heldDrawingConfirmation;
+  if (confirm) {
+    confirm.disabled = blocked;
+    confirm.setAttribute("aria-pressed", String(repeatConfirmed));
+    confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
+  }
   for (const button of document.querySelectorAll("[data-mode]")) {
-    button.disabled = blocked || !program[`${button.dataset.mode}_available`];
+    const confirmationNeeded = program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
+    button.disabled = blocked || confirmationNeeded || !program[`${button.dataset.mode}_available`];
   }
   const feedback = document.querySelector("#action-feedback");
   if (feedback) {
@@ -1156,7 +1176,7 @@ async function poll() {
   updateActions();
   updateStatus();
   if (state.run?.state === "running") state.timer = setTimeout(poll, 1250);
-  else if (run.mode === "calibrate") await loadCatalog();
+  else if (run.mode === "calibrate" || (run.program === "carton-turn-draw-v1" && run.mode === "live")) await loadCatalog();
 }
 
 async function start(program, mode) {
@@ -1171,6 +1191,12 @@ async function start(program, mode) {
       const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
       if (!confirmed) throw new Error("Confirm the held carton and empty left grippers above.");
       payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
+      if (program.held_drawing_run) {
+        if (state.heldDrawingConfirmation !== program.held_drawing_run) {
+          throw new Error("Confirm that the carton is still held above.");
+        }
+        payload.options.held_drawing_run = program.held_drawing_run;
+      }
     }
     state.run = normalizeRun(await request("/api/runs", {
       method: "POST",

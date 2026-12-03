@@ -9,12 +9,12 @@ from pathlib import Path
 import sys
 
 from return_home_request import RUN_ID, recorded_carton
+from carton_drawing_repeat import PROGRAM, repeat_candidate
 from run_carton_program import (
     Progress, WORKSPACE, load_json, logged_command, n100, offline_tool, selected_runtime,
 )
 from run_return_home import observe, write
 
-PROGRAM = 'carton-turn-draw-v1'
 DRAWING_TASK = 'carton_drawing_continuation'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-1to1-20261201'
 RECORDED_REFERENCE = REFERENCE / 'bound_e009a722'
@@ -22,12 +22,16 @@ RECORDED_REFERENCE = REFERENCE / 'bound_e009a722'
 
 def validate_request(options):
     fields = {'held_carton_confirmed', 'left_grippers_empty'}
-    if (not isinstance(options, dict) or options.keys() != fields
-            or any(value is not True for value in options.values())):
+    if (not isinstance(options, dict) or options.keys() not in (fields, fields | {'held_drawing_run'})
+            or any(options[key] is not True for key in fields)):
         raise ValueError('Confirm that the grasp has been maintained and that both left grippers are empty.')
+    if 'held_drawing_run' in options:
+        selected = options['held_drawing_run']
+        if not isinstance(selected, str) or not RUN_ID.fullmatch(selected):
+            raise ValueError('Choose the latest completed drawing run.')
 
 
-def current_grasp(runs):
+def latest_cell_run(runs):
     """A newer possible carton movement invalidates the old starting evidence."""
     latest = None
     cell_programs = {'carton-supported-v1', 'return-to-home-v1',
@@ -46,14 +50,26 @@ def current_grasp(runs):
                 latest = started, path.parent, run
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    if latest is None or latest[2]['program'] != 'carton-supported-v1':
+    return latest[1:] if latest else (None, {})
+
+
+def current_grasp(runs):
+    source, run = latest_cell_run(runs)
+    if run.get('program') != 'carton-supported-v1':
         raise ValueError('Finish Supported carton grasp and keep holding the carton before continuing.')
-    source = latest[1]
     report = recorded_carton(source)
     result = load_json(source / 'progress.json').get('result') or {}
-    if latest[2]['id'] != source.name or result.get('air_demo'):
+    if run['id'] != source.name or result.get('air_demo'):
         raise ValueError('The latest grasp already ran a follow-up or has inconsistent run evidence.')
     return source, report
+
+
+def current_repeat(runs):
+    directory, run = latest_cell_run(runs)
+    if run.get('program') != PROGRAM:
+        raise ValueError('The latest cell movement is not a completed drawing run.')
+    source = runs / repeat_candidate(directory)
+    return directory, source, recorded_carton(source)
 
 
 def demo_grasp(runs):
@@ -63,12 +79,18 @@ def demo_grasp(runs):
 
 
 def catalog(runs, live):
+    repeat = None
     try:
         source, _ = current_grasp(runs)
         blocker = None
     except (OSError, ValueError, TypeError, KeyError) as error:
         source = None
         blocker = str(error)
+        if live:
+            try:
+                repeat, source, _ = current_repeat(runs)
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
     try:
         demo_grasp(runs)
         demo = True
@@ -81,6 +103,7 @@ def catalog(runs, live):
                 live_available=bool(live and source),
                 live_blocker=(blocker if live else 'Open the N100-enabled UWA Robot Power Library.'),
                 grasp_run=source.name if source else None,
+                held_drawing_run=repeat.name if repeat else None,
                 stages=[
                     dict(id='snapshot', title='Read the held carton start', description='Match the current right-arm joints to the latest completed grasp and read all four arm positions.'),
                     dict(id='planning', title='Find the entry point', description='Try the saved standoff before the first stroke. Check the approach and the full remaining path, or plan it with the current grip.'),
@@ -104,13 +127,25 @@ def drawing_status(out):
 
 def run(args, progress):
     out = progress.output
-    progress.update('snapshot', 'Binding the completed two-arm carton lift.')
-    source, report = demo_grasp(args.runs) if args.mode == 'demo' else current_grasp(args.runs)
-    planner_args = ['--bind-held-run', source, '--keep-holding', '--output', out / 'drawing']
-    if args.mode != 'demo':
+    progress.update('snapshot', 'Binding the completed held-carton start.')
+    repeat = None
+    if args.mode == 'demo':
+        source, report = demo_grasp(args.runs)
+    else:
         if selected_runtime() is None:
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
-        validate_request(load_json(args.request) if args.request else None)
+        options = load_json(args.request) if args.request else None
+        validate_request(options)
+        if 'held_drawing_run' in options:
+            repeat, source, report = current_repeat(args.runs)
+            if repeat.name != options['held_drawing_run']:
+                raise ValueError('The latest held endpoint changed. Refresh the Library and confirm it again.')
+        else:
+            source, report = current_grasp(args.runs)
+    planner_args = ['--bind-held-run', source, '--keep-holding', '--output', out / 'drawing']
+    if repeat:
+        planner_args += ['--repeat-from', repeat]
+    if args.mode != 'demo':
         with ThreadPoolExecutor(max_workers=2) as pool:
             obs_future = pool.submit(observe, out)
             status_future = pool.submit(drawing_status, out)
@@ -121,9 +156,11 @@ def run(args, progress):
                          '--speed-percent', status['settings']['speed_percent']]
         if args.mode == 'live' and not status['area_released']:
             raise ValueError('Release the work area before requesting the drawing dry run.')
-    for reference in references(args.runs):
-        planner_args += ['--reuse-from', reference]
-    progress.update('planning', f'Checking the drawing sequence from grasp {source.name[:8]}.')
+    if repeat is None:
+        for reference in references(args.runs):
+            planner_args += ['--reuse-from', reference]
+    bound_start = f'drawing endpoint {repeat.name[:8]}' if repeat else f'grasp {source.name[:8]}'
+    progress.update('planning', f'Checking the drawing sequence from {bound_start}.')
     if args.mode == 'live':
         import carton_drawing_force
         import stage_carton_drawing_continuation
@@ -133,7 +170,8 @@ def run(args, progress):
                 logged_command, offline_tool('plan_carton_drawing_1to1.py', *planner_args),
                 out / 'drawing-plan.log', 1500,
             )
-            force_future = pool.submit(carton_drawing_force.check_static_force, out, source, report, snapshot)
+            force_future = (pool.submit(carton_drawing_force.check_static_force, out, source, report, snapshot)
+                            if repeat is None else None)
             photo_future = (
                 pool.submit(stage_carton_drawing_continuation.capture_review_photo, out, source)
                 if (source / 'camera-session.json').is_file() else None
@@ -148,7 +186,12 @@ def run(args, progress):
                             fut.result()
                         except Exception:
                             pass
-            force_result = force_future.result()
+            if force_future is None:
+                force_result = dict(comparable=False, threshold_n=carton_drawing_force.FORCE_DEVIATION_N,
+                                    exceeded=[], reason='The completed lift has a different held pose.')
+                write(out / 'static-force-comparison.json', force_result)
+            else:
+                force_result = force_future.result()
             photo_capture = photo_future.result() if photo_future is not None else None
     else:
         logged_command(offline_tool('plan_carton_drawing_1to1.py', *planner_args), out / 'drawing-plan.log', 1500)
@@ -157,6 +200,8 @@ def run(args, progress):
     result = dict(grasp_run=source.name, **proof['continuation'], phases=len(proof['phases']),
                   duration_s=proof['total_duration_s'], min_neighbor_gap_mm=1000 * proof['minimum_neighbor_gap_m'],
                   artifacts=dict(drawing_preview='drawing/viewer.html', drawing_proof='drawing/hardware_0p1/proof.json'))
+    if repeat:
+        result['held_drawing_run'] = repeat.name
     if 'speed_percent' in proof:
         result['speed_percent'] = proof['speed_percent']
     summary = {

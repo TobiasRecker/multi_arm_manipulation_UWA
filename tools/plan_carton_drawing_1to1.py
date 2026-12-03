@@ -608,7 +608,7 @@ def _matching_run_input(evidence, key, run_dir):
     raise ValueError(f'Recorded carton {key} is missing or differs from lift evidence in {run_dir}')
 
 
-def load_bound_held_run(run_dir, problem, snapshot_file=None):
+def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=None, dimensions=None):
     """Load and SHA-256-verify a completed Program Library carton weigh-lift run."""
     run_dir = Path(run_dir).resolve()
     plan = run_dir / 'plan'
@@ -633,9 +633,34 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None):
     T_world_held_corner[2, 3] += height_m
 
     start_q = {k: float(v) for k, v in proof['end'].items()}
+    repeat = None
+    offsets = None
+    if repeat_from is not None:
+        from carton_drawing_repeat import repeat_evidence
+
+        if snapshot_file is None:
+            raise ValueError('A drawing repeat requires a fresh four-arm snapshot.')
+        repeat = repeat_evidence(repeat_from)
+        binding = repeat['binding']
+        if (repeat['source'] != run_dir.name
+                or binding['weigh_proof_sha256'] != sha256_file(plan / 'weigh-plan/proof.json')
+                or binding['object_pose_sha256'] != object_pose_sha
+                or binding['contact_scene_sha256'] != contact_scene_sha):
+            raise ValueError('The original grip of the completed drawing run changed.')
+        if dimensions is None or not np.array_equal(repeat['dimensions'], dimensions):
+            raise ValueError('The carried carton model changed.')
+        start_q = {j: float(q) for j, q in repeat['end'].items()}
+        offsets = {arm: np.asarray(repeat['grasp_offsets'][arm], dtype=float) for arm in HOLDERS}
+        corner = np.eye(4)
+        corner[:3, 3] = -np.asarray(dimensions, dtype=float) / 2.
+        T_world_held_corner = (problem.chains[HOLDERS[0]].forward(repeat['entry'])
+                               @ np.linalg.inv(offsets[HOLDERS[0]]) @ corner)
+
     if snapshot_file is not None:
         payload = json.loads(Path(snapshot_file).read_bytes())
         snap = payload.get('snapshot', payload)
+        if repeat and snap.get('model_identity') != repeat['model_identity']:
+            raise ValueError('The completed drawing run used a different cell model.')
         arms = snap.get('arms', {})
         live_q = {}
         for arm in ROBOT_IDS:
@@ -647,12 +672,18 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None):
             if q_vec.shape != (len(names),) or not np.isfinite(q_vec).all():
                 raise ValueError(f'Invalid joint vector for arm {arm} in snapshot file {snapshot_file}')
             live_q.update(zip(names, map(float, q_vec), strict=True))
-        for arm in HOLDERS:
+        based_on = 'the last checked drawing endpoint' if repeat else 'the bound weigh end'
+        matched_arms = (*HOLDERS, WORKER) if repeat else HOLDERS
+        for arm in matched_arms:
             for j in joint_names(arm):
-                if abs(live_q[j] - start_q[j]) > START_TOLERANCE:
-                    raise ValueError(
-                        f'{arm} joint {j} differs from bound weigh end ({live_q[j]:.6f} vs {start_q[j]:.6f})'
-                    )
+                goal = repeat['entry'][j] if repeat else start_q[j]
+                if repeat and (not np.isfinite(goal) or abs(goal - start_q[j]) > 1e-8):
+                    raise ValueError('The previous drawing return does not end at its checked entry.')
+                if not np.isfinite(start_q[j]) or abs(live_q[j] - start_q[j]) > START_TOLERANCE:
+                    raise ValueError(f'{arm} joint {j} differs from {based_on} ({live_q[j]:.6f} vs {start_q[j]:.6f})')
+                if repeat:
+                    # The checked replay starts at the archived standoff inside the live start corridor.
+                    live_q[j] = goal
         start_q.update(live_q)
 
     nominal_jaws = {k: float(v) for k, v in proof['nominal_contact_joints'].items()}
@@ -664,6 +695,7 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None):
     return dict(
         start_q=start_q,
         nominal_jaws=nominal_jaws,
+        grasp_offsets=offsets,
         T_world_held_corner=T_world_held_corner,
         height_m=height_m,
         contact_scene=contact_scene,
@@ -675,6 +707,8 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None):
             contact_scene_sha256=contact_scene_sha,
             held_height_m=height_m,
             T_world_held_corner=T_world_held_corner.tolist(),
+            **({'repeat_from_run_id': repeat_from.name, 'repeat_proof_sha256': repeat['proof_sha256']}
+               if repeat else {}),
         ),
     )
 
@@ -1294,7 +1328,7 @@ def _adapt_holder_moving_phase(source, pid, prev, face, stroke, names, teacher, 
     raise last_error
 
 
-def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
+def try_drawing_reference(reference, teacher, model, *, adapt_grip=False, direct_start=False):
     problem, start, pose = teacher.problem, teacher.start, teacher.initial
     names = model.names
     ref_hw = reference / 'hardware_0p1'
@@ -1347,31 +1381,36 @@ def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
         audit_controller_samples(teacher, mark['id'], entry, names,
                                  [[entry[j] if j in left_front else mark['start'][j] for j in names]], 'y_max')
 
-    holder_states, _ = _plan_bound_lift(teacher, pose, start, target=target)
-    at_work = dict(holder_states[-1])
-    if not adapt_grip:
-        if max(abs(at_work[j] - entry[j]) for j in teacher.names) > START_TOLERANCE:
-            raise ValueError('The connector arrives on a different joint branch')
-        at_work.update({j: entry[j] for j in teacher.names})
-        holder_states[-1] = at_work
-    model.pose = target
-    w_names = joint_names(WORKER)
-    worker_q = _plan_worker_route(model, problem, target, at_work,
-                                 np.array([at_work[j] for j in w_names]),
-                                 np.array([entry[j] for j in w_names]))
-    worker_states = [dict(at_work, **dict(zip(w_names, row))) for row in worker_q]
+    if direct_start:
+        if any(entry[j] != start[j] for j in names):
+            raise ValueError('The repeated drawing no longer starts at the checked entry.')
+        records, audit_jobs = [], []
+    else:
+        holder_states, _ = _plan_bound_lift(teacher, pose, start, target=target)
+        at_work = dict(holder_states[-1])
+        if not adapt_grip:
+            if max(abs(at_work[j] - entry[j]) for j in teacher.names) > START_TOLERANCE:
+                raise ValueError('The connector arrives on a different joint branch')
+            at_work.update({j: entry[j] for j in teacher.names})
+            holder_states[-1] = at_work
+        model.pose = target
+        w_names = joint_names(WORKER)
+        worker_q = _plan_worker_route(model, problem, target, at_work,
+                                     np.array([at_work[j] for j in w_names]),
+                                     np.array([entry[j] for j in w_names]))
+        worker_states = [dict(at_work, **dict(zip(w_names, row))) for row in worker_q]
 
-    to_pose_rec, to_pose_samples = qualify_controller_phase(
-        teacher, 'to_drawing_pose', holder_states, start, envelope=envelope, audit=False,
-    )
-    join_rec, join_samples = qualify_controller_phase(
-        teacher, 'join_drawing_standoff', worker_states, at_work, envelope=envelope, audit=False,
-    )
-    records = [to_pose_rec, join_rec]
-    audit_jobs = [
-        (to_pose_rec, ('to_drawing_pose', start, names, to_pose_samples, None, None)),
-        (join_rec, ('join_drawing_standoff', at_work, names, join_samples, None, None)),
-    ]
+        to_pose_rec, to_pose_samples = qualify_controller_phase(
+            teacher, 'to_drawing_pose', holder_states, start, envelope=envelope, audit=False,
+        )
+        join_rec, join_samples = qualify_controller_phase(
+            teacher, 'join_drawing_standoff', worker_states, at_work, envelope=envelope, audit=False,
+        )
+        records = [to_pose_rec, join_rec]
+        audit_jobs = [
+            (to_pose_rec, ('to_drawing_pose', start, names, to_pose_samples, None, None)),
+            (join_rec, ('join_drawing_standoff', at_work, names, join_samples, None, None)),
+        ]
 
     parked = joint_names('left_front')
     for source, digest in phases:
@@ -1383,7 +1422,7 @@ def try_drawing_reference(reference, teacher, model, *, adapt_grip=False):
                        for p in old['points']):
             raise ValueError('The reference requires motion of the parked left-front arm')
         face, stroke = drawing_mark(pid, teacher.dimensions)
-        prev = records[-1]['end']
+        prev = records[-1]['end'] if records else start
         if adapt_grip:
             if _phase_holders_stationary(source):
                 phase, samples = _retime_controller_phase_uniform(
@@ -1522,9 +1561,13 @@ def plan_and_qualify(args):
     tcp_offsets = {a: np.eye(4) for a in HOLDERS}
 
     bound = None
+    repeat_from = getattr(args, 'repeat_from', None)
+    if repeat_from is not None and not (getattr(args, 'keep_holding', False) and args.bind_held_run):
+        raise ValueError('A repeat requires the original lift and a held-carton continuation.')
     if getattr(args, 'bind_held_run', None):
         bound = load_bound_held_run(
-            args.bind_held_run, problem, snapshot_file=getattr(args, 'snapshot_file', None)
+            args.bind_held_run, problem, snapshot_file=getattr(args, 'snapshot_file', None),
+            repeat_from=repeat_from, dimensions=dims_nom
         )
         start_table_q = dict(bound['start_q'])
         nominal_jaws = dict(bound['nominal_jaws'])
@@ -1539,7 +1582,8 @@ def plan_and_qualify(args):
         )
         T_table_center = T_world_table_carton @ center_offset
 
-    offsets_table = {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS}
+    offsets_table = (bound['grasp_offsets'] if repeat_from else
+                     {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS})
 
     env_boxes = []
     frames0 = problem.spheres.geometry.fk.frames(start_table_q)
@@ -1650,12 +1694,17 @@ def plan_and_qualify(args):
     rejected_references = []
     if keep_holding:
         references = getattr(args, 'reuse_from', ())
-        for adapt_grip, reference in itertools.product((False, True), references):
+        candidates = [(False, repeat_from / 'drawing')] if repeat_from else itertools.product((False, True), references)
+        for adapt_grip, reference in candidates:
             method = 'geometry with the current grip' if adapt_grip else 'unchanged controller paths'
             print(f'Checking {method} in {reference}', flush=True)
             try:
-                records, continuation = try_drawing_reference(reference, teacher, model, adapt_grip=adapt_grip)
+                records, continuation = try_drawing_reference(
+                    reference, teacher, model, adapt_grip=adapt_grip, direct_start=repeat_from is not None,
+                )
             except (ValueError, KeyError, OSError) as error:
+                if repeat_from:
+                    raise ValueError(f'The held endpoint could not be requalified: {error}') from error
                 rejected_references.append(dict(reference=str(reference), reason=str(error)))
                 print(f'Reference rejected: {error}', flush=True)
                 continue
@@ -1977,6 +2026,7 @@ def main():
     parser.add_argument('--snapshot-file', type=Path, default=None,
                         help='Optional N100 snapshot JSON to verify and bind exact live 4-arm joints')
     parser.add_argument('--keep-holding', action='store_true')
+    parser.add_argument('--repeat-from', type=Path, help='Completed drawing run that still holds the carton')
     parser.add_argument('--speed-percent', type=float, default=START_PERCENT)
     parser.add_argument('--audit-workers', type=int, default=None,
                         help='Worker processes for parallel phase controller audits (default: auto)')
