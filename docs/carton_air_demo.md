@@ -1,5 +1,30 @@
 # Karton-Bemal-Demo (1:1 Sim-to-Real & Historie)
 
+## Turn and draw held carton
+
+In **UWA Robot Power → Program library** setzt **Turn and draw held carton**
+einen abgeschlossenen **Supported carton grasp** mit Wiegehub fort. Beide rechten
+Arme müssen den Karton seit dem Hub durchgehend halten. Für den Trockenlauf
+müssen beide linken Greifer leer sein. **Plan held carton** liest die vier
+Iststellungen und erzeugt eine Bewegungsvorschau und einen Prüfnachweis.
+
+Der Anschluss führt in die bekannte Arbeitslage und in die Vorpose vor
+dem ersten Kreis. So entfallen das Anfahren der alten Aufnahmepose und
+der erneute Griff. Der Planer prüft zuerst die unveränderten gespeicherten
+Controllerdaten. Bei einem anderen Griff prüft er die gespeicherte Karton-
+und Werkzeugbahn mit neu berechneten Gelenkstellungen und gemeinsamen Zeiten.
+Wenn auch das keinen vollständigen Nachweis ergibt, prüft er eine neue
+Drei-Flächen-Bahn. Jede Variante muss den Anschluss und die gesamte Folge
+mit den aktuellen Stillstandspositionen der anderen Arme bestehen.
+
+**Review dry run** bereitet die gleiche Folge für Motion Review auf dem N100
+vor. In der Freigabe erscheinen das aktuelle OAK4-Bild, der getragene Karton
+und die virtuelle Stiftspitze. Die tatsächliche Bahn beginnt erst nach
+ausdrücklicher Freigabe. Links hinten fährt leer mit. Die beiden rechten Arme
+drehen den Karton anschließend aufrecht und halten ihn in der Arbeitslage.
+Keine Greiferaktion gehört zu dieser Folge. Die Erprobung mit echtem Stift
+und Oberflächenkontakt ist noch offen.
+
 ## 1:1 Sim-to-Real Karton-Bemal-Demo (UR7e links hinten, 01.12.2026)
 
 Aktiver Nachfolger der veralteten `left_front`-/`run05`-Luftprobe für das eingemessene Zellmodell (`3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd`) und das aktuelle Hardware-Inventar (`config/hardware_inventory.yaml`):

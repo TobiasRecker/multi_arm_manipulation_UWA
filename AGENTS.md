@@ -1,5 +1,19 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Gehaltenen Karton drehen und bemalen, Nutzerauftrag 02.12.2026
+
+- **Turn and draw held carton** setzt einen abgeschlossenen **Supported carton
+  grasp** mit gehaltenem Karton fort. Aktuellen Vierarmstart an den Hub binden
+  und die durchgehende Aufnahme bestätigen lassen. Den Einstieg in die
+  geprüfte Bahn vor dem ersten Strich suchen. Bei passend gebliebener
+  Griffgeometrie die gespeicherten Controllerdaten übernehmen. Bei verändertem
+  Griff zuerst die gespeicherte Karton- und Zeichenbahn mit neu berechneten
+  Gelenkbahnen prüfen. Danach kommt eine vollständige Neuplanung infrage.
+- Der erste reale Lauf ist ein Trockenlauf mit leerem linken Arbeitsgreifer
+  und ausdrücklicher Motion Review der vollständigen Bahn sowie eines
+  aktuellen Kartonbilds. Nach der Rückdrehung aufrecht weiter halten.
+  [Bedienung](docs/carton_air_demo.md#turn-and-draw-held-carton)
+
 ## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
 
 - Für eine feststehende Aufnahme darf der UR5 vorne links das iPhone 17 Pro

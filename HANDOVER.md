@@ -1,5 +1,26 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Turn and draw held carton, 02.12.2026
+
+- Die Program Library setzt den letzten abgeschlossenen Wiegehub über eine
+  bekannte Arbeitslage fort. Der Einstieg liegt vor dem ersten Kreis.
+  Controllerbahnen bleiben bei kompatiblem Griff ab dort erhalten. Bei
+  verändertem Griff werden zuerst Karton- und Zeichenbahn mit neu berechneten
+  Gelenkbewegungen geprüft. Beide rechten Arme halten den Karton am Ende aufrecht.
+- Der aktuelle Hub `5e5ec108` von 18:03 AWST lag beim lesenden Vierarmabgleich
+  in der Starttoleranz. Die zwei archivierten Gelenkbahnen passten wegen der
+  veränderten Griffrelation nicht direkt. Die Geometrie aus `bound_e009a722`
+  bestand mit neu berechneten Gelenkbewegungen in 28 Phasen, 487,974 s nominal
+  und 130,431 mm minimalem Nachbararmabstand. 17.598 Controllerzustände geprüft.
+- Die Planung steht als Library-Lauf `5ff0bad0` mit Vorschau und Prüfnachweis
+  bereit. Die lokale Oberfläche wurde neu geladen und im Browser geprüft.
+  Der anschließende N100-Status meldete alle vier Armdaten nicht verfügbar.
+  Keine reale Ausführung. Erster realer Lauf als Trockenlauf nach OAK4-Bild
+  und ausdrücklicher Motion Review. [Bedienung](docs/carton_air_demo.md#turn-and-draw-held-carton)
+- Die archivierte Gegenprobe übernahm 26 Phasen mit identischen
+  Controllerpunkten, Ableitungen, Zeiten und bewegten Armen. 77 Tests
+  bestanden. [Arbeitsprotokoll](work/carton-drawing-continuation-20261202.md)
+
 ## iPhone-Kamera für Supported carton grasp, 02.12.2026
 
 - Nutzeridee: iPhone 17 Pro im Querformat am freien UR5 vorne links

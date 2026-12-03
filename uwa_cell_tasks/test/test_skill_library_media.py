@@ -14,7 +14,7 @@ spec.loader.exec_module(library)
 def test_all_catalog_programs_have_valid_preview_media(tmp_path):
     runs = library.Runs(tmp_path)
     programs = runs.catalog()["programs"]
-    assert len(programs) == 6
+    assert len(programs) == 7
     for program in programs:
         preview = program.get("preview")
         assert preview and preview.get("video") and preview.get("poster"), program["id"]

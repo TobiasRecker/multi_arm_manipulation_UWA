@@ -216,6 +216,7 @@ function programBadgeLabel(program) {
   if (program.kind === "object_scan") return "3D object scan";
   if (program.kind === "pen_grasp") return "Single-arm grasp";
   if (program.kind === "return_to_home") return "Cell return";
+  if (program.kind === "carton_drawing_continuation") return "Carton continuation";
   return /air trial/i.test(program.title || "") ? "Cooperative trial" : "Two-arm grasp";
 }
 
@@ -238,7 +239,7 @@ function programCardStatus(program) {
 }
 
 function groupedPrograms(programs) {
-  const manipulationOrder = ["carton-supported-v1", "pen-left-rear-v1", "return-to-home-v1"];
+  const manipulationOrder = ["carton-supported-v1", "carton-turn-draw-v1", "pen-left-rear-v1", "return-to-home-v1"];
   const calibrationOrder = [cameraProgramId, "multi-camera-calibration-capture-v1", "object-scan-v1"];
   const rank = (order, id) => {
     const index = order.indexOf(id);
@@ -485,7 +486,22 @@ function actions(program) {
   const multiCamera = program.kind === "multi_camera_capture";
   const pen = program.kind === "pen_grasp";
   const home = program.kind === "return_to_home";
-  if (home) {
+  const drawing = program.kind === "carton_drawing_continuation";
+  if (drawing) {
+    if (program.grasp_run) {
+      section.append(element("p", "", `Matched grasp record ${program.grasp_run.slice(0, 8)}. The actual start is checked from the N100.`));
+    }
+    if (program.plan_available) {
+      const label = element("label", "home-check");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.id = "held-carton-confirmed";
+      label.append(checkbox, document.createTextNode(
+        " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
+      section.append(label);
+    }
+    if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
+  } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
   } else if (pen) {
@@ -516,7 +532,11 @@ function actions(program) {
   const demoText = "The offline demo uses saved inputs. It plans motion without connecting to the cell.";
   if (program.demo_available) section.append(element("p", "", demoText));
   const buttons = element("div", "run-buttons");
-  if (home) {
+  if (drawing) {
+    if (program.plan_available) buttons.append(startButton(program, "plan", "Plan held carton", "secondary"));
+    if (program.live_available) buttons.append(startButton(program, "live", "Review dry run", "primary"));
+    if (program.demo_available) buttons.append(startButton(program, "demo", "Run recorded drawing demo", "secondary"));
+  } else if (home) {
     buttons.append(startButton(program, "plan", "Plan only", "secondary"),
       startButton(program, "live", "Start program", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Run recorded carton demo", "secondary"));
@@ -654,8 +674,10 @@ function summarizeResult(result) {
 function artifactLinks(run) {
   if (!run.result?.artifacts) return null;
   const list = element("ul", "artifact-links");
-  list.setAttribute("aria-label", "Saved camera previews");
+  list.setAttribute("aria-label", "Saved run artifacts");
   for (const [key, label] of [
+    ["drawing_preview", "Open drawing motion preview"],
+    ["drawing_proof", "Open drawing qualification report"],
     ["camera_preview", "Camera calibration preview"],
     ["oak_preview", "OAK4 pose preview"],
     ["usb_preview", "OAK Pro native view (inverted mount)"],
@@ -764,6 +786,21 @@ function updateStatus() {
   const evidence = run.result && summarizeResult(run.result);
   if (evidence) next.push(evidence);
   if (run.trajectory_reuse) next.push(trajectoryReuse(run.trajectory_reuse));
+  if (run.program === "carton-turn-draw-v1" && run.result?.join) {
+    const result = run.result;
+    const method = {
+      reused: `${result.reused_phases} phases reused`,
+      adapted: "Saved geometry adapted to the held grip",
+      replanned: "Replanned for the held grip",
+    }[result.kind];
+    next.push(element("p", "", `${method} · ${result.phases} phases · ${result.duration_s.toFixed(1)} s nominal · ${result.min_neighbor_gap_mm.toFixed(1)} mm minimum neighbour gap`));
+    if (result.rejected_references?.length) {
+      const details = element("details");
+      details.append(element("summary", "", "Why saved entries were skipped"));
+      for (const reference of result.rejected_references) details.append(element("p", "", reference.reason));
+      next.push(details);
+    }
+  }
   if (run.result?.trajectory_catalog_error) {
     next.push(element("p", "feedback", `TRAJECTORY CATALOG UPDATE FAILED · ${run.result.trajectory_catalog_error}`));
   }
@@ -1129,6 +1166,11 @@ async function start(program, mode) {
   try {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
+    if (program.kind === "carton_drawing_continuation" && mode !== "demo") {
+      const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
+      if (!confirmed) throw new Error("Confirm the held carton and empty left grippers above.");
+      payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
+    }
     state.run = normalizeRun(await request("/api/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

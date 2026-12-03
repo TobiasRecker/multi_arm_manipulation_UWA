@@ -41,7 +41,10 @@ def completion_ack(client,arms):
 
 def run(args):
     plan=read(args.plan)
-    if sha(args.plan)!=args.sha256 or plan.get('kind')!='carton_air_demo' or plan.get('version')!=1:
+    continuation = plan.get('kind') == 'carton_drawing_continuation'
+    if (sha(args.plan) != args.sha256 or plan.get('version') != 1
+            or plan.get('kind') not in ('carton_air_demo', 'carton_drawing_continuation')
+            or plan.get('physical_tool') is not False):
         raise ValueError('Exact frozen air-trial plan required')
     path=args.plan.parent/'execution.json'
     if path.exists():raise ValueError('This air trial has already been attempted')
@@ -71,6 +74,14 @@ def run(args):
             reason='Both right arms carry and turn the empty carton. Left front follows the rehearsed house, circle and six virtual drilling cycles with an empty gripper; left rear parks. No physical tool, contact drawing or drilling. The complete hardware sequence and camera-holder obstacle have been checked offline. First real large coupled rotations; the model proof is not a measured synchronization or grip-strength guarantee.',
             arms=selected,components=[component],duration_s=plan['duration_s'],speed_percent=plan['speed_percent'],
             joint_limit_rad_s=.1,scene_session=args.session,requires_area=True,capture_sha256=photo['original_sha256'])
+        if continuation:
+            if selected != ['left_rear', 'right_front', 'right_rear'] or groups[-1]['phase'] != 'return_box':
+                raise ValueError('Drawing continuation must end upright with both holders and the left-rear worker.')
+            meta.update(
+                summary='Turn and draw held carton · empty-gripper dry run',
+                reason='Both right arms carry and turn the carton. Left rear traces the three checked drawings with an empty gripper, then the carton returns upright and stays held. Confirm that the grasp was maintained and both left grippers are empty. Inspect the current held-carton photo and the complete path.',
+                explicit_regular_start=True,
+            )
         with approval(store,'carton-air/'+args.plan.parent.name+'/'+args.sha256,meta,preview) as ticket:
             with motion_context():
                 client=MinimalHardwareClient(p,'hardware',selected)
@@ -87,7 +98,8 @@ def run(args):
                         completion_ack(client,group['arms']);save()
                         print('AIR_PHASE '+json.dumps(dict(phase=group['phase'],state='done')),flush=True)
                 finally:client.destroy_node()
-        result.update(success=True,phase='CARTON_AIR_TRIAL_COMPLETED',completed_at=time.time())
+        result.update(success=True, phase=('CARTON_DRAWING_DRY_RUN_COMPLETED' if continuation
+                                          else 'CARTON_AIR_TRIAL_COMPLETED'), completed_at=time.time())
     except BaseException as error:
         result['error']=str(error)or'Interrupted';raise
     finally:save()

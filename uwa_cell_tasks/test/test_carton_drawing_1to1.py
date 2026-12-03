@@ -149,13 +149,13 @@ def test_support_exemptions_charuco_plate():
     assert calls[('right_table_plate', 'avocado_carton')] is False
 
 
-def test_prepare_review_offline_snapshot(tmp_path):
+def test_prepare_review_offline_snapshot(tmp_path, monkeypatch):
     pkg = REPO.parents[1] / 'setup/tasks/carton-drawing-1to1-20261201'
     if not (pkg / 'hardware_0p1/proof.json').is_file():
         return
     import sys
     sys.path.insert(0, str(REPO / 'tools'))
-    from prepare_carton_drawing_1to1_review import prepare_review
+    import prepare_carton_drawing_1to1_review as review_tool
     from return_home_model import model_identity
     from uwa_cell_description.configuration import joint_names
     from uwa_cell_motion.common import ROBOT_IDS, config
@@ -183,7 +183,10 @@ def test_prepare_review_offline_snapshot(tmp_path):
     }))
 
     out_dir = tmp_path / 'n100_review'
-    report = prepare_review(pkg, out_dir, snapshot_file=snap_file)
+    monkeypatch.setattr(review_tool, 'ReviewStore',
+                        lambda directory=None: ReviewStore(directory or tmp_path / 'local-store'))
+    report = review_tool.prepare_review(pkg, out_dir, snapshot_file=snap_file)
+    assert report['review_store_source'] == 'rosmini_fallback'
     assert report['executable'] is False
     assert report['robot_commands_sent'] is False
     assert report['model_identity_match'] is True
@@ -275,3 +278,68 @@ def test_load_bound_held_run_e009a722(tmp_path):
     assert np.isclose(bound['T_world_held_corner'][2, 3], float(table_pose[2][3]) + float(weigh_proof['height_m']))
     assert bound['metadata']['run_id'] == 'e009a7225aed4a70b2a9d54c96b5a57b'
     assert len(bound['metadata']['weigh_proof_sha256']) == 64
+
+
+def test_continuation_uses_latest_held_grasp_and_invalidates_after_other_motion(tmp_path):
+    import sys
+    import pytest
+
+    sys.path.insert(0, str(REPO / 'tools'))
+    from run_carton_drawing_continuation import PROGRAM, current_grasp, validate_request
+
+    def record(value, program, mode):
+        directory = tmp_path / (f'{value:032x}')
+        directory.mkdir()
+        (directory / 'run.json').write_text(json.dumps(dict(
+            id=directory.name, program=program, mode=mode, started_at=f'2026-12-02T18:00:{value:02d}+08:00')))
+        return directory
+
+    grasp = record(1, 'carton-supported-v1', 'live')
+    (grasp / 'progress.json').write_text(json.dumps(dict(phase='done', result={})))
+    report = dict(success=True, phase='CARTON_LIFTED_AND_WEIGHED', closing_control_result_success=True)
+    (grasp / 'n100-contact-workflow.json').write_text(json.dumps(report))
+    record(2, 'oak4-camera-calibration-v1', 'calibrate')
+    planning = record(3, PROGRAM, 'live')
+    assert current_grasp(tmp_path) == (grasp, report)
+    (planning / 'motion-may-have-run').touch()
+    with pytest.raises(ValueError, match='Finish Supported carton grasp'):
+        current_grasp(tmp_path)
+    record(4, 'return-to-home-v1', 'live')
+    with pytest.raises(ValueError, match='Finish Supported carton grasp'):
+        current_grasp(tmp_path)
+    validate_request(dict(held_carton_confirmed=True, left_grippers_empty=True))
+    with pytest.raises(ValueError, match='Confirm'):
+        validate_request(dict(held_carton_confirmed=True, left_grippers_empty=1))
+
+
+def test_continuation_reference_keeps_full_three_face_suffix_and_controller_grid():
+    import sys
+    from types import SimpleNamespace
+    import pytest
+
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import checked_reference, drawing_mark, phase_controller_arrays
+    from uwa_cell_description.configuration import joint_names
+
+    reference = REPO.parents[1] / 'setup/tasks/carton-drawing-1to1-20261201/bound_e009a722'
+    path = reference / 'hardware_0p1/proof.json'
+    if not path.is_file():
+        pytest.skip('The recorded controller reference is stored in the workspace.')
+    proof = json.loads(path.read_bytes())
+    teacher = SimpleNamespace(problem=SimpleNamespace(signature=proof['model_signature']),
+                              dimensions=np.asarray(proof['measured_carton']['dimensions_nominal_m']))
+    _, phases = checked_reference(reference, teacher)
+    assert len(phases) == 26
+    assert phases[0][0]['id'] == 'approach_y_max'
+    assert phases[-1][0]['id'] == 'return_box'
+    names = joint_names('right_front')
+    raw = phases[0][0]
+    times, values = phase_controller_arrays(raw, names)
+    assert times.tolist() == [point['time'] for point in raw['trajectories']['right_front']['points']]
+    assert values[0, 0, :].tolist() == [raw['start'][joint] for joint in names]
+    face, stroke = drawing_mark('draw_z_min_edge_1', teacher.dimensions)
+    assert face == 'z_min'
+    assert np.allclose(stroke, [[-.02, -.02, -.09], [.02, -.02, -.09]])
+    raw['trajectories']['right_front']['points'][0]['velocities'][0] = .001
+    with pytest.raises(ValueError, match='boundaries must be at rest'):
+        phase_controller_arrays(raw, names)
