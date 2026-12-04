@@ -40,6 +40,15 @@ photograph there. Treat the task as high risk. The preview includes the
 checked ingress and all three rotation phases.
 
 N100 runs the checked ingress on the normal pausable joint controllers.
+For the pilot, only the two right holders receive goals during any carton
+transfer. The measured left-rear pose stays fixed. During the subsequent
+left-rear approach both carton holders remain stationary. The planner
+checks the left forearm-to-flange distance through the actual interpolant
+and considers alternative carton positions. The current planning proxy
+uses a 135 mm minimum distance from the flange centre to the forearm
+segment after the first real run stopped at a measured proxy of 125.4 mm.
+The value is specific to this pilot and geometry model. PolyScope still
+applies its independent native clamping check.
 At the 100 mm entry, all three participating arms switch at rest to the
 pilot's Cartesian profile. The two holders share the timed reference.
 Left rear follows the carton estimate from their measured poses. The

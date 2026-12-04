@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 import plan_carton_drawing_1to1 as drawing
+from carton_sync_tracking import PILOT_FOREARM_FLANGE_MIN_M
 from prepare_carton_air_demo import moving_model, carton_coordinates
 from return_home_model import model_identity
 from task_obstacles import robot_model
@@ -68,7 +69,6 @@ class HeldCarton:
         identity = model_identity(problem) if snapshot is not None else None
         self.archive = lift['metadata'] if source else archive
         self.start = lift['start_q']
-        self.left_park = [self.start[j] for j in WORKER_JOINTS]
         self.jaws = lift['nominal_jaws']
 
         description = problem.original_description
@@ -119,8 +119,26 @@ class HeldCarton:
             {arm: np.eye(4) for arm in ROBOT_IDS}, self.offsets, self.obstacles, self.jaws,
             held_above_table=True)
         self.neighbor_gap_m = math.inf
+        self.pilot_clamp_chains = None
+        self.forearm_flange_min_m = math.inf
         self.diagnostics = []
         self.check(self.center, self.start)
+
+    def enable_pilot_clamp_check(self):
+        self.pilot_clamp_chains = tuple(Chain(self.problem.original_description, f'{WORKER}_base_link',
+                                             f'{WORKER}_{link}') for link in ('forearm_link', 'wrist_1_link', 'flange'))
+
+    def check_pilot_clamp(self, state):
+        if self.pilot_clamp_chains is None:
+            return
+        forearm, wrist, flange = [chain.forward(state)[:3, 3] for chain in self.pilot_clamp_chains]
+        axis = wrist - forearm
+        at = np.clip((flange - forearm) @ axis / (axis @ axis), 0., 1.)
+        distance = float(np.linalg.norm(flange - (forearm + at * axis)))
+        if distance < PILOT_FOREARM_FLANGE_MIN_M:
+            raise ValueError(f'Left-rear forearm/flange planning clearance {distance*1000:.1f} mm below '
+                             f'{PILOT_FOREARM_FLANGE_MIN_M*1000:.0f} mm')
+        self.forearm_flange_min_m = min(self.forearm_flange_min_m, distance)
 
     def bind_snapshot(self, source, path, repeat, identity):
         snapshot = json.loads(path.read_bytes())
@@ -159,6 +177,7 @@ class HeldCarton:
                 self._pad_permissions(())
 
     def check(self, pose, state, jaw=None, allow_pads=False):
+        self.check_pilot_clamp(state)
         if not self.problem.collision.check(state)[0]:
             raise ValueError('Full-opening cell collision or joint limit')
         gap = drawing._exact_min_neighbor_gap(self.problem.spheres, state, self.neighbor_gap_m)

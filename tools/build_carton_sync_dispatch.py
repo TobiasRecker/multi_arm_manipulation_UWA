@@ -6,7 +6,8 @@ import math
 
 import numpy as np
 
-from carton_sync_tracking import ARMS, HOLDERS, Reference, WORKER, pilot_command_limits, pilot_controller_parameters
+from carton_sync_tracking import (ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, Reference, WORKER,
+                                  pilot_command_limits, pilot_controller_parameters)
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
 from uwa_cell_tasks.motion_review import caps
 from uwa_cell_tasks.reviewed_carton import check_boundaries
@@ -60,13 +61,19 @@ def timed_groups(controller):
             # Use the same exact nanosecond coordinates as the outgoing JTC message.
             phase_times = (np.rint(times[start:end + 1] * 1e9) - round(times[start] * 1e9)) / 1e9
         duration = float(phase_times[-1])
+        moving = {'reposition_held_carton': HOLDERS, 'enter_standoff': (WORKER,)}.get(stage['id'], ARMS)
         group = dict(phase=stage['id'], start=dict(zip(joints, points[start]['positions'], strict=True)),
-                     arms=list(ARMS), trajectories={}, duration_s=duration)
+                     arms=list(moving), trajectories={}, duration_s=duration)
         for arm, columns in indices.items():
             track = [dict(time=float(elapsed), **{
                 key: [point[key][index] for index in columns] for key in ('positions', 'velocities', 'accelerations')
             }) for elapsed, point in zip(phase_times, points[start:end + 1], strict=True)]
-            group['trajectories'][arm] = dict(joint_names=names[arm], points=track, duration_s=duration)
+            if arm in moving:
+                group['trajectories'][arm] = dict(joint_names=names[arm], points=track, duration_s=duration)
+            elif (not np.allclose([point['positions'] for point in track], track[0]['positions'], atol=1e-10, rtol=0.)
+                  or not np.allclose([[point[key] for key in ('velocities', 'accelerations')] for point in track],
+                                     0., atol=1e-10, rtol=0.)):
+                raise ValueError(f'{arm} must remain stationary throughout {stage["id"]}.')
         groups.append(group)
     if last != len(points) - 1:
         raise ValueError('The approved sequence must cover the full path.')
@@ -102,6 +109,9 @@ def build(package, snapshot_path, speed_percent, mock_path):
             snapshot['protection_backend'] != 'minimal' or snapshot['commands_sent'] != [] or
             proof['speed_percent'] != speed_percent):
         raise ValueError('The proof must bind this start, speed and contact-free Avocado carton pilot.')
+    if (proof.get('forearm_flange_planning_limit_m') != PILOT_FOREARM_FLANGE_MIN_M or
+            proof.get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
+        raise ValueError('The full pilot must pass the left-rear forearm/flange clearance check.')
     paths = {label: package / name for label, name in (
         ('controller', 'controller.json'), ('mock_reference', 'mock_reference.json'), ('model_urdf', 'robot.urdf'))}
     for label, path in paths.items():
@@ -111,7 +121,8 @@ def build(package, snapshot_path, speed_percent, mock_path):
     if (mock.get('success') is not True or mock['mock_reference_sha256'] != proof['mock_reference_sha256'] or
             mock['model_urdf_sha256'] != proof['model_urdf_sha256'] or
             mock['environment']['hardware_started'] is not False or
-            mock['geometry']['minimum_neighbor_gap_m'] <= .04):
+            mock['geometry']['minimum_neighbor_gap_m'] <= .04 or
+            mock['geometry'].get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
         raise ValueError('A passed geometric replay of this exact three-controller Mock is required.')
     limits = pilot_command_limits(*caps(speed_percent))
     profiles = {arm: pilot_controller_parameters(arm, limits) for arm in ARMS}
@@ -128,9 +139,10 @@ def build(package, snapshot_path, speed_percent, mock_path):
     split = len(groups) - len(PERIODIC)
     start_cartesian = groups[split]['start']
     connector_end = groups[split - 1]['trajectories']
-    if any(not np.allclose([start_cartesian[name] for name in joint_names(arm)], reference.initial[arm],
-                           rtol=0., atol=1e-9) or any(abs(value) > 1e-8 for key in ('velocities', 'accelerations')
-                           for value in connector_end[arm]['points'][-1][key]) for arm in ARMS):
+    if (any(not np.allclose([start_cartesian[name] for name in joint_names(arm)], reference.initial[arm],
+                            rtol=0., atol=1e-9) for arm in ARMS) or
+            any(abs(value) > 1e-8 for trajectory in connector_end.values() for key in ('velocities', 'accelerations')
+                for value in trajectory['points'][-1][key])):
         raise ValueError('The connector must hand off at rest to the exact MATCH reference start.')
     if (not np.allclose(reference.distance(reference.times), .1, rtol=0., atol=1e-9) or
             not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.) or
@@ -146,4 +158,5 @@ def build(package, snapshot_path, speed_percent, mock_path):
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],
                 mock_review=dict(tcp_error_m=mock['replay']['tcp_position_error_m']['max'],
                                  holder_spread_m=mock['replay']['holder_object_position_spread_m']['max'],
-                                 neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m']))
+                                 neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m'],
+                                 forearm_flange_m=mock['geometry']['minimum_forearm_flange_m']))

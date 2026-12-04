@@ -586,6 +586,7 @@ def check_pilot_geometry(directory, proof_path, proof, reference, joint_samples)
     state.update(start['finger_positions'])
     scene.jaws = {name: angle for name, angle in start['finger_positions'].items() if name != JAW}
     scene.neighbor_gap_m = float('inf')
+    scene.enable_pilot_clamp_check()
     samples = [(0., {}), *joint_samples]
     for elapsed, joints in samples:
         state.update(joints)
@@ -597,6 +598,7 @@ def check_pilot_geometry(directory, proof_path, proof, reference, joint_samples)
         except ValueError as error:
             raise ValueError(f'Pilot Mock geometry at {elapsed:.3f} s: {error}') from error
     return dict(checked_samples=len(samples), minimum_neighbor_gap_m=scene.neighbor_gap_m,
+                minimum_forearm_flange_m=scene.forearm_flange_min_m,
                 carton_pose_estimates=['right_front', 'right_rear', 'mean'],
                 scope='Sampled Mock joints and rigid carton geometry with the follower open, without a deformation model.')
 

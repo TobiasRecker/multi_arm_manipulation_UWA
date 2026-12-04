@@ -4,7 +4,7 @@
 import argparse
 from copy import copy
 from dataclasses import dataclass
-from itertools import islice
+from itertools import chain, islice
 import json
 import math
 from pathlib import Path
@@ -15,7 +15,8 @@ from scipy.interpolate import BPoly, make_interp_spline
 from scipy.spatial.transform import Rotation
 
 import plan_carton_drawing_1to1 as drawing
-from carton_sync_geometry import ARCHIVE, HOLDERS, JAW, JOINTS, PADS, ROBOT_IDS, WORKER, WORKER_JOINTS, HeldCarton
+from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
+                                  WORKER, WORKER_JOINTS, HeldCarton)
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
 from uwa_cell_tasks.contact_drawing import controller_spline
@@ -123,7 +124,7 @@ def local_worker_ik(scene, target, state):
     raise ValueError('Left-rear continuous IK did not converge')
 
 
-def entry_candidates(scene, profile):
+def entry_candidates(scene, profile, previous=None):
     standoff_m = profile.offsets_m[0]
     park = np.array([scene.start[j] for j in WORKER_JOINTS])
     archived_entry = scene.reference.with_name('approach_y_max.json')
@@ -136,15 +137,23 @@ def entry_candidates(scene, profile):
     seeds = [draw_seed, park, draw_seed * [1., 1., -1., 1., 1., 1.]]
     attempts = []
     found = False
-    for point, grasp in scene.grip_candidates():
+    candidates = ((point, grasp, seeds) for point, grasp in scene.grip_candidates())
+    if previous is not None:
+        candidates = chain([(previous['point'], previous['grasp'], [previous['worker_q']])], candidates)
+    for point, grasp, target_seeds in candidates:
         target = scene.center @ scene.offset_tool(grasp, standoff_m)
-        for seed in seeds:
+        tried = set()
+        for seed in target_seeds:
             try:
                 q = solve_near(scene.problem, WORKER, scene.start, target, seed)
             except ValueError as error:
                 attempts.append(str(error))
                 continue
             for candidate in drawing.expand_periodic_branches(q, park, bounds)[:2]:
+                branch = tuple(np.round(candidate, decimals=5))
+                if not profile.contact and branch in tried:
+                    continue
+                tried.add(branch)
                 standoff = dict(scene.start, **dict(zip(WORKER_JOINTS, candidate, strict=True)))
                 try:
                     scene.check(scene.center, standoff)
@@ -274,6 +283,7 @@ def scale_trajectory(scene, times, values, limits, *, transport_times=False):
 
 def audit(scene, times, values, transfer_s, entry_s, period_s, grasp, angle, amplitude_deg, profile):
     scene.neighbor_gap_m = math.inf
+    scene.forearm_flange_min_m = math.inf
     spline = BPoly.from_derivatives(times, values)
     widths = np.diff(times)
     count = np.maximum(1, np.ceil(5 * np.max(np.abs(np.diff(spline.c, axis=0)), axis=(0, 2)) / .0025))
@@ -406,29 +416,25 @@ def time_connector(scene, rows, limits, label, *, transport_times=False):
     return times, values, limiting
 
 
-def pilot_centers(scene, profile, limits):
-    yield scene, None
-    if profile.contact or np.linalg.norm(scene.center[:3, 3] - scene.lift_center[:3, 3]) < .01:
+def pilot_centers(scene, profile, limits, previous_center=None):
+    if previous_center is None:
+        yield scene, None
+    if profile.contact:
         return
-    worker_start = np.array([scene.start[j] for j in WORKER_JOINTS])
-    bounds = np.array([scene.problem.collision.bounds[j] for j in WORKER_JOINTS])
-    park = drawing.expand_periodic_branches(scene.left_park, worker_start, bounds)[0]
-    parked = scene.start
-    park_connector = None
-    if np.max(np.abs(worker_start - park)) > 1e-8:
-        parked = dict(scene.start, **dict(zip(WORKER_JOINTS, park, strict=True)))
-        route = drawing._plan_worker_route(scene, scene.problem, scene.center, scene.start,
-                                           worker_start, park)
-        rows = []
-        for row in route:
-            state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
-            rows.append([state[j] for j in JOINTS])
-        park_connector = time_connector(scene, rows, limits, 'park_open_worker', transport_times=True)
-    for fraction in (1., .75, .5):
+    to_lift = scene.lift_center[:3, 3] - scene.center[:3, 3]
+    offsets = [fraction * to_lift for fraction in (1., .75, .5)]
+    offsets.extend(scene.center[:3, :3] @ delta for delta in (
+        [0., .04, 0.], [0., -.04, 0.], [.04, 0., 0.], [-.04, 0., 0.], [0., 0., .04]))
+    if previous_center is not None:
+        offsets.insert(0, previous_center - scene.center[:3, 3])
+    # Use the measured worker pose during every candidate transfer. The worker
+    # gets its own approach after both holders have finished the transfer.
+    for displacement in offsets:
+        if np.linalg.norm(displacement) < .01:
+            continue
         candidate = copy(scene)
-        displacement = fraction * (scene.lift_center[:3, 3] - scene.center[:3, 3])
-        rows = [[parked[j] for j in JOINTS]]
-        q = parked
+        rows = [[scene.start[j] for j in JOINTS]]
+        q = scene.start
         try:
             for u in np.linspace(0., 1., 51)[1:]:
                 target = scene.center.copy()
@@ -437,18 +443,14 @@ def pilot_centers(scene, profile, limits):
                 scene.check(target, q)
                 rows.append([q[j] for j in JOINTS])
             times, values, limit = time_connector(scene, rows, limits, 'reposition_held_carton', transport_times=True)
-            if park_connector is not None:
-                park_times, park_values, _ = park_connector
-                if np.max(np.abs(park_values[-1] - values[0])) > 1e-6:
-                    raise ValueError('Pilot parking and carton transfer do not share an exact C2 junction')
-                times = np.r_[park_times[:-1], park_times[-1] + times]
-                values = np.concatenate([park_values[:-1], values])
             connector = times, values, limit
         except (ValueError, np.linalg.LinAlgError) as error:
-            print(f'Pilot presentation {fraction:g} rejected: {error}', flush=True)
+            print(f'Pilot presentation shift {displacement.tolist()} rejected: {error}', flush=True)
             continue
         candidate.center, candidate.start = target, q
         yield candidate, connector
+    if previous_center is not None:
+        yield scene, None
 
 
 def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, attempts, point, connector):
@@ -487,12 +489,15 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
     return None
 
 
-def select_path(scene, limits, profile, attempts):
-    for presentation, connector in pilot_centers(scene, profile, limits):
+def select_path(scene, limits, profile, attempts, previous=None):
+    previous_center = previous['center'] if previous else None
+    for presentation, connector in pilot_centers(scene, profile, limits, previous_center):
         try:
-            entries = entry_candidates(presentation, profile)
+            exact = previous if previous is not None and np.linalg.norm(
+                presentation.center[:3, 3] - previous_center) < .005 else None
+            entries = entry_candidates(presentation, profile, exact)
             if not profile.contact:
-                entries = islice(entries, 2)
+                entries = islice(entries, 6)
             for route, standoff, point, grasp, angle, thresholds in entries:
                 candidate = qualify_candidate(presentation, route, standoff, grasp, angle, limits, profile,
                                               attempts, point, connector)
@@ -501,6 +506,28 @@ def select_path(scene, limits, profile, attempts):
         except (ValueError, np.linalg.LinAlgError) as error:
             attempts.append(dict(qualified=False, reason=str(error)))
     raise ValueError('No entry and rotation candidate passed the complete trajectory qualification.')
+
+
+def previous_presentation(directory, scene):
+    proof = json.loads((directory / 'proof.json').read_bytes())
+    controller = directory / 'controller.json'
+    reference = directory / 'mock_reference.json'
+    if (proof.get('profile') != 'pilot' or proof.get('success') is not True or
+            proof['model_signature'] != scene.problem.signature or
+            proof['bound_held_run']['run_id'] != scene.archive['run_id'] or
+            drawing.sha256_file(controller) != proof['controller_sha256'] or
+            drawing.sha256_file(reference) != proof['mock_reference_sha256']):
+        raise ValueError('The previous presentation must belong to this held carton and calibrated cell.')
+    plan = json.loads(controller.read_bytes())
+    entry = next(stage['start_s'] for stage in plan['stages'] if stage['id'] == 'start_periodic_motion')
+    point = min(plan['points'], key=lambda point: abs(point['time_s'] - entry))
+    if not math.isclose(point['time_s'], entry, rel_tol=0., abs_tol=1e-8):
+        raise ValueError('The previous presentation knot is missing.')
+    data = json.loads(reference.read_bytes())
+    return dict(center=np.asarray(point['carton_pose'], float)[:3, 3],
+                worker_q=np.asarray(data['initial_joints_rad'][WORKER]),
+                grasp=np.asarray(data['object_from_tcp'][WORKER]),
+                point=np.asarray(plan['grip_feature_carton_m']))
 
 
 def plan(args):
@@ -517,6 +544,9 @@ def plan(args):
                       left_jerk_rad_s3=MATCH_JERK_RAD_S3)
         scene = HeldCarton(output, args.reference, source=args.held_run, snapshot=args.snapshot_file,
                            repeat=args.repeat_from)
+        if not profile.contact:
+            scene.enable_pilot_clamp_check()
+            scene.check_pilot_clamp(scene.start)
         proof.update(bound_held_run=scene.archive, reference_path=str(scene.reference),
                      reference_sha256=scene.reference_sha256, model_signature=scene.problem.signature,
                      operation=scene.operation(profile.offsets_m[0]) if profile.contact else None,
@@ -524,9 +554,13 @@ def plan(args):
                      carton_geometry=scene.carton_binding)
         attempts = []
         proof['rotation_candidates'] = attempts
-        scene, point, grasp, closed_angle, thresholds, candidate = select_path(scene, limits, profile, attempts)
+        preferred = previous_presentation(args.previous_presentation, scene) if args.previous_presentation else None
+        scene, point, grasp, closed_angle, thresholds, candidate = select_path(scene, limits, profile, attempts, preferred)
         times, combined, transfer_s, entry_s, period_s, entry_limit, period_limit, amplitude, seams, qualification = candidate
         proof.update(qualification)
+        if not profile.contact:
+            proof.update(forearm_flange_planning_limit_m=PILOT_FOREARM_FLANGE_MIN_M,
+                         minimum_forearm_flange_m=scene.forearm_flange_min_m)
         proof.update(write_outputs(output, scene, times, combined, transfer_s, entry_s, period_s, point, grasp,
                                    closed_angle, limits, profile))
         proof.update(success=True, cycle_period_s=period_s, duration_s=float(times[-1]),
@@ -554,9 +588,11 @@ def main():
     parser.add_argument('--held-run', type=Path)
     parser.add_argument('--snapshot-file', type=Path)
     parser.add_argument('--repeat-from', type=Path)
+    parser.add_argument('--previous-presentation', type=Path, help='Try a checked 100 mm presentation from an earlier run first.')
     args = parser.parse_args()
     if ((args.held_run is None) != (args.snapshot_file is None)
             or (args.repeat_from is not None and args.held_run is None)
+            or (args.previous_presentation is not None and args.held_run is None)
             or (args.held_run is not None and args.profile != 'pilot')):
         parser.error('A bound pilot needs both --held-run and --snapshot-file.')
     plan(args)

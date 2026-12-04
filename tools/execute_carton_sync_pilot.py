@@ -17,7 +17,7 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
-from carton_sync_tracking import ARMS, pilot_command_limits
+from carton_sync_tracking import ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 from uwa_cell_motion.common import config, dump
@@ -43,6 +43,12 @@ def native_validate(plan, problem):
         raise ValueError('The task profile or N100 cell model differs from the frozen pilot.')
     groups = plan['phases']
     check_boundaries(dict(start=plan['start'], groups=groups), plan['start'], plan['end'], ARMS)
+    entry = groups[:plan['cartesian_phase_index']]
+    sequence = [(group['phase'], tuple(group['arms'])) for group in entry]
+    if (sequence not in ([('enter_standoff', (WORKER,))],
+                         [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]) or
+            plan.get('mock_review', {}).get('forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
+        raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
     envelope = speed_envelope(problem, ARMS, speed, tcp)
     for group in groups:
         for arm, trajectory in group['trajectories'].items():
@@ -65,6 +71,9 @@ def require_external_control():
 
 def execute_approved(client, store, ticket, component, plan, directory, result, save):
     client.connect()
+    check_start(client, plan['start'], ARMS)
+    store.check_active(ticket, component)
+    client.activate(ARMS)
     check_start(client, plan['start'], ARMS)
     session = CartonSyncSession(client, plan['preview']['robot_description'], plan['reference'], plan['command_limits'])
     result['controller_profiles'] = session.prepare(directory)
@@ -141,10 +150,12 @@ def run(args):
         mock = plan['mock_review']
         mock_note = (f"Mock observations · maximum left TCP deviation {mock['tcp_error_m'] * 1000:.2f} mm · "
                      f"maximum difference between holder-based carton positions {mock['holder_spread_m'] * 1000:.2f} mm · "
-                     f"minimum checked neighboring-arm clearance {mock['neighbor_gap_m'] * 1000:.2f} mm.")
+                     f"minimum checked neighboring-arm clearance {mock['neighbor_gap_m'] * 1000:.2f} mm · "
+                     f"minimum left forearm-to-flange model clearance {mock['forearm_flange_m'] * 1000:.2f} mm.")
         meta = dict(task=SYNC_TASK, stage='motion', risk='high', summary='Synchronize held carton · 100 mm pilot',
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
                             'transfer and entry, one steady rotation at a 100 mm stand-off, and the return upright. '
+                            'Only Left rear moves during its entry while the right holders stay in place. '
                             'A common stop during Cartesian following ends the run. A fresh start requires a new review.\n'
                             + mock_note),
                     arms=list(ARMS), components=[component], duration_s=plan['duration_s'],

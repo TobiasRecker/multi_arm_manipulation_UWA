@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 from shutil import copyfile
 
 from run_carton_drawing_continuation import held_drawing_reference, validate_request
@@ -81,7 +82,11 @@ def render(package, progress, *, mock=None):
 def validate_pilot_request(request):
     if not isinstance(request, dict) or request.get("left_rear_open") is not True:
         raise ValueError("Confirm that the left-rear gripper is open and empty.")
-    validate_request({key: value for key, value in request.items() if key != "left_rear_open"})
+    if "previous_pilot_run" in request and (not isinstance(request["previous_pilot_run"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", request["previous_pilot_run"])):
+        raise ValueError("Choose a recorded carton synchronization pilot.")
+    validate_request({key: value for key, value in request.items()
+                      if key not in {"left_rear_open", "previous_pilot_run"}})
 
 
 def pilot_inputs(progress, result, runs, request):
@@ -98,6 +103,12 @@ def pilot_inputs(progress, result, runs, request):
     if repeat:
         args.extend(("--repeat-from", repeat))
         result["held_drawing_run"] = repeat.name
+    if "previous_pilot_run" in request:
+        previous = runs / request["previous_pilot_run"]
+        record = load_json(previous / "run.json")
+        if record.get("program") != PROGRAM or record.get("mode") != "live":
+            raise ValueError("The previous presentation needs a recorded real carton pilot.")
+        args.extend(("--previous-presentation", previous / "sync"))
     return source, snapshot_path, args, status
 
 

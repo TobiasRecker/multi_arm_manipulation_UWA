@@ -64,10 +64,11 @@ vorgesehen. Die Koordinaten sind in Metern. Sie enthält folgende Felder.
 | `corners` | Objekt mit Eck-ID und je `centered_carton_m` für die Lage im zentrierten Kartonrahmen und `uncertainty_m` für deren obere Unsicherheit |
 
 Für den Pilot reicht eine vermessene linke Ecke. Der Planer prüft, ob
-Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen. Die
-Zustellung beginnt mit 5 mm Abstand und besteht aus Teilstrecken bis
-0,5 mm. Jeder mögliche Rückweg ist vorab geprüft. **Motion Review**
-bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.
+Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen. Mit den
+aktuellen 5 mm Vorabstand und 8 mm maximaler Suchstrecke muss die Summe
+der beiden Unsicherheiten unter 1,5 mm liegen. Die Zustellung besteht aus
+Teilstrecken bis 0,5 mm. Jeder mögliche Rückweg ist vorab geprüft.
+**Motion Review** bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.
 
 Am Vorpunkt werden die drei UR-Kraftsignale tariert. Die beiden rechten
 Arme bleiben während der Suche an ihrer geprüften Haltepose. Nach jedem

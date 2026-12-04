@@ -18,6 +18,9 @@ LIMITS = dict(max_linear_velocity=.03, max_angular_velocity=.10, max_joint_veloc
               max_joint_acceleration=.2, max_joint_jerk=.5)
 PILOT_WORKER_POSE_GAIN = [1.25, 1.25, 1.25, .8, .8, .8]
 HOLDER_CLOSURE_OFFSET_GAIN = 1.
+# Task planning clearance from forearm segment to flange centre. The
+# measured C403A0 posture had 125.4 mm in this calibrated proxy.
+PILOT_FOREARM_FLANGE_MIN_M = .135
 
 
 def pilot_command_limits(joint_limit, tcp_limit):
