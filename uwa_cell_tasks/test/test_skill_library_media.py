@@ -134,6 +134,7 @@ def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path
     command = popen.call_args.args[0]
     assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
     assert command[command.index("--mode") + 1] == mode
+    assert "--live-config" not in command
     assert library.read_json(Path(command[command.index("--request") + 1])) == request
 
 

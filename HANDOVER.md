@@ -36,8 +36,13 @@
   Regler sowie die aktuelle Aufnahme an eine ausdrückliche Motion Review.
   Das Paket mit exakten N100-Zeitstempeln bestand Modell-, Tempo- und
   Review-Prüfung auf N100. Separater N100-Mock bestätigte den Reglerwechsel
-  hin und zurück und keinen Wiederanlauf nach Resume. Für das reale
-  Ticket steht die Bestätigung des aktuellen Griffs und der linken Greifer aus.
+  hin und zurück und keinen Wiederanlauf nach Resume. Im realen Lauf
+  `cf0db0e3` nach der Bedienerfreigabe von Review `ab9621a8` stoppte links
+  hinten nativ mit `C403A0`. Die rechten JTCs liefen bis zum gemeinsamen
+  Stopp um 18:01:20 AWST weiter. Modellabstand rund 25 mm bei 40 mm Grenze
+  zwischen linkem hinterem Greifer und rechtem hinterem Handgelenk.
+  Alle Arme pausiert. Der kartesische Pilotabschnitt wurde in diesem Lauf
+  nicht erreicht.
   [Ausführung und Review](../../work/carton-sync-live-executor-20261204.md)
   [Stopp- und Bahnnachweise](../../work/carton-sync-stop-commissioning-20261204.md)
   [Arbeitsprotokoll und Entwurf](../../work/carton-sync-real-pilot-20261204.md)

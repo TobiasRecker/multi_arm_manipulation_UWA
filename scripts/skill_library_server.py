@@ -405,7 +405,7 @@ class Runs:
                            "--program", program, "--mode", mode, "--output", str(output)]
                 if program == PROGRAM_ID and mode in {"demo", "drawing_demo", "live"}:
                     command.extend(["--trajectory-catalog", str(self.directory / "trajectory-catalog")])
-            if (mode in {'live', 'calibrate'} and program not in {DRAWING_PROGRAM, CORNER_PROGRAM}
+            if (mode in {'live', 'calibrate'} and program not in {DRAWING_PROGRAM, CORNER_PROGRAM, SYNC_PROGRAM}
                     or program == PEN_PROGRAM and mode == 'plan'):
                 command.extend(["--live-config", str(self.live_config)])
             started_at = now()
