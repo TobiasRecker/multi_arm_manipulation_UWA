@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Compile and check an offline three-arm grip of a periodically moving carton."""
+
+import argparse
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import time
+
+import numpy as np
+from scipy.interpolate import BPoly, make_interp_spline
+from scipy.spatial.transform import Rotation
+
+import plan_carton_drawing_1to1 as drawing
+from carton_sync_geometry import ARCHIVE, HOLDERS, JAW, JOINTS, PADS, ROBOT_IDS, WORKER, WORKER_JOINTS, HeldCarton
+from uwa_cell_motion.carton_paths import quintic, solve_near
+from uwa_cell_motion.motion_envelope import MotionEnvelope
+from uwa_cell_tasks.contact_drawing import controller_spline
+
+AMPLITUDE_CANDIDATES_DEG = (5., 3., 2.)
+SAMPLES_PER_PERIOD = 96
+MATCH_TCP_M_S = .030
+MATCH_ANGULAR_RAD_S = .10
+MATCH_JERK_RAD_S3 = .5
+REFERENCE_OFFSETS_M = (.030, .020, .010, 0.)
+APPROACH_PROFILES = {'reference': REFERENCE_OFFSETS_M, 'video': (.100, .065, .030, 0.)}
+ARM_COLUMNS = {arm: np.array([JOINTS.index(j) for j in drawing.joint_names(arm)]) for arm in ROBOT_IDS}
+
+
+@dataclass(frozen=True)
+class ApproachProfile:
+    offsets_m: tuple[float, float, float, float]
+
+    @property
+    def stages(self):
+        start, first, second, _ = (round(offset * 1000) for offset in self.offsets_m)
+        return (
+            ('start_periodic_motion', 0., 1.),
+            (f'track_at_{start}_mm', 1., 2.),
+            (f'advance_to_{first}_mm', 2., 2.25),
+            (f'advance_to_{second}_mm', 2.25, 2.5),
+            ('advance_to_grasp', 2.5, 2.75),
+            ('close_while_moving', 2.75, 3.),
+            ('hold_while_moving', 3., 4.),
+            ('stop_upright_all_held', 4., 5.),
+        )
+
+    def stage_at(self, progress):
+        stages = self.stages
+        return next((name for name, _, end in stages if progress < end), stages[-1][0])
+
+    def gap(self, progress):
+        if progress <= 2.:
+            return self.offsets_m[0], 0.
+        if progress >= 2.75:
+            return self.offsets_m[-1], 0.
+        step = min(2, int(4 * (progress - 2.)))
+        u = 4 * (progress - 2.) - step
+        if self.offsets_m == REFERENCE_OFFSETS_M:
+            # Preserve the archived reference arithmetic and replay artifacts.
+            value = .030 - .010 * (step + float(quintic(u)))
+            return value, -.04 * 30 * u**2 * (1 - u)**2
+        start, end = self.offsets_m[step:step + 2]
+        delta = end - start
+        return start + delta * float(quintic(u)), 4 * delta * 30 * u**2 * (1 - u)**2
+
+
+def phase(progress):
+    """Unwrapped rotation phase in radians, with C2-compatible ramp ends."""
+    if progress < 1.:
+        cycles = progress**3 - .5 * progress**4
+    elif progress > 4.:
+        x = progress - 4.
+        cycles = 3.5 + x - x**3 + .5 * x**4
+    else:
+        cycles = progress - .5
+    return math.tau * cycles
+
+
+def pose_at(center, progress, amplitude_deg):
+    angle = phase(progress)
+    axes = np.deg2rad([amplitude_deg * math.sin(angle), 0., amplitude_deg * math.sin(2 * angle)])
+    pose = center.copy()
+    pose[:3, :3] = pose[:3, :3] @ Rotation.from_rotvec(axes).as_matrix()
+    return pose
+
+
+def jaw_at(progress, closed_angle):
+    return closed_angle * float(quintic(np.clip(4 * (progress - 2.75), 0., 1.)))
+
+
+def local_worker_ik(scene, target, state):
+    q0 = np.array([state[j] for j in WORKER_JOINTS])
+    q = q0.copy()
+    trial = dict(state)
+    for _ in range(20):
+        trial.update(zip(WORKER_JOINTS, q, strict=True))
+        current, jacobian = scene.teacher.arm_kinematics(WORKER, trial)
+        error = np.r_[target[:3, 3] - current[:3, 3],
+                      Rotation.from_matrix(target[:3, :3] @ current[:3, :3].T).as_rotvec()]
+        if np.max(np.abs(error)) < 1e-9:
+            if np.max(np.abs(q - q0)) > .5:
+                raise ValueError('Left-rear IK changed branch')
+            return trial
+        step = np.linalg.solve(jacobian, error)
+        q += step * min(1., .15 / max(np.max(np.abs(step)), 1e-12))
+        if any(not scene.problem.collision.bounds[j][0] <= v <= scene.problem.collision.bounds[j][1]
+               for j, v in zip(WORKER_JOINTS, q, strict=True)):
+            raise ValueError('Left-rear IK exceeds joint bounds')
+    raise ValueError('Left-rear continuous IK did not converge')
+
+
+def find_entry(scene, standoff_m):
+    park = np.array([scene.start[j] for j in WORKER_JOINTS])
+    archived_entry = scene.reference.with_name('approach_y_max.json')
+    proof = json.loads(scene.reference.read_bytes())
+    if drawing.sha256_file(archived_entry) != proof['controller_files']['approach_y_max']:
+        raise ValueError('Archived left-rear seed changed')
+    draw_state = json.loads(archived_entry.read_bytes())['start']
+    draw_seed = np.array([draw_state[j] for j in WORKER_JOINTS])
+    bounds = np.array([scene.problem.collision.bounds[j] for j in WORKER_JOINTS])
+    seeds = [draw_seed, park, draw_seed * [1., 1., -1., 1., 1., 1.]]
+    attempts = []
+    for point, grasp in scene.grip_candidates():
+        target = scene.center @ scene.offset_tool(grasp, standoff_m)
+        for seed in seeds:
+            try:
+                q = solve_near(scene.problem, WORKER, scene.start, target, seed)
+            except ValueError as error:
+                attempts.append(str(error))
+                continue
+            for candidate in drawing.expand_periodic_branches(q, park, bounds)[:2]:
+                standoff = dict(scene.start, **dict(zip(WORKER_JOINTS, candidate, strict=True)))
+                try:
+                    scene.check(scene.center, standoff)
+                    inserted = standoff
+                    steps = max(10, math.ceil(standoff_m / .003))
+                    for separation in np.linspace(standoff_m, 0., steps + 1)[1:]:
+                        inserted = local_worker_ik(scene, scene.center @ scene.offset_tool(grasp, separation), inserted)
+                        scene.check(scene.center, inserted)
+                    closed_angle, thresholds = scene.close_angle(scene.center, inserted)
+                    route = drawing._plan_worker_route(scene, scene.problem, scene.center, scene.start, park, candidate)
+                    return route, standoff, point, grasp, closed_angle, thresholds
+                except (ValueError, np.linalg.LinAlgError) as error:
+                    attempts.append(str(error))
+    reasons = '; '.join(dict.fromkeys(attempts))
+    raise ValueError(f'No checked left-rear rim approach from the archived lift: {reasons}')
+
+
+def periodic_points(scene, start, grasp, amplitude_deg, profile):
+    progress = np.linspace(0., 5., 5 * SAMPLES_PER_PERIOD + 1)
+    rows = [np.array([start[j] for j in JOINTS])]
+    state = start
+    for u in progress[1:]:
+        pose = pose_at(scene.center, u, amplitude_deg)
+        state = scene.teacher.solve(pose, state)
+        state = local_worker_ik(scene, pose @ scene.offset_tool(grasp, profile.gap(u)[0]), state)
+        rows.append(np.array([state[j] for j in JOINTS]))
+    rows = np.stack(rows)
+    rest = np.zeros(len(JOINTS))
+    derivative_conditions = [(1, rest), (2, rest)]
+    spline = make_interp_spline(progress, rows, k=5, bc_type=(derivative_conditions, derivative_conditions))
+    values = np.stack([rows, spline(progress, 1), spline(progress, 2)], axis=1)
+    values[0, 1:] = values[-1, 1:] = 0.
+    seams = []
+    for stage, start_u, end_u in (profile.stages[1], profile.stages[-2]):
+        start_i, end_i = (round(u * SAMPLES_PER_PERIOD) for u in (start_u, end_u))
+        indices = slice(start_i, end_i + 1)
+        period = rows[indices].copy()
+        mismatch = float(np.max(np.abs(period[-1] - period[0])))
+        if mismatch > 1e-6:
+            raise ValueError(f'{stage}: joint cycle does not close ({mismatch:.6g} rad)')
+        period[-1] = period[0]
+        periodic = make_interp_spline(progress[indices], period, k=5, bc_type='periodic')
+        values[indices] = np.stack([period, periodic(progress[indices], 1), periodic(progress[indices], 2)], axis=1)
+        values[end_i] = values[start_i]
+        seams.append(dict(stage=stage, independent_ik_seam_error_rad=mismatch,
+                          controller_position_velocity_acceleration_equal=True))
+    return progress, values, seams
+
+
+def scale_trajectory(scene, times, values, limits):
+    """Apply a single common time law and prove bounds on the output quintics."""
+    frames = {arm: [dict(frame=arm + '_tool0', offset_m=[0., 0., 0.]),
+                    dict(frame=arm + '_robotiq_85_base_link', offset_m=[0., 0., .145])]
+              for arm in ROBOT_IDS}
+    envelope = {
+        arm: MotionEnvelope(scene.problem.original_description, {arm: frames[arm]},
+                            limits['left_joint_rad_s'] if arm == WORKER else limits['joint_rad_s'],
+                            limits['left_tcp_m_s'] if arm == WORKER else limits['tcp_m_s'])
+        for arm in ROBOT_IDS
+    }
+    spline = BPoly.from_derivatives(times, values)
+    coefficients = spline.c
+    widths = np.diff(times)[None, :, None]
+    speed = 5 * np.diff(coefficients, axis=0) / widths
+    acceleration = 4 * np.diff(speed, axis=0) / widths
+    jerk = 3 * np.diff(acceleration, axis=0) / widths
+    left = ARM_COLUMNS[WORKER]
+    max_left_speed = np.sum(np.max(np.abs(speed[:, :, left]), axis=0), axis=1)
+    max_left_acceleration = np.sum(np.max(np.abs(acceleration[:, :, left]), axis=0), axis=1)
+    midpoints = (times[:-1] + times[1:]) * .5
+    angular_midpoint = []
+    for q, qd in zip(spline(midpoints), spline(midpoints, 1), strict=True):
+        state = dict(scene.start, **dict(zip(JOINTS, q, strict=True)))
+        _, jacobian = scene.teacher.arm_kinematics(WORKER, state)
+        angular_midpoint.append(np.linalg.norm(jacobian[3:] @ qd[left]))
+    # An upstream joint rotates a downstream axis at no more than its own
+    # speed. This bounds the variation from the exact angular midpoint rate.
+    angular_acceleration = max_left_acceleration + .5 * max_left_speed**2
+    angular = np.max(np.minimum(max_left_speed,
+                               angular_midpoint + .5 * np.diff(times) * angular_acceleration))
+    factors = {
+        'joint_velocity': np.max(np.abs(speed)) / limits['joint_rad_s'],
+        'left_joint_velocity': np.max(np.abs(speed[:, :, left])) / limits['left_joint_rad_s'],
+        'joint_acceleration': math.sqrt(np.max(np.abs(acceleration)) / limits['acceleration_rad_s2']),
+        'joint_jerk': math.cbrt(np.max(np.abs(jerk)) / limits['jerk_rad_s3']),
+        'left_joint_jerk': math.cbrt(np.max(np.abs(jerk[:, :, left])) / limits['left_jerk_rad_s3']),
+        'left_tcp_angular_velocity': angular / limits['left_angular_rad_s'],
+    }
+    limiting = max(factors, key=factors.get)
+    scale = float(factors[limiting])
+    if limiting in ('joint_velocity', 'left_joint_velocity'):
+        columns = left if limiting == 'left_joint_velocity' else np.arange(len(JOINTS))
+        joint = int(np.unravel_index(np.argmax(np.abs(speed[:, :, columns])), speed[:, :, columns].shape)[-1])
+        limiting = JOINTS[columns[joint]] + '_velocity'
+    for _ in range(4):
+        scaled_times = times * scale
+        scaled = values.copy()
+        scaled[:, 1] /= scale
+        scaled[:, 2] /= scale**2
+        additional = {}
+        for arm, columns in ARM_COLUMNS.items():
+            points = [dict(time=float(t), positions=v[0, columns].tolist(),
+                           velocities=v[1, columns].tolist(), accelerations=v[2, columns].tolist())
+                      for t, v in zip(scaled_times, scaled, strict=True)]
+            additional[arm] = envelope[arm].time_scale(arm, points)
+        max_arm = max(additional, key=additional.get)
+        if additional[max_arm] <= 1. + 1e-10:
+            return scale, scaled_times, scaled, limiting
+        if additional[max_arm] > 1.00001:
+            # The Bernstein velocity bound already passes at this scale. Only
+            # TCP translation or nanosecond timestamp rounding can extend it.
+            limiting = f'{max_arm}_tcp_translation'
+        scale *= additional[max_arm]
+    raise ValueError('Could not qualify common controller timing at the profile cap')
+
+
+def audit(scene, times, values, entry_s, period_s, grasp, angle, amplitude_deg, profile):
+    scene.neighbor_gap_m = math.inf
+    spline = BPoly.from_derivatives(times, values)
+    widths = np.diff(times)
+    count = np.maximum(1, np.ceil(5 * np.max(np.abs(np.diff(spline.c, axis=0)), axis=(0, 2)) / .0025))
+    instants = [times[0]]
+    for i, n in enumerate(count.astype(int)):
+        instants.extend(np.linspace(times[i], times[i] + widths[i], n + 1)[1:])
+    state = dict(scene.start)
+    worker_error = worker_angle = fixed_error = fixed_angle = carton_error = carton_angle = 0.
+    closed_contact_samples = 0
+    closure_min_angular = math.inf
+    stage_counts = {'enter_standoff': 0, **{name: 0 for name, _, _ in profile.stages}}
+    for elapsed, q, qd in zip(instants, spline(instants), spline(instants, 1), strict=True):
+        state.update(zip(JOINTS, q, strict=True))
+        progress = np.clip((elapsed - entry_s) / period_s, 0., 5.)
+        stage = 'enter_standoff' if elapsed < entry_s else profile.stage_at(progress)
+        actual = {arm: scene.problem.chains[arm].forward(state) for arm in (*HOLDERS, WORKER)}
+        object_pose = actual[HOLDERS[0]] @ np.linalg.inv(scene.offsets[HOLDERS[0]])
+        try:
+            scene.check(object_pose, state, jaw_at(progress, angle), progress >= 2.75)
+            if progress >= 3.:
+                scene.check_closed_contacts(object_pose, state, angle)
+                closed_contact_samples += 1
+        except ValueError as error:
+            raise ValueError(f'{stage} at {elapsed:.3f} s: {error}') from error
+        if 2.75 <= progress <= 3.:
+            _, jacobian = scene.teacher.arm_kinematics(HOLDERS[0], state)
+            angular = np.linalg.norm(jacobian[3:] @ qd[ARM_COLUMNS[HOLDERS[0]]])
+            closure_min_angular = min(closure_min_angular, float(angular))
+        right = actual[HOLDERS[1]]
+        target_right = object_pose @ scene.offsets[HOLDERS[1]]
+        fixed_error = max(fixed_error, float(np.linalg.norm(right[:3, 3] - target_right[:3, 3])))
+        fixed_angle = max(fixed_angle, Rotation.from_matrix(right[:3, :3] @ target_right[:3, :3].T).magnitude())
+        if elapsed >= entry_s:
+            expected_pose = pose_at(scene.center, progress, amplitude_deg)
+            carton_error = max(carton_error, np.linalg.norm(object_pose[:3, 3] - expected_pose[:3, 3]))
+            carton_angle = max(carton_angle, Rotation.from_matrix(
+                object_pose[:3, :3] @ expected_pose[:3, :3].T).magnitude())
+            left = actual[WORKER]
+            target_left = object_pose @ scene.offset_tool(grasp, profile.gap(progress)[0])
+            worker_error = max(worker_error, float(np.linalg.norm(left[:3, 3] - target_left[:3, 3])))
+            worker_angle = max(worker_angle, Rotation.from_matrix(left[:3, :3] @ target_left[:3, :3].T).magnitude())
+        stage_counts[stage] += 1
+    if fixed_error > .0001 or fixed_angle > .001:
+        raise ValueError('Holder grasp closure violates 0.1 mm / 1 mrad')
+    if worker_error > .00025 or worker_angle > .001:
+        raise ValueError(f'Left TCP leaves the moving approach corridor ({worker_error:.4g} m, {worker_angle:.4g} rad)')
+    if carton_error > .00025 or carton_angle > .001:
+        raise ValueError(f'Carton leaves the periodic reference ({carton_error:.4g} m, {carton_angle:.4g} rad)')
+    return dict(minimum_neighbor_gap_m=scene.neighbor_gap_m, max_fixed_grip_error_m=fixed_error,
+                max_fixed_grip_error_rad=fixed_angle, max_left_tracking_error_m=worker_error,
+                max_left_tracking_error_rad=worker_angle, max_carton_path_error_m=carton_error,
+                max_carton_path_error_rad=carton_angle, checked_samples=len(instants),
+                geometry_check_step_rad=.0025, stage_check_samples=stage_counts,
+                modeled_closed_contact_samples=closed_contact_samples,
+                closure_min_carton_angular_speed_rad_s=closure_min_angular)
+
+
+def write_outputs(output, scene, times, values, entry_s, period_s, point, grasp, closed_angle, limits, profile):
+    model = scene.visual_model.relative_to(output).as_posix()
+    model_sha = drawing.sha256_file(scene.visual_model)
+    stages = [dict(id='enter_standoff', start_s=0., end_s=entry_s)]
+    stages.extend(dict(id=name, start_s=entry_s + begin * period_s, end_s=entry_s + end * period_s)
+                  for name, begin, end in profile.stages)
+    state = dict(scene.start)
+    points = []
+    first = int(np.searchsorted(times, entry_s - 1e-10))
+    finger_positions = {scene.problem.names[arm][6]: scene.start[scene.problem.names[arm][6]]
+                        for arm in ROBOT_IDS}
+    finger_positions.update(scene.jaws)
+    held_pad_features = {}
+    for arm in HOLDERS:
+        transform = drawing.Chain(scene.problem.original_description, arm + '_tool0',
+                                  arm + '_robotiq_85_base_link').forward({})
+        held_pad_features[arm] = (transform @ [0., 0., .145, 1.])[:3]
+    for index, (t, v) in enumerate(zip(times, values, strict=True)):
+        state.update(zip(JOINTS, v[0], strict=True))
+        progress = max(0., (index - first) / SAMPLES_PER_PERIOD)
+        entrance = index < first
+        pose = scene.problem.chains[HOLDERS[0]].forward(state) @ np.linalg.inv(scene.offsets[HOLDERS[0]])
+        left = scene.problem.chains[WORKER].forward(state)
+        pads = {arm: (scene.problem.chains[arm].forward(state) @ [*feature, 1.])[:3].tolist()
+                for arm, feature in held_pad_features.items()}
+        points.append(dict(time_s=float(t), phase_rad=phase(progress), gap_m=None if entrance else profile.gap(progress)[0],
+                           positions=v[0].tolist(), velocities=v[1].tolist(), accelerations=v[2].tolist(),
+                           carton_pose=pose.tolist(), left_grip_world_m=(left @ [*scene.feature_tcp, 1.])[:3].tolist(),
+                           holder_grip_world_m=pads, grasp_closed=bool(progress >= 3.),
+                           finger_positions=dict(finger_positions, **{JAW: jaw_at(progress, closed_angle)}),
+                           stage='enter_standoff' if entrance else profile.stage_at(progress)))
+    controller = output / 'controller.json'
+    drawing.write_json(controller, dict(
+        schema_version=1, joint_names=JOINTS, model_urdf=model, model_urdf_sha256=model_sha,
+        carton_dimensions_m=scene.dimensions.tolist(), grip_feature_carton_m=point.tolist(),
+        initial_joints_rad={arm: values[0, 0, columns].tolist() for arm, columns in ARM_COLUMNS.items()},
+        points=points, stages=stages, limits=limits))
+    dynamic_times = times[first:] - times[first]
+    dynamic_values = values[first:]
+    gaps = [profile.gap(np.clip(elapsed / period_s, 0., 5.)) for elapsed in dynamic_times]
+    reference = output / 'mock_reference.json'
+    drawing.write_json(reference, dict(
+        schema_version=1, times_s=dynamic_times.tolist(),
+        initial_joints_rad={arm: dynamic_values[0, 0, columns].tolist() for arm, columns in ARM_COLUMNS.items()},
+        right_joints_rad={arm: dynamic_values[:, 0, ARM_COLUMNS[arm]].tolist() for arm in HOLDERS},
+        right_velocity_rad_s={arm: dynamic_values[:, 1, ARM_COLUMNS[arm]].tolist() for arm in HOLDERS},
+        right_acceleration_rad_s2={arm: dynamic_values[:, 2, ARM_COLUMNS[arm]].tolist() for arm in HOLDERS},
+        object_from_tcp={arm: t.tolist() for arm, t in dict(scene.offsets, **{WORKER: grasp}).items()},
+        world_from_base={arm: matrix.tolist() for arm, matrix in scene.world_from_base.items()},
+        left_offset_m=[offset for offset, _ in gaps], left_offset_rate_m_s=[rate / period_s for _, rate in gaps],
+        left_approach_axis_tcp=scene.approach_axis_tcp.tolist(), tcp_frame='tool0',
+        left_offset_convention='Positive offsets are opposite the approach axis',
+        model_urdf=model, model_urdf_sha256=model_sha))
+    return dict(controller_file=controller.name, controller_sha256=drawing.sha256_file(controller),
+                mock_reference_file=reference.name, mock_reference_sha256=drawing.sha256_file(reference),
+                model_urdf=model, model_urdf_sha256=model_sha, stages=stages)
+
+
+def plan(args):
+    begun = time.monotonic()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    profile = ApproachProfile(APPROACH_PROFILES[args.profile])
+    proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
+                 profile=args.profile, approach_offsets_m=profile.offsets_m)
+    try:
+        limits = drawing.drawing_limits(args.speed_percent)
+        limits.update(jerk_rad_s3=drawing.JERK_RAD_S3, left_joint_rad_s=min(.10, limits['joint_rad_s']),
+                      left_tcp_m_s=MATCH_TCP_M_S, left_angular_rad_s=MATCH_ANGULAR_RAD_S,
+                      left_jerk_rad_s3=MATCH_JERK_RAD_S3)
+        scene = HeldCarton(output, args.reference)
+        proof.update(bound_held_run=scene.archive, reference_path=str(scene.reference),
+                     reference_sha256=scene.reference_sha256, model_signature=scene.problem.signature,
+                     operation=scene.operation(profile.offsets_m[0]), speed_percent=args.speed_percent, limits=limits,
+                     carton_geometry=scene.carton_binding)
+        route, standoff, point, grasp, closed_angle, thresholds = find_entry(scene, profile.offsets_m[0])
+        print('Found open rim approach and modeled two-pad closure', flush=True)
+        entry_rows = []
+        for row in route:
+            state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
+            entry_rows.append([state[j] for j in JOINTS])
+        entry_base_times, entry_values, _, _ = controller_spline(
+            entry_rows, np.linspace(0., 1., len(route)),
+            (limits['joint_rad_s'], limits['acceleration_rad_s2'], limits['left_jerk_rad_s3']), 'enter_standoff')
+        _, entry_times, entry, entry_limit = scale_trajectory(scene, entry_base_times, entry_values, limits)
+        entry_s = float(entry_times[-1])
+        attempts = []
+        proof['rotation_candidates'] = attempts
+        for amplitude in AMPLITUDE_CANDIDATES_DEG:
+            candidate = dict(amplitude_deg_per_axis=amplitude)
+            attempts.append(candidate)
+            try:
+                progress, values, seams = periodic_points(scene, standoff, grasp, amplitude, profile)
+                period_s, dynamic_times, dynamic, period_limit = scale_trajectory(scene, progress, values, limits)
+                if np.max(np.abs(entry[-1] - dynamic[0])) > 1e-6:
+                    raise ValueError('Entry and synchronous motion do not share an exact C2 junction')
+                times = np.r_[entry_times[:-1], entry_s + dynamic_times]
+                combined = np.concatenate([entry[:-1], dynamic])
+                qualification = audit(scene, times, combined, entry_s, period_s, grasp, closed_angle, amplitude, profile)
+            except (ValueError, np.linalg.LinAlgError) as error:
+                candidate.update(qualified=False, reason=str(error))
+                print(f'{amplitude:g}° per axis rejected: {error}', flush=True)
+            else:
+                candidate['qualified'] = True
+                proof.update(qualification)
+                break
+        else:
+            raise ValueError('No candidate rotation amplitude passed full trajectory qualification')
+        proof.update(write_outputs(output, scene, times, combined, entry_s, period_s, point, grasp, closed_angle, limits,
+                                   profile))
+        proof.update(success=True, cycle_period_s=period_s, duration_s=float(times[-1]),
+                     limiting_commands=dict(entry=entry_limit, periodic_motion=period_limit),
+                     nominal_grip_site_carton_m=point.tolist(), nominal_closed_jaw_rad=closed_angle,
+                     nominal_pad_contact_angles_rad=thresholds, modeled_pad_links=PADS, periodic_seams=seams,
+                     rotation_axes_carton=['x', 'z'], rotation_amplitudes_deg=[amplitude, amplitude],
+                     rotation_frequency_ratio=[1, 2])
+    except (ValueError, KeyError, OSError, np.linalg.LinAlgError) as error:
+        proof['error'] = str(error)
+        raise
+    finally:
+        proof['elapsed_s'] = time.monotonic() - begun
+        drawing.write_json(output / 'proof.json', proof)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--reference', type=Path, default=ARCHIVE)
+    parser.add_argument('--profile', choices=tuple(APPROACH_PROFILES), default='reference')
+    parser.add_argument('--speed-percent', type=float, default=drawing.START_PERCENT)
+    plan(parser.parse_args())
+
+
+if __name__ == '__main__':
+    main()

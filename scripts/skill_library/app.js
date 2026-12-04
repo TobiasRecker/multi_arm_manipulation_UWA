@@ -552,7 +552,7 @@ function actions(program) {
     }
   } else if (synchronizedGrasp) {
     if (program.archive_blocker) section.append(element("p", "feedback", program.archive_blocker));
-    else section.append(element("p", "", "Both actions use the archived carton grasp. Run mock also exercises the local controllers with simulated force."));
+    else section.append(element("p", "", "Plans use the archived carton grasp. The standard preview and mock run start following at 30 mm."));
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -594,6 +594,7 @@ function actions(program) {
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
     buttons.append(startButton(program, "demo", "Plan and preview", "primary"),
+      startButton(program, "video", "Plan 100 mm preview", "secondary"),
       startButton(program, "mock", "Run mock", "secondary"));
   } else if (home) {
     buttons.append(startButton(program, "plan", "Plan only", "secondary"),
@@ -654,7 +655,8 @@ function runBadge(run) {
   const label = waiting ? "REVIEW REQUIRED" : incomplete ? "NO COMPLETE PATH" :
     ({ running: "RUNNING", succeeded: "COMPLETE", failed: "FAILED" }[run.state] || "UNKNOWN");
   const mode = { live: "CELL", demo: "OFFLINE DEMO", drawing_demo: "OFFLINE DRAWING", calibrate: "OAK4 CALIBRATION",
-    setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY", mock: "LOCAL MOCK" }[run.mode];
+    setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY",
+    mock: "LOCAL MOCK", video: "100 MM OFFLINE PREVIEW" }[run.mode];
   return element("strong", `status ${incomplete ? "failed" : run.state}`, `${mode} · ${label}`);
 }
 
@@ -704,6 +706,15 @@ function summarizeResult(result, mode) {
   }
   if (typeof result.sync_qualified === "boolean") {
     rows.push(["Coordinated path", result.sync_qualified ? "OFFLINE QUALIFIED" : "INCOMPLETE"]);
+    if (Number.isFinite(result.starting_standoff_mm)) {
+      rows.push(["Starting stand-off", `${result.starting_standoff_mm.toFixed(0)} mm`]);
+    }
+    if (Number.isFinite(result.cycle_period_s)) {
+      rows.push(["Rotation period", `${result.cycle_period_s.toFixed(1)} s`]);
+    }
+    if (Number.isFinite(result.duration_s)) {
+      rows.push(["Nominal motion", `${result.duration_s.toFixed(1)} s`]);
+    }
     if (Number.isFinite(result.min_neighbor_gap_mm)) {
       rows.push(["Smallest neighbour gap", `${result.min_neighbor_gap_mm.toFixed(1)} mm`]);
     }

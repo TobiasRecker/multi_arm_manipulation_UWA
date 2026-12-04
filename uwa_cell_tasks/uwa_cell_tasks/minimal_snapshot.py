@@ -11,8 +11,11 @@ from uwa_cell_motion.common import ROBOT_IDS
 from uwa_cell_motion.hardware_state import require_domain
 
 
-def observe(mode='hardware', timeout=15.):
+def observe(mode='hardware', timeout=15., *, arm=None, received_after=0.):
+    if arm is not None and arm not in ROBOT_IDS:
+        raise ValueError(f'Unknown arm: {arm}')
     require_domain(mode)
+    required = set(ROBOT_IDS) if arm is None else {arm}
     owns = not rclpy.ok()
     if owns:
         rclpy.init(args=[])
@@ -34,16 +37,18 @@ def observe(mode='hardware', timeout=15.):
         while True:
             rclpy.spin_once(node, timeout_sec=.05)
             records = latest.get('records', {})
+            if arm is not None:
+                records = {arm: records[arm]} if arm in records else {}
             now = time.monotonic()
             def usable(row):
                 if not isinstance(row,dict):
                     return False
                 stamp = row.get('received_monotonic_s',row.get('received',0.))
                 q = row.get('q',())
-                return (type(stamp) in (int,float) and 0 <= now-stamp <= .2 and
+                return (type(stamp) in (int,float) and stamp >= received_after and 0 <= now-stamp <= .2 and
                         isinstance(q,list) and len(q)==6 and
                         all(type(v) in (int,float) and math.isfinite(v) for v in q))
-            if set(records) == set(ROBOT_IDS) and all(usable(row) for row in records.values()):
+            if set(records) == required and all(usable(row) for row in records.values()):
                 break
             if now >= deadline:
                 raise TimeoutError('Current native positions unavailable for planning snapshot')

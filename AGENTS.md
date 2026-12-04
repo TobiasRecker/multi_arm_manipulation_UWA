@@ -1,5 +1,19 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Bewegten Karton synchron greifen, Nutzerentscheidung 04.12.2026
+
+- **Synchronize and grasp held carton** zunächst offline und in ROS-Mock
+  entwickeln. Links hinten folgt dem Karton mit geöffneten Backen und
+  stellt schrittweise zur Bahnphase zu. Die beiden rechten Halter drehen
+  beim Schließen weiter. Die festen Griffrelationen danach eine volle
+  Periode beibehalten und gemeinsam aufrecht halten.
+- Für die Nachführung den Werkstück-Twist am TCP einschließlich
+  rotierendem Hebelarm und relativer Vorschubgeschwindigkeit auswerten.
+  Bei Nachgiebigkeit die äußere Rückführung auf die Gleichgewichtspose
+  des MATCH-Reglers beziehen. Feste Perioden nur mit geprüfter Gelenknaht
+  und gleichem Griffzustand wiederverwenden. Den bewegten Zustell- und
+  Schließablauf separat prüfen. [Bedienung](docs/carton_sync_grasp.md)
+
 ## Program Library, Übernahme geprüfter Bahnen, 04.12.2026
 
 - Die vollständig geprüfte feste 264,576-s-Kartonbahn bei passendem
@@ -87,8 +101,11 @@
   Die Auftragseinstufung bleibt high und verlangt die Bedienerfreigabe.
 - Nutzerauftrag 03.12.2026: Nach erfolgreich abgeschlossenem **Turn and
   draw held carton** kann **Carton is still held** den unveränderten Griff
-  für eine Wiederholung bestätigen. Neue Bahn an die bestätigte
-  Zeichnungsendpose und frische N100-Istwinkel binden. Die Buttons
+  für eine Wiederholung bestätigen. Präzisierung 04.12.2026: Die
+  geprüfte Zeichenpose ist Referenz für den direkten Replay. Bei einer
+  anderen Stellung den Anschluss aus frischen N100-Istwinkeln prüfen,
+  sobald beide Halter zur bestätigten Griffrelation passen. Bei
+  widersprüchlicher Griffgeometrie Objektpose und Griffe neu binden. Die Buttons
   **Plan held carton** und **Review dry run** verwenden diese Phase.
   Wenn Endzustand und erste Zeichen-Vorpose zusammenfallen, direkt dort
   einsteigen. Keine automatische Fahrt durch die Bestätigung.

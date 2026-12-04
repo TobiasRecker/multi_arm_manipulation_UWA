@@ -31,7 +31,7 @@ from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availabi
 from run_carton_drawing_continuation import (
     PROGRAM as DRAWING_PROGRAM, catalog as drawing_catalog, validate_request as drawing_request,
 )
-from run_carton_sync_grasp import PROGRAM as SYNC_PROGRAM, catalog as sync_catalog
+from run_carton_sync_grasp import MODES as SYNC_MODES, PROGRAM as SYNC_PROGRAM, catalog as sync_catalog
 from run_return_home import PROGRAM as HOME_PROGRAM, catalog as home_catalog, validate_request as home_request
 from object_scan_library import Scans, catalog as scan_catalog
 from published_motion import (DRAWING_PREVIEW, PREVIEWS as MODEL_PREVIEWS, WOOD_PLAN_URL, WOOD_PREVIEW,
@@ -332,7 +332,7 @@ class Runs:
         allowed = {PROGRAM_ID: {"demo", "drawing_demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
                    MULTI_CAMERA_PROGRAM: {'setup', 'gui'}, PEN_PROGRAM: {'inspect', 'plan', 'live'},
                    HOME_PROGRAM: {'demo', 'plan', 'live'}, DRAWING_PROGRAM: {'demo', 'plan', 'live'},
-                   CORNER_PROGRAM: {'demo', 'plan', 'live'}, SYNC_PROGRAM: {'demo', 'mock'}}
+                   CORNER_PROGRAM: {'demo', 'plan', 'live'}, SYNC_PROGRAM: SYNC_MODES}
         if not isinstance(program, str) or not isinstance(mode, str) or program not in allowed or mode not in allowed[program]:
             raise ValueError("Choose a program and execution mode from the library.")
         if program == HOME_PROGRAM and mode != 'demo':

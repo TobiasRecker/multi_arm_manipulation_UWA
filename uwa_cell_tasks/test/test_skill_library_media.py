@@ -78,7 +78,7 @@ def test_corner_library_requires_live_confirmation_and_routes_to_its_runner(tmp_
     assert library.read_json(Path(command[command.index("--request") + 1])) == repeat_options
 
 
-@pytest.mark.parametrize("mode", ("demo", "mock"))
+@pytest.mark.parametrize("mode", ("demo", "mock", "video"))
 def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, monkeypatch, mode):
     import run_carton_sync_grasp as synchronization
 
@@ -106,22 +106,90 @@ def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, mo
     assert run["program"] == library.SYNC_PROGRAM
 
 
-def test_corner_proof_requires_the_declared_run_artifact(tmp_path):
+@pytest.mark.parametrize(("mode", "offset"), (("demo", 0.03), ("video", 0.1)))
+def test_synchronization_previews_plan_the_intended_profile(tmp_path, monkeypatch, mode, offset):
+    import run_carton_sync_grasp as synchronization
+
+    def simulate(command, _log, _timeout):
+        tool, *args = command
+        target = args[args.index("--output") + 1]
+        if tool == "plan_carton_sync_grasp.py":
+            assert ("--profile" in args) == (mode == "video")
+            if mode == "video":
+                assert args[args.index("--profile") + 1] == "video"
+            target.mkdir()
+            proof = dict(success=True, executable=False, robot_commands_sent=False, approach_offsets_m=[offset, 0.])
+            (target / "proof.json").write_text(json.dumps(proof), encoding="utf-8")
+        elif tool == "export_carton_sync_preview.py":
+            target.write_text("<title>Synchronization</title>", encoding="utf-8")
+        else:
+            pytest.fail(f"Unexpected tool {tool}")
+
+    monkeypatch.setattr(synchronization, "offline_tool", lambda *args: list(args))
+    monkeypatch.setattr(synchronization, "logged_command", simulate)
+    result = {"artifacts": {}}
+    synchronization.run(mode, synchronization.Progress(tmp_path), result)
+    assert result["sync_qualified"] is True
+    assert result["starting_standoff_mm"] == offset * 1000
+    assert result["artifacts"] == dict(sync_proof="sync/proof.json", sync_preview="sync/viewer.html")
+
+
+def test_failed_mock_keeps_verified_plan_preview(tmp_path, monkeypatch):
+    import run_carton_sync_grasp as synchronization
+
+    def simulate(command, _log, _timeout):
+        tool, *args = command
+        target = args[args.index("--output") + 1]
+        if tool == "plan_carton_sync_grasp.py":
+            assert "--profile" not in args
+            target.mkdir()
+            proof = dict(success=True, executable=False, robot_commands_sent=False, minimum_neighbor_gap_m=.045)
+            (target / "proof.json").write_text(json.dumps(proof), encoding="utf-8")
+            (target / "controller.json").write_text("{}", encoding="utf-8")
+        elif tool == "export_carton_sync_preview.py":
+            target.write_text("<title>Synchronization</title>", encoding="utf-8")
+        elif tool == "run_carton_sync_mock.py":
+            assert args[args.index("--plan") + 1] == target.parent / "controller.json"
+            target.write_text(json.dumps(dict(success=False, error="Mock sample missing.")), encoding="utf-8")
+            raise RuntimeError("The mock command failed.")
+        else:
+            pytest.fail(f"Unexpected tool {tool}")
+
+    monkeypatch.setattr(synchronization, "offline_tool", lambda *args: list(args))
+    monkeypatch.setattr(synchronization, "logged_command", simulate)
+    result = {"artifacts": {}}
+    with pytest.raises(ValueError, match="Mock sample missing"):
+        synchronization.run("mock", synchronization.Progress(tmp_path), result)
+    assert result["sync_qualified"] is True
+    assert result["sync_mock_passed"] is False
+    assert result["min_neighbor_gap_mm"] == 45.
+    assert result["artifacts"] == dict(sync_proof="sync/proof.json", sync_preview="sync/viewer.html",
+                                       sync_mock="sync/mock-result.json")
+    assert all((tmp_path / path).is_file() for path in result["artifacts"].values())
+
+
+@pytest.mark.parametrize(("program", "key", "relative", "media"), (
+    (library.CORNER_PROGRAM, "corner_proof", "corners/plan.json", "application/json"),
+    (library.SYNC_PROGRAM, "sync_preview", "sync/viewer.html", "text/html; charset=utf-8"),
+    (library.SYNC_PROGRAM, "sync_proof", "sync/proof.json", "application/json"),
+    (library.SYNC_PROGRAM, "sync_mock", "sync/mock-result.json", "application/json"),
+))
+def test_motion_artifact_requires_the_declared_run_artifact(tmp_path, program, key, relative, media):
     identifier = "a" * 32
     directory = tmp_path / identifier
-    path = directory / "corners/plan.json"
+    path = directory / relative
     path.parent.mkdir(parents=True)
     path.write_text("{}", encoding="utf-8")
-    run = dict(program=library.CORNER_PROGRAM, result=dict(artifacts=dict(corner_proof="corners/plan.json")))
+    run = dict(program=program, result=dict(artifacts={key: relative}))
     handler = object.__new__(library.Handler)
     handler.server = SimpleNamespace(server_port=39147, runs=SimpleNamespace(directory=tmp_path,
                                                                                 get=lambda _: run))
     handler.headers = {"Host": "127.0.0.1:39147"}
-    handler.path = f"/api/runs/{identifier}/artifacts/corner_proof"
+    handler.path = f"/api/runs/{identifier}/artifacts/{key}"
     handler.serve_static = Mock()
     handler.json = Mock()
     handler.do_GET()
-    handler.serve_static.assert_called_once_with(path, "application/json")
+    handler.serve_static.assert_called_once_with(path, media)
 
     run["program"] = library.DRAWING_PROGRAM
     handler.serve_static.reset_mock()

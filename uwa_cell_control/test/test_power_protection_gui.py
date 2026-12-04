@@ -107,6 +107,53 @@ def test_stop_remains_available_during_power_action_and_above_tabs(tmp_path, mon
         app.processEvents()
 
 
+def test_restart_driver_targets_only_the_confirmed_arm(tmp_path, monkeypatch, app):
+    monkeypatch.setenv('UWA_WS', str(tmp_path))
+    command, _ = bridge_command(tmp_path)
+    calls = tmp_path / 'power-calls.jsonl'
+    backend = tmp_path / 'power.py'
+    backend.write_text(
+        'import json,sys\nfrom pathlib import Path\n'
+        'args=sys.argv[1:]\n'
+        f'with Path({str(calls)!r}).open("a") as stream: stream.write(json.dumps(args)+"\\n")\n'
+        'if args[0] == "restart-driver":\n'
+        ' print(json.dumps(dict(event="arm",result=dict(arm=args[-1],code="driver_restarted",detail="Fresh positions."))))\n'
+        'print(json.dumps(dict(event="done",success=True)))\n'
+    )
+    window = Window([sys.executable, str(backend)], n100=True, protection_transport=command)
+    try:
+        window.show()
+        wait_for(app, lambda: window.mode is None and calls.exists())
+        assert not window.driver_restart.isEnabled()
+        window.driver_arm.setCurrentIndex(window.driver_arm.findData('right_front'))
+        assert window.driver_restart.isEnabled()
+
+        def choose(dialog, text):
+            button = next(button for button in dialog.buttons() if button.text() == text)
+            button.click()
+
+        def cancel():
+            dialog = app.activeModalWidget()
+            assert dialog.defaultButton().text() == 'Cancel'
+            choose(dialog, 'Cancel')
+
+        QtCore.QTimer.singleShot(0, cancel)
+        window.driver_restart.click()
+        assert [json.loads(line) for line in calls.read_text().splitlines()] == [['status']]
+        QtCore.QTimer.singleShot(0, lambda: choose(app.activeModalWidget(), 'Restart driver'))
+        window.driver_restart.click()
+        wait_for(app, lambda: window.mode is None and 'RESTART DONE' in window.feedback.text())
+        assert [json.loads(line) for line in calls.read_text().splitlines()][-1] == [
+            'restart-driver', '--arm', 'right_front']
+        assert window.rows['right_front'][0].text() == 'DRIVER RESTARTED'
+        assert window.rows['left_front'][0].text() == 'CHECKING'
+    finally:
+        window.refresh_timer.stop()
+        window.exiting = True
+        window.close()
+        app.processEvents()
+
+
 def test_missing_endpoint_and_transport_loss_never_claim_stop_or_replay(tmp_path, app):
     command, requests = bridge_command(tmp_path, disconnect=True)
     panel = ProtectionControls(command)

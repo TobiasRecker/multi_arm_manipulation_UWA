@@ -49,10 +49,14 @@ Die Kraftmessung endet vor der Fahrt.
 Nach erfolgreicher Rückdrehung erscheint **Carton is still held**. Damit
 bestätigst du, dass beide rechten Greifer den Karton seit Ende des Laufs
 im selben Griff halten. Bestätige zusätzlich **Both left grippers are
-empty**. **Plan held carton** und **Review dry run** verwenden nun die
-geprüfte Endpose des letzten Laufs und lesen die aktuellen N100-Gelenke.
-Bei identischem Einstieg vor dem ersten Kreis entfallen Hub und
-Anfahrt zur Zeichen-Vorpose. Die Entscheidung zur neuen Realfahrt
+empty**. **Plan held carton** und **Review dry run** lesen die aktuellen
+N100-Gelenke. Liegt der Start im Korridor der geprüften Zeichen-Vorpose,
+kann die Folge dort direkt beginnen. Andernfalls prüft der Planer, ob
+beide Halter mit den gespeicherten Griffen zur selben aktuellen Kartonpose
+passen. Bei passender Griffgeometrie plant und prüft er den Anschluss
+aus der gemessenen Stellung oder berechnet die Folge neu. Stimmen die
+Halter geometrisch nicht überein, muss die aktuelle Objektpose mit
+beiden Griffen neu gebunden werden. Die Entscheidung zur Realfahrt
 erfolgt in **Motion Review**. Der ursprüngliche Wiegehub ist als
 Kraftreferenz an eine andere Pose gebunden.
 

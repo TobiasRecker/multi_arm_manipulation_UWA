@@ -3,7 +3,6 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
-import time
 from types import SimpleNamespace as Box
 
 import pytest
@@ -116,7 +115,8 @@ def test_minimal_planning_snapshot_needs_positions_without_stationarity_speed_or
         hardware_preparation.validate_planning_snapshot(missing)
 
 
-def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeypatch):
+@pytest.mark.parametrize('selected', [None, 'right_front'])
+def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeypatch, selected):
     monkeypatch.setenv('ROS_DOMAIN_ID', '67')
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     callbacks, spins, alive, closed = [], [], [False], []
@@ -129,18 +129,21 @@ def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeyp
     monkeypatch.setattr(minimal_snapshot.rclpy, 'init', lambda **kwargs:alive.__setitem__(0, True))
     monkeypatch.setattr(minimal_snapshot.rclpy, 'shutdown', lambda:alive.__setitem__(0, False))
     monkeypatch.setattr(minimal_snapshot.rclpy, 'create_node', lambda *a, **k:Node())
+    monkeypatch.setattr(minimal_snapshot, 'time', Box(monotonic=lambda:100.))
+
     def spin(node, timeout_sec):
         spins.append(True)
-        # A future-dated first sample is not a current planning input.
-        stamp = time.monotonic() + (60 if len(spins) == 1 else 0)
+        # Reject a future sample in a full snapshot and a recent pre-restart sample in a single-arm read.
+        stamp = (99.95 if selected else 160.) if len(spins) == 1 else 100.
         records = {arm:dict(q=[.1]*6, v=[100.]*6, device_timestamp=42.,
-                           received_monotonic_s=stamp) for arm in ROBOT_IDS}
+                           received_monotonic_s=stamp) for arm in ((selected,) if selected else ROBOT_IDS)}
         callbacks[0](Box(data=json.dumps(dict(records=records, model_signature='model-v1'))))
     monkeypatch.setattr(minimal_snapshot.rclpy, 'spin_once', spin)
-    result = minimal_snapshot.observe(mode='mock', timeout=1.)
+    result = minimal_snapshot.observe(mode='mock', timeout=1., arm=selected, received_after=100. if selected else 0.)
     assert len(spins) == 2 and closed and not alive[0]
     assert result['model_signature'] == 'model-v1'
     assert result['grippers'] == {} and result['commands_sent'] == []
+    assert set(result['arms']) == ({selected} if selected else set(ROBOT_IDS))
     assert result['arms']['right_front']['samples'][0]['actual_qd'] == [100.]*6
     assert result['arms']['right_front']['samples'][0]['device_timestamp_s'] == 42.
 

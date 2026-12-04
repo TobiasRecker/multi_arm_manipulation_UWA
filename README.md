@@ -13,6 +13,11 @@ publishes photo coverage and rectangular model drafts to the **Asset Library**.
 return for selected arms and held objects with one to four grip members.
 **Plan only** and the recorded carton demo provide offline geometry evidence.
 
+**Program library → [Synchronize and grasp held carton](docs/carton_sync_grasp.md)**
+checks a moving three-arm pickup from an archived carton lift. The browser
+replays the approach and closed-grip period. The isolated ROS mock measures
+left-rear tracking and Cartesian admittance.
+
 The [wood frame assembly demo](docs/wood_frame_demo.md) reuses the two-arm
 rigid carry and axial tool paths for a crossbar and four fastening sites.
 The Browser replay includes synthetic camera registration and all three

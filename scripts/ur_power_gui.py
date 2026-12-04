@@ -48,7 +48,8 @@ GUIDANCE = {
     'state_inconsistent': 'Program and arm status disagree. Check the Teach Pendant.',
     'state_changed': 'Robot status changed during preparation. Review it before retrying.',
 }
-ACTIONS = {'standby': 'Standby', 'start': 'Start + ROS', 'shutdown': 'Controller shutdown'}
+ACTIONS = {'standby': 'Standby', 'start': 'Start + ROS', 'shutdown': 'Controller shutdown',
+           'restart-driver': 'Restart ROS driver'}
 RESTART_PORT_ENV = 'UWA_ROBOT_POWER_RESTART_PORT'
 
 
@@ -322,6 +323,10 @@ def present(row):
         return 'SHUTDOWN ACKNOWLEDGED', 'off', row['detail']
     if code in ('shutdown_unavailable', 'shutdown_unconfirmed', 'shutdown_rejected'):
         return 'CHECK SHUTDOWN', 'warn', row['detail']
+    if code == 'driver_restarted':
+        return 'DRIVER RESTARTED', 'good', row['detail']
+    if code in ('driver_restart_failed', 'driver_restart_no_rtde'):
+        return 'CHECK DRIVER', 'warn', row['detail']
     if code == 'needs_preparation':
         mode = data.get('mode', 'unknown').replace('_', ' ').title()
         playback = data.get('playback', 'unknown').title()
@@ -346,6 +351,8 @@ class Window(QtWidgets.QWidget):
         self.library_process = None
         self.library_url = None
         self.restart_port = None
+        self.driver_restart_lease = None
+        self.action_arm = None
         self.log_command = report_command(n100, review_mock, backend=protection_backend)
         self.logged = {}
         try:
@@ -353,6 +360,7 @@ class Window(QtWidgets.QWidget):
         except OSError:
             self.log_session = None
         self.record('window', 'Mock review' if self.mock else 'N100' if n100 else 'Local')
+        self.backend_is_remote = backend is None and n100
         if backend is not None:
             self.backend = backend
         elif n100:
@@ -472,6 +480,21 @@ class Window(QtWidgets.QWidget):
         buttons.addWidget(self.standby, 1)
         buttons.addWidget(self.start, 1)
         power_page.addLayout(buttons)
+        if self.n100 and not self.mock:
+            driver_row = QtWidgets.QHBoxLayout()
+            self.driver_arm = QtWidgets.QComboBox()
+            self.driver_arm.setAccessibleName('Arm for ROS driver restart')
+            self.driver_arm.setPlaceholderText('Select arm')
+            for rid, name in LABELS.items():
+                self.driver_arm.addItem(name, rid)
+            self.driver_arm.setCurrentIndex(-1)
+            self.driver_arm.currentIndexChanged.connect(self.controls)
+            self.driver_restart = QtWidgets.QPushButton('Restart ROS driver…')
+            self.driver_restart.setToolTip('Restart the selected arm’s ROS driver on the N100.')
+            self.driver_restart.clicked.connect(self.confirm_driver_restart)
+            driver_row.addWidget(self.driver_arm, 1)
+            driver_row.addWidget(self.driver_restart)
+            power_page.addLayout(driver_row)
         self.shutdown_button = QtWidgets.QPushButton('Shut down all four controllers…', objectName='controllerShutdown')
         self.shutdown_button.setToolTip('Fully shut down the UR control boxes via their ROS dashboard services.')
         self.shutdown_button.clicked.connect(self.confirm_controller_shutdown)
@@ -511,6 +534,7 @@ class Window(QtWidgets.QWidget):
         self.completed = False
         self.changed = set()
         self.last_issues = {}
+        self.controls()
         self.process = QtCore.QProcess(self)
         self.process.readyReadStandardOutput.connect(self.read_output)
         self.process.finished.connect(self.finished)
@@ -597,6 +621,48 @@ class Window(QtWidgets.QWidget):
     def controls(self):
         for item in (self.start, self.standby, self.shutdown_button, self.refresh):
             item.setEnabled(self.mode is None)
+        if self.n100 and not self.mock:
+            self.driver_arm.setEnabled(self.mode is None)
+            self.driver_restart.setEnabled(self.mode is None and self.driver_arm.currentIndex() >= 0)
+
+    def confirm_driver_restart(self):
+        arm = self.driver_arm.currentData()
+        if self.mode is not None or arm not in LABELS:
+            return
+        dialog = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
+                                       'Restart ROS driver', f'Restart the {LABELS[arm]} ROS driver?', parent=self)
+        dialog.setInformativeText('This interrupts robot control for that arm. Finish active motion and '
+                                  'make sure any load is independently supported before restarting.')
+        cancel = dialog.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+        restart = dialog.addButton('Restart driver', QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        self.refresh_timer.stop()
+        try:
+            dialog.exec()
+            if dialog.clickedButton() != restart:
+                return
+            if (self.review.status or {}).get('pending'):
+                self.feedback.setText('RESTART WAITING · Finish the current Motion Review.')
+                self.have_result = True
+                return
+            if hasattr(self, 'library_runs'):
+                try:
+                    self.library_runs.mkdir(parents=True, exist_ok=True)
+                    with (self.library_runs / '.run.lock').open('a') as lease:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        self.driver_restart_lease = os.dup(lease.fileno())
+                except BlockingIOError:
+                    self.feedback.setText('RESTART WAITING · Finish the current Program Library run.')
+                    self.have_result = True
+                    return
+                except OSError as error:
+                    self.feedback.setText(f'RESTART FAILED · {error}')
+                    self.have_result = True
+                    return
+            self.launch('restart-driver', arm)
+        finally:
+            self.refresh_timer.start()
 
     def confirm_controller_shutdown(self):
         if self.mock or self.mode is not None:
@@ -653,20 +719,29 @@ class Window(QtWidgets.QWidget):
         badge.setText(title)
         body.setText(detail)
 
-    def launch(self, mode):
+    def launch(self, mode, arm=None):
         if self.mock or self.mode is not None:
             return
         self.mode, self.completed = mode, False
+        self.action_arm = arm
         self.changed.clear()
         self.stdout.clear()
         self.controls()
         if mode != 'status':
-            self.record('power request', mode, repeat=True)
-            self.last_issues.clear()
+            self.record('power request', mode if arm is None else {'operation': mode, 'arm': arm}, repeat=True)
+            if arm is None:
+                self.last_issues.clear()
+            else:
+                self.last_issues.pop(arm, None)
             self.feedback.setText(f'{ACTIONS[mode]} in progress…')
-            for rid in self.rows:
+            for rid in (self.rows if arm is None else (arm,)):
                 self.set_arm(rid, 'PENDING', 'busy', 'Waiting for its turn.')
-        command = controller_shutdown_command(self.n100) if mode == 'shutdown' else [*self.backend, mode]
+        if mode == 'restart-driver':
+            args = [mode, '--arm', arm]
+            command = ([*self.backend[:-1], remote_runtime_command('power.sh', args, environment=True)]
+                       if self.backend_is_remote else [*self.backend, *args])
+        else:
+            command = controller_shutdown_command(self.n100) if mode == 'shutdown' else [*self.backend, mode]
         self.process.start(command[0], command[1:])
 
     def read_output(self):
@@ -691,7 +766,7 @@ class Window(QtWidgets.QWidget):
             self.changed.add(rid)
             title, style, detail = present(row)
             if self.mode in ACTIONS:
-                if row['code'] not in ('ready', 'standby'):
+                if row['code'] not in ('ready', 'standby', 'driver_restarted'):
                     self.last_issues[rid] = detail
                 else:
                     self.last_issues.pop(rid, None)
@@ -706,7 +781,12 @@ class Window(QtWidgets.QWidget):
             else:
                 self.record('power result', packet, repeat=True)
                 self.have_result = True
-                if not packet['success']:
+                if self.mode == 'restart-driver':
+                    target = LABELS[self.action_arm]
+                    message = (f'RESTART DONE · {target} · Fresh joint positions confirmed.'
+                               if packet['success'] else
+                               f'RESTART INCOMPLETE · {target} · Check the driver message above.')
+                elif not packet['success']:
                     message = f'{ACTIONS[self.mode]} incomplete. Check the arm messages above.'
                 elif self.mode == 'shutdown':
                     message = 'Shutdown acknowledged by all four controllers.'
@@ -717,11 +797,13 @@ class Window(QtWidgets.QWidget):
             self.record(f'{self.mode} error', packet, repeat=self.mode in ACTIONS)
             self.completed = True
             self.have_result = True
-            if self.n100:
+            if self.mode == 'restart-driver':
+                self.feedback.setText('RESTART FAILED · ' + packet.get('message', 'N100 action unavailable.'))
+            elif self.n100:
                 self.feedback.setText('N100 action unavailable. Check the runtime status and refresh.')
             else:
                 self.feedback.setText('Action unavailable. Another operation may be running; refresh and try again.')
-            for rid in set(self.rows)-self.changed:
+            for rid in set(self.rows if self.action_arm is None else (self.action_arm,))-self.changed:
                 self.set_arm(rid, 'UNKNOWN', 'warn', 'No current status available.')
 
     def finished(self, code=None, *_):
@@ -735,9 +817,13 @@ class Window(QtWidgets.QWidget):
                 self.feedback.setText('N100 connection or response lost. Refresh to check the arm states before retrying.')
             else:
                 self.feedback.setText('Status update ended early. Refresh before retrying.')
-            for rid in set(self.rows)-self.changed:
+            for rid in set(self.rows if self.action_arm is None else (self.action_arm,))-self.changed:
                 self.set_arm(rid, 'UNKNOWN', 'warn', 'No current status available.')
+        if self.driver_restart_lease is not None:
+            os.close(self.driver_restart_lease)
+            self.driver_restart_lease = None
         self.mode = None
+        self.action_arm = None
         self.controls()
 
     def process_error(self, error):

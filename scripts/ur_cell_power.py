@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Four-arm standby and startup CLI used by the local desktop app."""
+"""Robot power and ROS driver operations used by the desktop app."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -7,10 +7,11 @@ from contextlib import nullcontext
 from dataclasses import asdict
 import json
 from pathlib import PurePosixPath
+import subprocess
 import sys
 import time
 
-from ur_bringup import (Blocked, Dashboard, INVENTORY, ROBOT_IDS, SAFE, inspect,
+from ur_bringup import (Blocked, Dashboard, INVENTORY, ROBOT_IDS, SAFE, driver_unit, inspect,
                         launch_driver, load_arms, operation_lock, run_arm, running_target, transport)
 
 
@@ -103,6 +104,49 @@ def status(arm, *, dashboard=Dashboard, get_transport=transport):
         return dict(result, code='unreachable')
 
 
+def driver_service(unit):
+    result = subprocess.run(
+        ['systemctl', '--user', 'show', '--property=ActiveState,InvocationID', unit],
+        capture_output=True, text=True, timeout=5, check=True,
+    )
+    return dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+
+
+def restart_driver(arm):
+    from uwa_cell_tasks.minimal_snapshot import observe
+
+    unit = driver_unit(arm)
+    report = {'arm': arm.id, 'unit': unit, 'commands': []}
+    try:
+        before = driver_service(unit)
+        if before.get('ActiveState') != 'active' or not before.get('InvocationID'):
+            return dict(report, code='driver_restart_failed',
+                        detail='ROS driver service is inactive. Use Start + ROS to start it.')
+        command = ['systemctl', '--user', 'try-restart', unit]
+        report['commands'].append(command)
+        subprocess.run(command, capture_output=True, text=True, timeout=45, check=True)
+        after = driver_service(unit)
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = (getattr(error, 'stderr', '') or '').strip()
+        return dict(report, code='driver_restart_failed',
+                    detail='N100 driver restart unconfirmed. ' + (detail or str(error)))
+    if (after.get('ActiveState') != 'active' or not after.get('InvocationID')
+            or before['InvocationID'] == after['InvocationID']):
+        return dict(report, code='driver_restart_failed',
+                    detail='N100 did not confirm a new active driver instance.')
+    report['invocation_id'] = after['InvocationID']
+    try:
+        observe(arm=arm.id, received_after=time.monotonic())
+    except (RuntimeError, ValueError) as error:
+        return dict(report, code='driver_restart_no_rtde',
+                    detail=f'Driver restarted. Joint position check failed: {error}')
+    except TimeoutError:
+        return dict(report, code='driver_restart_no_rtde',
+                    detail='Driver restarted, but no fresh RTDE joint positions arrived.')
+    return dict(report, code='driver_restarted',
+                detail='N100 driver restarted and fresh RTDE joint positions confirmed.')
+
+
 def execute(mode, arms, emit):
     with operation_lock() if mode != 'status' else nullcontext():
         if mode == 'status':
@@ -111,6 +155,12 @@ def execute(mode, arms, emit):
             for result in results:
                 emit('arm', result=result)
             return True
+        if mode == 'restart-driver':
+            arm, = arms
+            emit('progress', arm=arm.id)
+            result = restart_driver(arm)
+            emit('arm', result=result)
+            return result['code'] == 'driver_restarted'
 
         target = 'standby' if mode == 'standby' else 'ready'
         results = []
@@ -134,15 +184,19 @@ def execute(mode, arms, emit):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('status', 'standby', 'start'))
+    parser.add_argument('mode', choices=('status', 'standby', 'start', 'restart-driver'))
+    parser.add_argument('--arm', choices=ROBOT_IDS)
     args = parser.parse_args(argv)
+    if (args.mode == 'restart-driver') != bool(args.arm):
+        parser.error('restart-driver requires exactly one --arm; other modes take no arm')
 
     def emit(event, **payload):
         print(json.dumps({'event': event, **payload}, ensure_ascii=False), flush=True)
 
     try:
         inventory = load_arms(INVENTORY)
-        ok = execute(args.mode, [inventory[rid] for rid in ROBOT_IDS], emit)
+        arms = (args.arm,) if args.arm else ROBOT_IDS
+        ok = execute(args.mode, [inventory[rid] for rid in arms], emit)
     except Exception as error:
         emit('error', message=str(error))
         return 2

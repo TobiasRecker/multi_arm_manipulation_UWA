@@ -10,6 +10,7 @@ processes can remain available for the next Start + ROS.
 | --- | --- |
 | **Standby** | Stops the configured `ros.urp` if active, then switches off power to the arm drives. The control boxes, Teach Pendants and Dashboard stay online. |
 | **Start + ROS** | Uses the [existing UR bringup](ur_bringup.md): reuses or starts the local ROS drivers, enables the arms, releases the brakes and starts the configured `ros.urp`. |
+| **Restart ROS driver…** | In the N100 **Robot power** tab, select one arm, then confirm the restart of its N100 ROS service. Completion requires a new service instance and fresh RTDE joint positions from that arm. |
 | **Shut down all four controllers…** | In the **Robot power** tab, opens a confirmation with **Cancel** selected by default. **Shut down all four** calls the four UR ROS dashboard `shutdown` services to switch off the control boxes and Teach Pendants. |
 | **Safety log** | Shows recorded guard events, carton workflow failures and review decisions from the past 24 hours. **Refresh log** reads the sources again. **Save logs** saves a fresh snapshot on ROSmini. |
 
@@ -19,6 +20,13 @@ reports it. Keep the work area clear for Start. For controller shutdown the
 app reports success, rejection, or missing confirmation separately for each
 arm. **SHUTDOWN ACKNOWLEDGED** records the controller's reply. To use the
 cell again, power on the controllers at the Teach Pendants, then use **Start + ROS**.
+
+Before restarting a ROS driver, finish active motion and independently support
+any load. The restart temporarily interrupts control of the selected arm.
+If the arm still needs its External Control program after the restart, use the
+normal **Start + ROS** action when the cell is ready. If the new driver runs
+without fresh joint positions, the window identifies that outcome separately
+from failure to start the service.
 
 Each arm is reported independently. **DRIVES OFF** requires Dashboard
 confirmation of `POWER_OFF` and a stopped program; **ROS READY** requires
@@ -36,6 +44,9 @@ For agents: `scripts/ur_cell_power.py status` emits one JSON event per arm
 and a final event. The explicit `standby` and `start` CLI modes act on
 physical hardware, share the bringup lock, and return nonzero on an incomplete
 action. They are never run by a read-only refresh or app startup.
+The N100 backend's explicit `power.sh restart-driver --arm right_front`
+uses the same bringup lock and restarts the existing service for the named arm.
+It sends no Dashboard or motion commands.
 `scripts/shutdown_ur_controllers.sh check` only discovers the four shutdown
 services. The explicit `shutdown` mode uses the same bringup lock and runs
 on the host with the driver nodes. On the N100, its two helper files live

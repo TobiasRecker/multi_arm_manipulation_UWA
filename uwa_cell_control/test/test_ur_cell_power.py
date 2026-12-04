@@ -1,6 +1,8 @@
 """Safety and operator outcomes for the two actions, with fake Dashboard TCP."""
 from contextlib import nullcontext
+from subprocess import CompletedProcess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,3 +73,41 @@ def test_group_reports_each_arm_and_does_not_claim_partial_success(monkeypatch):
         results = [event['result']['code'] for kind,event in messages if kind=='arm']
         assert results == ['standby', 'local_control', 'standby', 'standby']
         assert [r.commands for r in robots] == [['power off'], [], ['power off'], ['power off']]
+
+
+@pytest.mark.parametrize('before,after,positions,code', [
+    ('old', 'new', True, 'driver_restarted'),
+    ('old', 'new', False, 'driver_restart_no_rtde'),
+    ('old', 'old', True, 'driver_restart_failed'),
+    ('', '', True, 'driver_restart_failed'),
+])
+def test_driver_restart_requires_a_new_instance_and_fresh_positions(monkeypatch, before, after, positions, code):
+    invocations = iter((before, after))
+    calls, observations = [], []
+    unit = 'uwa-ur-driver-right-front.service'
+
+    def run(command, **options):
+        assert command[:2] == ['systemctl', '--user']
+        assert command[-1] == unit
+        assert options['check']
+        calls.append(command[2])
+        if command[2] == 'show':
+            invocation = next(invocations)
+            state = 'active' if invocation else 'inactive'
+            return CompletedProcess(command, 0, f'ActiveState={state}\nInvocationID={invocation}\n')
+        return CompletedProcess(command, 0)
+
+    def observe(**options):
+        observations.append(options)
+        if not positions:
+            raise TimeoutError
+
+    monkeypatch.setattr(power.subprocess, 'run', run)
+    monkeypatch.setitem(sys.modules, 'uwa_cell_tasks.minimal_snapshot', SimpleNamespace(observe=observe))
+    report = power.restart_driver(SimpleNamespace(id='right_front'))
+    assert report['code'] == code
+    assert calls == (['show', 'try-restart', 'show'] if before else ['show'])
+    assert bool(observations) == (bool(before) and before != after)
+    if observations:
+        assert observations[0]['arm'] == 'right_front'
+        assert observations[0]['received_after'] > 0

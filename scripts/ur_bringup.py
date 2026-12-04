@@ -184,11 +184,15 @@ def transport(arm):
     return listening, reverse
 
 
+def driver_unit(arm):
+    return f'uwa-ur-driver-{arm.id.replace("_", "-")}.service'
+
+
 def launch_driver(arm, get_transport):
     """Start a missing local driver only; MATCH retains its per-arm launch lock."""
     repo = INVENTORY.parent.parent
     workspace = repo.parents[1]
-    unit = f'uwa-ur-driver-{arm.id.replace("_", "-")}.service'
+    unit = driver_unit(arm)
     action = (f'ROS-Umgebung und Treiberprotokoll prüfen: journalctl --user -u {unit}. '
               'Alternativ in UWA Arms → Hardware → Start drivers starten.')
     command = [

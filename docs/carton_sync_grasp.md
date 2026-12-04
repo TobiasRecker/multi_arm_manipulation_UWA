@@ -1,0 +1,67 @@
+# Synchronize and grasp held carton
+
+In **UWA Robot Power → Program library**, open **Synchronize and grasp held
+carton**. **Plan and preview** plans from an archived **Supported carton
+grasp** lift and opens the model replay. **Run mock** plans the same path
+and starts isolated ROS 2 mock control. **Plan 100 mm preview** opens
+the video variant directly at the moving stand-off. The replay uses
+controller time. Select a stage or drag the timeline to inspect its
+position and gripper state. **Grasp view** centers the model on the
+left-rear contact site.
+
+The two right arms retain their recorded object-to-tool transforms.
+The carton turns about its X and Z axes with a 1 to 2 frequency ratio.
+The left-rear Robotiq follows the free long wall at 30 mm stand-off,
+then advances to 20, 10 and 0 mm along its rotating entry axis.
+The jaws close across the wall while the right arms keep turning.
+After one period with the closed third grasp, all three arms settle with
+the carton upright. The fourth arm remains at its archived position.
+For the video variant, the follower advances from 100 through 65 and
+30 to 0 mm while the carton turns. The complete longer path has its
+own offline qualification.
+
+## Reproduce locally
+
+```bash
+cell=src/multi_arm_manipulation_UWA
+source "$cell/scripts/env.bash"
+export PYTHONPATH="$cell/uwa_cell_motion:$cell/uwa_cell_tasks:$PYTHONPATH"
+python3 "$cell/tools/run_carton_sync_grasp.py" --mode demo \
+  --output setup/tasks/carton-sync-example
+```
+
+Use a fresh output directory for each run. Choose `--mode video` for the
+100 mm preview or `--mode mock` for the 30 mm controller experiment.
+The `sync/` folder contains the qualification
+report, the common joint trajectory, the bound mock reference, and the
+self-contained preview. The mock mode also writes `mock-result.json`.
+
+## What the evidence measures
+
+- The offline proof checks entry, two periodic seams, timed approach,
+  articulated closure, the full closed-grip period, and the final hold.
+  The two periods have different left-gripper states. Each proof binds
+  its model and saved inputs by digest. The 40 mm neighboring-arm limit
+  applies to all neighboring pairs in the four-arm scene.
+- In Mock, the right arms replay their saved joints. Left rear uses the
+  existing MATCH integrated Cartesian admittance controller and a
+  timestamped object estimate reconstructed from both right tool poses.
+  The target combines object motion with axial approach velocity. The
+  outer correction uses the plugin's equilibrium pose, leaving the
+  force-driven TCP deviation effective. Mock force is injected through
+  the simulated sensor state.
+- The controller comparison introduces a 350 ms holder phase shift,
+  with 60 ms sensor delay for the measured object reference. Both
+  runs use the same nominal stand-off schedule. The comparison starts at
+  the checked 30 mm stand-off and covers the moving sequence. The offline
+  proof also covers the preceding entry from the archived lift.
+- The carton and finger geometry support a modeled contact result. The
+  Mock results measure tracking and controller response to synthetic
+  force. Physical pad contact, load sharing and real operation require
+  separate evidence. The active N100 protection's Cartesian hold and
+  JTC resume behavior must be resolved for synchronized real operation.
+  [N100 operating behavior](minimal_hardware_protection.md#behaviour)
+
+For another object, reuse the common object reference and the relative
+tool target. Supply its frozen holder transforms, contact feature,
+approach axis and travel, and qualify each change of contact state.

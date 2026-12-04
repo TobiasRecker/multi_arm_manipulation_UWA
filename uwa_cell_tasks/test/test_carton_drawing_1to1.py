@@ -462,6 +462,28 @@ def test_exact_min_neighbor_gap_matches_brute_force(tmp_path):
         assert abs(pruned - brute) < 1e-12
 
 
+def test_repeat_pose_uses_current_holders_and_rejects_inconsistent_grips():
+    import sys
+    from types import SimpleNamespace
+
+    import pytest
+
+    sys.path.insert(0, str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import HOLDERS, measured_repeat_pose
+
+    offsets = {arm: np.eye(4) for arm in HOLDERS}
+    offsets[HOLDERS[1]][0, 3] = .44
+    pose = np.eye(4)
+    pose[:3, 3] = [.27, .21, 1.16]
+    state = {arm: pose @ offsets[arm] for arm in HOLDERS}
+    model = SimpleNamespace(chains={arm: SimpleNamespace(forward=lambda q, a=arm: q[a]) for arm in HOLDERS})
+
+    np.testing.assert_allclose(measured_repeat_pose(model, state, offsets), pose)
+    state[HOLDERS[0]][1, 3] += .004
+    with pytest.raises(ValueError, match='disagree with the recorded carton grip .*4.00 mm'):
+        measured_repeat_pose(model, state, offsets)
+
+
 def test_repeat_is_available_only_for_the_latest_completed_drawing(tmp_path):
     import sys
     import pytest

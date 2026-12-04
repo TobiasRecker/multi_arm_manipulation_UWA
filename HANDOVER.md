@@ -1,5 +1,86 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Synchronize and grasp held carton, 04.12.2026
+
+- Offline- und Mock-Programm aus dem archivierten Wiegehub
+  `3378cb1bff894ac180fa4e6fe45950a5`. Robotiq-Operationsprofil für 0–30 mm
+  entlang der Einfahrachse gebunden. ±5° um Karton-X und Karton-Z
+  bei 1 zu 2 Frequenzverhältnis. Beide periodischen Controllernahtpunkte
+  stimmen in q, q̇ und q̈ überein. Geprüftes bewegtes Schließen und
+  eine volle Periode mit modelliertem Dreiergriff.
+- 2.582 Modellstichproben, 723 Stichproben mit beiden linken Pads
+  nach Schließen. Minimaler Nachbarabstand 72,04 mm. Die Periode dauert
+  15,831 s, begrenzt durch das rechte hintere Handgelenk 3 bei 0,1 rad/s.
+  Linker Einstieg durch die TCP-Grenze 30 mm/s begrenzt.
+- Im ROS-Mock lokaler Domain 96 gemessene Halterkinematik und tatsächlicher
+  MATCH-Nachführregler. Der Vergleich verwendet 350 ms Halterversatz,
+  die Nachführung zusätzlich 60 ms künstliche Messlatenz. Getrennte
+  Null-/Positivverstärkungsprobe mit 5 N eingespeister Testkraft. Der
+  Mock-Fehlerkorridor beschreibt den Reglervergleich. Der Modellbeleg
+  beschreibt die nominale Roboter- und Greifergeometrie.
+  Der TCP-RMS-Fehler sank von 2,899 auf 1,411 mm. Die gemessene
+  Kraftantwort am Mock-TCP betrug 2,320 mm bei positivem Gain und
+  0 mm bei Nullverstärkung.
+  [Bedienung](docs/carton_sync_grasp.md) ·
+  [Arbeitsprotokoll](../../work/carton-sync-grasp-20261204.md)
+
+## Zeichnen aus der aktuellen gehaltenen Startstellung, 04.12.2026
+
+- Die strenge Endlagenübereinstimmung wird für die direkte Übernahme
+  verwendet. Bei einer anderen Stellung prüft **Turn and draw held carton**
+  die aus beiden Haltern abgeleitete Griffgeometrie und plant bei passendem
+  Griff aus den aufgenommenen vier Istgelenkständen. Ein neuer Anschluss
+  und die folgende Bahn durchlaufen dieselbe Offline-Prüfung.
+- Lauf `3ed744f8` mit gemessenen Daten bleibt vor Motion Review blockiert.
+  Vorne rechts waren Schulter-Pan um 1,202 mrad und Handgelenk 1 um
+  11,588 mrad versetzt. Die gemessene Lage des zweiten Halters weicht im
+  Modell des gespeicherten Griffs um 6,45 mm und 0,72° von der
+  erwarteten Lage ab. Eine neue Objektpose und Griffbindung sind offen.
+- Der Modellvergleich mit gemeinsam 4 mm verschobenen Haltern und
+  verändertem Arbeitsarmstart bestand mit zwei Anschlussphasen und
+  26 übernommenen Zeichenphasen. 265,798 s und 130,421 mm minimaler
+  Nachbarabstand. Das Freigabepaket übernimmt alle 24 Istwinkel exakt
+  aus dem Testsnapshot. Direkter Archivstart weiterhin 26 Phasen,
+  264,576 s. [Prüfbeleg](../../setup/tasks/carton-drawing-repeat-start-20261204/check.json)
+  · [Arbeitsprotokoll](../../work/carton-drawing-repeat-start-20261204.md)
+
+## ROS-Treiberneustart in UWA Robot Power, 04.12.2026
+
+- **Robot power** hat im N100-Fenster eine Armauswahl und **Restart ROS
+  driver…** mit ausdrücklicher Bestätigung. Der ausgewählte N100-Dienst
+  wird neu gestartet. Erfolg verlangt eine neue Dienstinstanz und danach
+  empfangene frische RTDE-Gelenkwerte. **Start + ROS** bleibt die Bedienung
+  für das UR-Programm.
+- 58 GUI-/Power-/Bringup-Tests sowie acht lesende Snapshot- und
+  Greifer-Tests bestanden. Backend auf dem aktiven N100 abgeglichen und
+  Status sowie CLI-Armvalidierung geprüft. Keine reale Auslösung.
+  Das noch offene Arbeitsplatzfenster benötigt einmal **Restart UWA Robot
+  Power**. [Bedienung](docs/ur_power_gui.md) ·
+  [Arbeitsprotokoll](../../work/robot-power-ros-restart-20261204.md)
+
+## Turn and draw held carton – RTDE vorne rechts ausgefallen, 04.12.2026
+
+- Wiederholung `408709b3` brach um 12:07:50 AWST beim Lesen des
+  Vierarmstarts vor Bahnplanung und Motion Review ab. Für den Lauf wurden
+  keine Bewegungs- oder Greiferziele gesendet. Die Planungsabfrage
+  reproduzierte den Timeout.
+- Die Istgelenkdaten von `right_front` blieben seit rund 11:58 AWST aus.
+  `ros.urp` und die Reverse-Verbindung waren seit 12:05 AWST wieder bereit.
+  Trotzdem blieb RTDE auf TCP 30004 ohne neue Nutzdaten und der
+  Kollisionsstatus meldete `right_front` als nicht verfügbar. Die drei
+  anderen Arme lagen in der Kontrollmessung bei 24 bis 62 ms Empfangsalter
+  und damit innerhalb der bestehenden 200-ms-Grenze.
+- Wiederherstellung offen. Der Bediener hatte den weiter gehaltenen Karton
+  bestätigt. Vor einem Neustart des einzelnen N100-Treibers vorne rechts
+  Last unabhängig abstützen und Betriebswechsel mit dem Bediener abstimmen.
+  Anschließend frische Vierarmdaten und die Bindung des aktuellen Starts
+  prüfen. [Diagnoseprotokoll](../../work/carton-drawing-n100-observation-20261204.md)
+- Folgeprüfung um 12:17 AWST nach gemeldetem Neustart. Die
+  UR-Reverse-Verbindung war erneut aufgebaut. Der N100-Treiberdienst vorne
+  rechts lief weiter mit PID `1014844` und derselben RTDE-Verbindung. Der
+  letzte Gelenkstand war 19 min 40 s alt. Zwei weitere Library-Läufe und
+  der lesende Wiederholungstest scheiterten beim Snapshot.
+
 ## Geprüfte Program-Library-Referenzen, 04.12.2026
 
 - Der Zeicheneintrag verwendet das hashgebundene 264,576-s-Paket zuerst,

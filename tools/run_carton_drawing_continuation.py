@@ -106,7 +106,7 @@ def catalog(runs, live):
                 grasp_run=source.name if source else None,
                 held_drawing_run=repeat.name if repeat else None,
                 stages=[
-                    dict(id='snapshot', title='Read the held carton start', description='Match the current right-arm joints to the latest completed grasp and read all four arm positions.'),
+                    dict(id='snapshot', title='Read the held carton start', description='Read all four arm positions and bind the confirmed carton grip.'),
                     dict(id='planning', title='Find the entry point', description='Try the saved standoff before the first stroke. Check the approach and the full remaining path, or plan it with the current grip.'),
                     dict(id='force_check', title='Compare the held force', description='Compare finite static samples at the same pose. A change greater than 10 N on either right arm is highlighted in Motion Review.'),
                     dict(id='drawing_review', title='Review the dry run', description='Inspect the carton photo and the complete path in UWA Robot Power.'),
@@ -215,6 +215,9 @@ def run(args, progress):
         'replanned': 'Replanned the full drawing sequence for the held grip.',
         'optimized': 'Selected a faster checked drawing route using the pen operation profile.',
     }[result['kind']]
+    if proof['bound_held_run'].get('repeat_start') == 'measured' and result['kind'] == 'reused':
+        summary = (f"Checked the approach from the current arm positions and reused "
+                   f"{result['reused_phases']} drawing phases.")
     operation_planning = proof.get('operation_planning')
     if operation_planning is not None:
         result['operation_planning'] = operation_planning
