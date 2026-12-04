@@ -16,6 +16,8 @@ from scipy.spatial.transform import Rotation, Slerp
 
 import plan_carton_drawing_1to1 as drawing
 from carton_corner_viewer import write_viewer
+from carton_corner_operation_route import improve_corner_prefix, load_qualified_reference
+from carton_pen_operations import resolve_pen_operation
 from carton_corner_geometry import (
     CORNERS, HERE, approach_directions, approach_rotation, build_scene, first_surface,
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
@@ -39,6 +41,7 @@ class Approach:
     near: dict
     uncertainty: float
     estimate: float
+    roll_rad: float | None = None
 
 
 def _offset_pose(pose, delta):
@@ -145,7 +148,7 @@ class CornerPlanner:
             self._allow_tip(False)
         return bound
 
-    def audit(self, label, start, samples, approach=None, permitted_after=None):
+    def audit(self, label, start, samples, approach=None, permitted_after=None, feature_line=None):
         scene, teacher = self.scene, self.teacher
         minimum_gap, maximum_closure, maximum_angle = math.inf, 0., 0.
         contact_bounds = []
@@ -153,6 +156,11 @@ class CornerPlanner:
         for q in samples:
             state.update(zip(NAMES, q))
             pose = self.object_pose(state)
+            if feature_line is not None:
+                feature = self.worker_chain.forward(state)
+                point = feature[:3, :3] @ self.tool_point + feature[:3, 3]
+                if drawing.point_segment_distance(point, *feature_line) > .001:
+                    raise ValueError(f'{label}: controller feature leaves the straight transfer corridor')
             allowed = False
             if approach is not None and permitted_after is not None:
                 fk = self.worker_chain.forward(state)
@@ -177,7 +185,7 @@ class CornerPlanner:
                     closure_error_m=maximum_closure, closure_error_rad=maximum_angle,
                     possible_contact_bound_mm=1000 * max(contact_bounds) if contact_bounds else None)
 
-    def group(self, name, states, *, approach=None, permitted_after=None, search=False):
+    def group(self, name, states, *, approach=None, permitted_after=None, search=False, feature_line=None):
         start, end = states[0], states[-1]
         record, _ = drawing.qualify_controller_phase(
             self.teacher, name, states, start, envelope=self.scene.envelope, audit=False)
@@ -205,7 +213,7 @@ class CornerPlanner:
             self.probe_envelope.check_trajectory(drawing.WORKER, record['trajectories'][drawing.WORKER]['points'])
         times, values = drawing.phase_controller_arrays(record, NAMES)
         samples = drawing.interpolated_samples(times, values)
-        evidence = self.audit(name, start, samples, approach, permitted_after)
+        evidence = self.audit(name, start, samples, approach, permitted_after, feature_line)
         arms = [arm for arm in drawing.ROBOT_IDS if any(
             abs(point['positions'][i] - start[joint]) > 1e-10
             for point in record['trajectories'][arm]['points']
@@ -217,7 +225,7 @@ class CornerPlanner:
                     trajectories={arm: record['trajectories'][arm] for arm in arms},
                     duration_s=record['duration_s'], qualification=evidence)
 
-    def approach_candidates(self, corner_id, pose, held, current, *, budget):
+    def approach_candidates(self, corner_id, pose, held, current, *, budget, pen_operation=None):
         signs = CORNERS[corner_id]
         corner = signs * self.teacher.dimensions / 2
         uncertainty = 0.
@@ -236,32 +244,32 @@ class CornerPlanner:
         directions = sorted(approach_directions(signs), key=lambda direction: -direction @ toward_worker)
         guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
         checked, candidates, counts = 0, [], {}
-        for direction, roll in product(directions, (0., np.pi / 2, np.pi, -np.pi / 2)):
+        if pen_operation is None:
+            local_rolls = [(Rotation.from_rotvec([0., 0., roll]).as_matrix(), None)
+                           for roll in (0., np.pi / 2, np.pi, -np.pi / 2)]
+            combinations = product(directions, local_rolls)
+        else:
+            from carton_pen_operations import pen_orientation_variants
+            local_rolls = tuple(pen_orientation_variants(np.eye(3), pen_operation, samples=8))
+            combinations = ((direction, roll) for roll in local_rolls for direction in directions)
+        surfaces = {}
+        for direction, (relative_rotation, roll_value) in combinations:
             direction_key = tuple(direction)
-            if counts.get(direction_key, 0) >= 3:
+            if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
                 continue
-            surface = first_surface(self.teacher.triangles, corner, direction)
-            if surface is None and not self.physical:
-                # The carton has a cut-out rim. Search the seam up to 4 mm
-                # inside the accepted corner region along each incident face.
-                adjacent = []
-                for inset, axis in product((.001, .002, .004), range(3)):
-                    target = corner.copy()
-                    target[axis] -= inset * signs[axis]
-                    hit = first_surface(self.teacher.triangles, target, direction)
-                    if hit is not None:
-                        adjacent.append(hit)
-                if adjacent:
-                    surface = min(adjacent, key=lambda hit: np.linalg.norm(hit - corner))
-            if self.physical:
-                if surface is None or np.linalg.norm(surface - corner) > .006:
-                    continue
+            if direction_key in surfaces:
+                surface = surfaces[direction_key]
+            else:
+                surface = self.corner_surface(corner, direction, signs)
+                surfaces[direction_key] = surface
+            if self.physical and surface is not None and np.linalg.norm(surface - corner) > .006:
+                continue
             if surface is None or np.linalg.norm(surface - corner) + uncertainty > .007:
                 continue
             outward = pose[:3, :3] @ direction
             surface_world = pose[:3, :3] @ surface + pose[:3, 3]
             pre = surface_world + outward * (self.probe['clearance_m'] + uncertainty)
-            rotation = approach_rotation(-outward, roll)
+            rotation = approach_rotation(-outward, 0.) @ relative_rotation
             targets = [point_for_tool(rotation, xyz, self.tool_point) for xyz in (pre + .025 * outward, pre)]
             for guess in guesses:
                 if checked >= budget:
@@ -273,24 +281,46 @@ class CornerPlanner:
                     except ValueError:
                         q = drawing.solve_near(self.teacher.problem, drawing.WORKER, held, targets[0], guess)
                         clear = dict(held, **dict(zip(WORKER_NAMES, q)))
-                    if any(np.max(np.abs(self.worker_positions(clear) - self.worker_positions(other.clear))) < 1e-4
-                           for other in candidates):
-                        continue
-                    self.check(clear)
-                    near = self.worker_ik(targets[1], clear)
-                    self.check(near)
-                    estimate = np.max(np.abs(self.worker_positions(clear) - self.worker_positions(current)))
-                    candidate = Approach(pose, corner, outward, rotation, pre, clear, near,
-                                         uncertainty, float(estimate))
-                    end = point_for_tool(rotation, pre - self.search_travel() * outward, self.tool_point)
-                    self.check(self.worker_ik(end, near), candidate, intersect_allowed=True)
-                    candidates.append(candidate)
-                    counts[direction_key] = counts.get(direction_key, 0) + 1
-                    if counts[direction_key] >= 3:
-                        break
                 except ValueError:
                     continue
+                positions = self.worker_positions(clear)
+                options = [positions] if pen_operation is None else drawing.expand_periodic_branches(
+                    positions, self.worker_positions(current), self.bounds)[:2]
+                for q in options:
+                    if any(np.max(np.abs(q - self.worker_positions(other.clear))) < 1e-4 for other in candidates):
+                        continue
+                    clear = dict(held, **dict(zip(WORKER_NAMES, q)))
+                    try:
+                        self.check(clear)
+                        near = self.worker_ik(targets[1], clear)
+                        self.check(near)
+                        estimate = np.max(np.abs(q - self.worker_positions(current)))
+                        candidate = Approach(pose, corner, outward, rotation, pre, clear, near,
+                                             uncertainty, float(estimate), roll_value)
+                        end = point_for_tool(rotation, pre - self.search_travel() * outward, self.tool_point)
+                        self.check(self.worker_ik(end, near), candidate, intersect_allowed=True)
+                        candidates.append(candidate)
+                        counts[direction_key] = counts.get(direction_key, 0) + 1
+                    except ValueError:
+                        continue
+                if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
+                    break
         return sorted(candidates, key=lambda item: item.estimate)
+
+    def corner_surface(self, corner, direction, signs):
+        surface = first_surface(self.teacher.triangles, corner, direction)
+        if surface is not None or self.physical:
+            return surface
+        # The carton has a cut-out rim. Search the seam up to 4 mm
+        # inside the accepted corner region along each incident face.
+        adjacent = []
+        for inset, axis in product((.001, .002, .004), range(3)):
+            target = corner.copy()
+            target[axis] -= inset * signs[axis]
+            hit = first_surface(self.teacher.triangles, target, direction)
+            if hit is not None:
+                adjacent.append(hit)
+        return min(adjacent, key=lambda hit: np.linalg.norm(hit - corner), default=None)
 
     def archive_path(self, initial, target, state):
         poses = list(self.stations.values())
@@ -400,6 +430,25 @@ class CornerPlanner:
             return [self.group(name, [dict(last, **dict(zip(WORKER_NAMES, q))) for q in positions])]
         raise ValueError('No checked simultaneous connector for the held-carton transfer')
 
+    def connect_cartesian(self, label, start, end):
+        first, last = (self.worker_chain.forward(state) for state in (start, end))
+        frames = [first[:3, :3], last[:3, :3]]
+        orientation = Slerp([0., 1.], Rotation.from_matrix(frames))
+        points = tuple(T[:3, :3] @ self.tool_point + T[:3, 3] for T in (first, last))
+        distance = np.linalg.norm(points[1] - points[0])
+        angle = Rotation.from_matrix(frames[0].T @ frames[1]).magnitude()
+        count = max(3, int(np.ceil(distance / .012 + angle / .1)))
+        states = [start]
+        for progress in np.linspace(0., 1., count + 1)[1:]:
+            position = (1. - progress) * points[0] + progress * points[1]
+            target = point_for_tool(orientation(progress).as_matrix(), position, self.tool_point)
+            states.append(self.worker_ik(target, states[-1]))
+            self.check(states[-1])
+        if np.max(np.abs(self.worker_positions(states[-1]) - self.worker_positions(end))) > 1e-7:
+            raise ValueError('Straight feature path does not reach the requested joint branch')
+        states[-1] = end
+        return [self.group(label, states, feature_line=points)]
+
     def make_probe(self, corner_id, approach):
         clear, near = approach.clear, approach.near
         approach_states = [clear]
@@ -432,6 +481,8 @@ class CornerPlanner:
         probe = dict(kind='probe', corner_id=corner_id, axis_world=(-approach.outward).tolist(),
                      steps=steps, corner_bounds_mm=bounds, corner_carton_m=approach.corner.tolist(),
                      T_world_carton=approach.pose.tolist(), feature_pre_world_m=approach.pre.tolist())
+        if approach.roll_rad is not None:
+            probe['tool_roll_rad'] = approach.roll_rad
         return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
 
     def reverse_transfer(self, group):
@@ -624,6 +675,8 @@ def main():
     parser.add_argument('--snapshot-file', type=Path)
     parser.add_argument('--repeat-from', type=Path)
     parser.add_argument('--tool-profile', type=Path)
+    parser.add_argument('--qualified-route', type=Path, help='Re-evaluate a content-bound offline virtual corner route')
+    parser.add_argument('--qualified-route-sha256')
     parser.add_argument('--speed-percent', type=float, default=drawing.START_PERCENT)
     parser.add_argument('--ik-attempts-per-pose', type=int, default=112)
     args = parser.parse_args()
@@ -631,6 +684,10 @@ def main():
         parser.error('--repeat-from requires the original lift and a motion snapshot')
     if args.ik_attempts_per_pose < 1:
         parser.error('--ik-attempts-per-pose must be positive')
+    if bool(args.qualified_route) != bool(args.qualified_route_sha256):
+        parser.error('Supply the qualified route and its SHA-256 together')
+    if args.qualified_route and (args.scope != 'all' or args.bind_held_run or args.snapshot_file or args.tool_profile):
+        parser.error('A qualified route replay requires the archived virtual eight-corner case')
     recipe, tool = read_recipe(args.recipe), read_tool(args.tool_profile)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -652,14 +709,33 @@ def main():
             binding=planner.binding, sequence=sequence,
         ))
 
+    def qualify_operation(proof, sequence):
+        if planner.physical:
+            return proof, sequence
+        operation = resolve_pen_operation('seek_contact')
+        def check_stationary(boundary, begin, finish):
+            label = 'transfer_' + order[boundary] if boundary < min(4, len(order)) else 'return_operation_handoff'
+            try:
+                return planner.connect_cartesian(label, begin, finish)
+            except ValueError:
+                return planner.connect(label, begin, HeldPath([begin]), finish, detour=False)
+
+        return improve_corner_prefix(planner, proof, sequence, operation, names=NAMES, worker_names=WORKER_NAMES,
+                                     check_stationary=check_stationary, ik_budget=min(args.ik_attempts_per_pose, 112))
+
     results = []
-    for order in orders:
-        for mode in modes:
-            results.append(planner.route(mode, order, args.ik_attempts_per_pose, progress))
-            if args.scope == 'all':
-                write_results(out, planner, args, recipe, tool, scene, results, render=True)
-        if args.scope == 'first' and any(proof['complete'] for proof, _ in results):
-            break
+    if args.qualified_route:
+        reference = load_qualified_reference(args.qualified_route, args.qualified_route_sha256, planner, order, NAMES)
+        results.append(qualify_operation(*reference))
+        write_results(out, planner, args, recipe, tool, scene, results, render=True)
+    else:
+        for order in orders:
+            for mode in modes:
+                results.append(qualify_operation(*planner.route(mode, order, args.ik_attempts_per_pose, progress)))
+                if args.scope == 'all':
+                    write_results(out, planner, args, recipe, tool, scene, results, render=True)
+            if args.scope == 'first' and any(proof['complete'] for proof, _ in results):
+                break
     if args.scope != 'all':
         write_results(out, planner, args, recipe, tool, scene, results, render=True)
     (out / 'progress.json').unlink(missing_ok=True)
@@ -701,6 +777,8 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
                 'No complete controller-checked route in the search budget. See the pose and corner rejections.',
                 preview=dict(start=preview_start, robot_description=preview_model(scene, out),
                              carton=preview_carton, duration_s=winner['nominal_duration_s'], carton_poses=object_preview))
+    if 'operation_planning' in winner:
+        plan['operation_planning'] = winner['operation_planning']
     write_artifact(out / 'benchmark.json', dict(
         schema_version=1, recipe_sha256=plan['recipe_sha256'], reference_sha256=scene.reference_sha256,
         bounds=scene.limits, corner_order=winner['requested_order'], selected=winner['mode'],

@@ -81,3 +81,18 @@ Zustand mit. Eine nach der Aufnahme veränderte Griffrelation ist
 ein eigener Prozessschritt. Ergebnisse der Zielwahl und
 Folgensuche sind Offline-Artefakte. Die vorhandene Bahnprüfung
 und Motion Review gelten für eine konkrete Realfahrt.
+
+## Einsatz in den Kartonprogrammen
+
+**Turn and draw held carton** und **Touch eight corners of held carton**
+verwenden das gemeinsame Profil des Stifts bei der Bahnwahl. Beide
+Rezepturen lassen die Längsachsendrehung zu und behalten ihre
+vorgegebene Stiftachse. Die Werkzeugrotation wird im Rahmen der
+jeweiligen Phase geprüft. Vergleichsmaß ist die vollständige
+Controllerzeit bei gleichem Start, Ende und Tempo.
+
+Die Program Library zeigt im Laufbericht die verwendete Werkzeugoperation
+und die Routenauswahl. Die Länge der Suche und die verglichenen Routen
+gehören zum Offline-Nachweis. Die Einzelkontaktfreigabe für einen
+geschlossenen physischen Greifer verwendet dessen vermessene
+Kontaktgeometrie.

@@ -30,6 +30,13 @@ def build(package, snapshot, speed_percent, *, force_comparison=None):
         if not bound or not proof['continuation'] or groups[-1]['phase'] != 'return_box':
             raise ValueError('Expected a held carton continuation ending in the upright working pose.')
         preview_urdf = build_preview_urdf(problem, package, groups, proof)
+    operation_planning = proof.get('operation_planning')
+    if operation_planning is not None:
+        from carton_pen_operations import resolve_pen_operation
+
+        current = resolve_pen_operation('draw')
+        if any(operation_planning.get(key) != current[key] for key in ('asset_id', 'operation', 'asset_revision')):
+            raise ValueError('The pen operation profile changed after drawing qualification.')
     root = ET.fromstring(preview_urdf)
     tip = ET.SubElement(root.find("link[@name='left_rear_tool0']"), 'visual', name='virtual_drawing_tip')
     ET.SubElement(tip, 'origin', xyz=f"0 0 {proof['pen_length_m']}")
@@ -58,6 +65,8 @@ def build(package, snapshot, speed_percent, *, force_comparison=None):
                 qualification_sha256=proof_sha, phase_sha256=phase_sha)
     if force_comparison is not None:
         plan['force_comparison'] = force_comparison
+    if operation_planning is not None:
+        plan['operation_planning'] = operation_planning
     return plan
 
 

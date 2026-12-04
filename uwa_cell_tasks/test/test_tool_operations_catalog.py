@@ -78,3 +78,19 @@ def test_resolves_pen_roll_into_existing_cartesian_alternatives():
     assert plan['status'] == 'resolved'
     assert len(plan['goal']['alternatives']) == 4
     assert all(goal['pose']['position'] == [0, 0, 0] for goal in plan['goal']['alternatives'])
+
+
+@pytest.mark.parametrize('operation', ['draw', 'seek_contact'])
+def test_carton_pen_programs_share_roll_choices_with_fixed_process_axis(operation):
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from carton_pen_operations import pen_orientation_variants, resolve_pen_operation
+
+    nominal = Rotation.from_euler('y', 0.61).as_matrix()
+    profile = resolve_pen_operation(operation)
+    assert [row['id'] for row in profile['freedoms']] == ['roll']
+    choices = list(pen_orientation_variants(nominal, profile))
+    assert len(choices) == 8
+    for orientation, roll in choices:
+        assert np.allclose(orientation[:, 2], nominal[:, 2])
+        assert np.allclose(orientation, nominal @ Rotation.from_euler('z', roll).as_matrix())

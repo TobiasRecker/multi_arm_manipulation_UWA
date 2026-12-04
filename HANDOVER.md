@@ -1,5 +1,15 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## HTML-Modellvorschauen für Karton und Holzrahmen, 04.12.2026
+
+- `tools/export_interaction_previews.py` schreibt zwei eigenständige
+  Offline-HTML-Dateien mit gekoppelter Ansicht und Vergleich nach Phase
+  oder Modellzeit. Karton aus den geprüften Controllerdaten, Holzrahmen
+  mit rekonstruierten festen und adaptiven Interpolanten der zwei
+  Vergleichsphasen. Browser-Bedienung und Desktopdarstellung geprüft.
+  [Karton](../../setup/tasks/carton-interaction-20261203/model-preview/carton.html) ·
+  [Holzrahmen](../../setup/tasks/carton-interaction-20261203/model-preview/wood-frame.html)
+
 ## Aufgabenspezifische Werkzeugfreiheiten, 04.12.2026
 
 - Die Asset Library führt den Stift mit Adapter und den Robotiq 2F-85

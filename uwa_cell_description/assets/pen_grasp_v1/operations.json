@@ -20,6 +20,14 @@
         {"id": "tilt_x", "label": "Tilt about surface tangent X", "kind": "rotation", "frame": "task", "axis": "x", "range": null, "selection": "waypoint"},
         {"id": "tilt_y", "label": "Tilt about surface tangent Y", "kind": "rotation", "frame": "task", "axis": "y", "range": null, "selection": "waypoint"}
       ]
+    },
+    "seek_contact": {
+      "label": "Seek contact along the pen axis",
+      "feature": "pen_tip",
+      "basis": "Held-carton virtual pen recipe, 2026-12-04",
+      "freedoms": [
+        {"id": "roll", "label": "Roll about the pen axis", "kind": "rotation", "frame": "feature", "axis": "z", "range": "periodic", "selection": "waypoint"}
+      ]
     }
   }
 }

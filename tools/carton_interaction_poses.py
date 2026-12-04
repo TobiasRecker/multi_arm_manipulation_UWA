@@ -221,7 +221,7 @@ def _arc_parameters(times, spline, count):
     return samples
 
 
-def retarget_stationary_phases(case, phase_ids, adjustment, start_state):
+def retarget_stationary_phases(case, phase_ids, adjustment, start_state, *, tool_target=None):
     """Trace each archived object-relative tool path on the supplied worker branch."""
     phase_ids = tuple(phase_ids)
     if not phase_ids:
@@ -234,11 +234,16 @@ def retarget_stationary_phases(case, phase_ids, adjustment, start_state):
     if not np.allclose(pose, actual_pose, atol=1e-7, rtol=0.0):
         raise ValueError('Stationary start state does not match requested carton pose')
     world_from_archived = pose @ np.linalg.inv(archived_pose)
+
+    def target_pose(reference):
+        moved = world_from_archived @ reference
+        return moved if tool_target is None else tool_target(moved)
+
     displaced_phases = {}
     state = dict(start_state)
     q = np.array([state[name] for name in worker.names])
     start_pose = worker.chain.forward(case.phases[phase_ids[0]]['start'])
-    error, _ = worker.error(q, world_from_archived @ start_pose)
+    error, _ = worker.error(q, target_pose(start_pose))
     if np.max(np.abs(error)) > 1e-7:
         raise ValueError('Worker start state does not match the first archived tool target')
 
@@ -251,7 +256,7 @@ def retarget_stationary_phases(case, phase_ids, adjustment, start_state):
         count = 65 if phase_id in {'draw_y_max', 'draw_y_min', 'draw_bottom_circle'} else 33
         rows = [state]
         for reference_q in spline(_arc_parameters(times, spline, count))[1:]:
-            target = world_from_archived @ worker.forward(reference_q)[0]
+            target = target_pose(worker.forward(reference_q)[0])
             try:
                 q = worker.solve(target, q, max_change=0.25)
             except ValueError as error:

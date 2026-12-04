@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__ – Modellvergleich</title>
+<style>
+:root{color-scheme:dark;--bg:#0d141d;--panel:#162330;--border:#546d85;--text:#f7f9fc;--muted:#c2d0dd;--left:#ffca80;--right:#92e3f7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif}main{max-width:1480px;margin:auto;padding:18px}
+h1,p{margin:0}h1{font-size:clamp(1.5rem,4vw,2.35rem);line-height:1.1}header p,.hint{color:var(--muted)}header p{margin-top:6px}
+.controls,.duo,.footer,.legend{display:flex;gap:12px;flex-wrap:wrap}button,select{font:inherit;background:#263b50;color:var(--text);border:1px solid #8aa3bb;border-radius:5px;padding:7px 10px}
+button{cursor:pointer}button:hover,select:hover{background:#35536f}button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #a6eeff;outline-offset:2px}
+.controls{align-items:end;margin:16px 0 8px}.controls label{display:grid;gap:3px;font-size:.86rem;color:var(--muted)}
+#play{min-width:110px;background:var(--left);border-color:var(--left);color:#141e29;font-weight:700}
+#progress{display:block;width:100%;margin:5px 0 12px;accent-color:var(--left)}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.panel,.analysis{border:1px solid var(--border);border-radius:8px;background:var(--panel);overflow:hidden}
+.panel{border-top:3px solid var(--left)}.panel:last-child{border-top-color:var(--right)}.panel header{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;padding:8px 10px}.panel select{min-width:0;max-width:100%}
+.panel output{font-weight:750;font-variant-numeric:tabular-nums}.panel p{min-height:2.4em;padding:6px 10px;font-size:.9rem;color:var(--muted)}
+.model{display:block;width:100%;height:clamp(240px,44vh,480px);background:#1a2a3c;cursor:grab;touch-action:none}.model:active{cursor:grabbing}
+.footer{justify-content:space-between;margin:8px 0;color:var(--muted);font-size:.85rem}.legend span::before{content:"";display:inline-block;width:.75em;height:.75em;border-radius:.2em;background:var(--swatch);margin-right:.35em}
+.analysis{margin-top:10px;padding:10px 14px}.analysis h2{margin:0 0 4px;font-size:1rem}#chart{width:100%;height:110px;display:block}#chartNote{font-size:.86rem;color:var(--muted)}
+@media(max-width:740px){main{padding:10px}.duo{grid-template-columns:1fr}.model{height:280px}.panel select{width:auto}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>__TITLE__</h1><p id="note">Modell wird geladen …</p></header>
+<div class="controls">
+<button id="play" type="button">Abspielen</button><button id="restart" type="button">Zum Anfang</button>
+<label>Phase <select id="phase"></select></label>
+<label>Synchronisierung <select id="sync"><option value="phase">Gleiche Phase</option><option value="time">Gleiche Modellzeit</option></select></label>
+<label>Wiedergabe <select id="speed"><option value="1">1×</option><option value="3">3×</option><option value="10">10×</option><option value="20">20×</option></select></label>
+<button id="camera" type="button">Ansicht zurücksetzen</button>
+</div>
+<input id="progress" type="range" min="0" max="1000" value="0" aria-label="Zeitleiste">
+<div class="duo">
+<section class="panel"><header><select id="left" aria-label="Variante links"></select><output id="leftTime"></output></header><canvas id="leftView" class="model" aria-label="Kinematische Ansicht links" tabindex="0"></canvas><p id="leftStage"></p></section>
+<section class="panel"><header><select id="right" aria-label="Variante rechts"></select><output id="rightTime"></output></header><canvas id="rightView" class="model" aria-label="Kinematische Ansicht rechts" tabindex="0"></canvas><p id="rightStage"></p></section>
+</div>
+<div class="footer"><div id="legend" class="legend"></div><span>Maus ziehen zum Drehen · Scrollrad zum Zoomen</span></div>
+<section class="analysis"><h2 id="chartLabel"></h2><canvas id="chart" aria-labelledby="chartLabel"></canvas><p id="chartNote"></p></section>
+</main>
+<script>
+async function loadPreview() {
+const packed = atob('__DATA__');
+const bytes = Uint8Array.from(packed, character => character.charCodeAt(0));
+const decoded = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+const data = JSON.parse(await new Response(decoded).text());
+const $ = id => document.getElementById(id);
+const colors = {left_front:'#afc0d0',left_rear:'#a6e8f9',right_front:'#ffcb80',right_rear:'#d1bafa'};
+const sideColors = ['#ffca80','#92e3f7'];
+const faces = [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]];
+const num = (n,d=1) => n.toLocaleString('de-DE',{minimumFractionDigits:d,maximumFractionDigits:d});
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const initialCamera = {yaw:-.72,pitch:.56,zoom:1.05};
+let camera = {...initialCamera}, cursor = 0, playing = false, lastTick = null;
+const sides = ['left','right'];
+for (const variant of data.variants) {
+  let elapsed = 0;
+  for (const phase of variant.phases) {phase.frames = data.frameSets[phase.frames]; phase.start = elapsed; elapsed += phase.duration;}
+  variant.duration = elapsed;
+}
+$('note').textContent = data.note;
+$('speed').value = data.speed;
+for (const [i, side] of sides.entries()) {
+  for (const [j, variant] of data.variants.entries()) $(side).add(new Option(variant.label,j));
+  $(side).selectedIndex = i;
+}
+for (const phase of data.variants[0].phases) $('phase').add(new Option(phase.label,phase.id));
+for (const [arm, label] of [['left_rear','Arbeitsarm links hinten'],['right_front','Halter rechts vorne'],['right_rear','Halter rechts hinten'],['left_front','Geparkter Arm']]) {
+  const span = document.createElement('span');
+  span.style.setProperty('--swatch', colors[arm]);
+  span.textContent = label;
+  $('legend').append(span);
+}
+const active = () => sides.map(side => data.variants[Number($(side).value)]);
+const isPhase = () => $('sync').value === 'phase';
+const maxTime = ([first, second]) => isPhase() ? first.duration : Math.max(first.duration,second.duration);
+
+function locate(variant, time) {
+  const t = clamp(time,0,variant.duration);
+  const index = variant.phases.findLastIndex(phase => phase.start <= t);
+  const phase = variant.phases[index];
+  return {phase,index,time:t,s:clamp((t-phase.start)/phase.duration,0,1)};
+}
+
+function surface(canvas) {
+  const scale = window.devicePixelRatio || 1;
+  const width = Math.round(canvas.clientWidth * scale), height = Math.round(canvas.clientHeight * scale);
+  if (canvas.width !== width || canvas.height !== height) {canvas.width = width;canvas.height = height;}
+  const ctx=canvas.getContext('2d');
+  ctx.setTransform(scale,0,0,scale,0,0);
+  ctx.clearRect(0,0,width/scale,height/scale);
+  return {ctx,w:width/scale,h:height/scale};
+}
+
+function renderModel(canvas, item, color) {
+  const {ctx,w,h} = surface(canvas);
+  const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw), cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+  const scale = Math.min(w/2.6,h/1.75)*camera.zoom;
+  const project = p => {const x=p[0],y=p[1],z=p[2]-1.07,d=x*s+y*c;
+    return [w*.50+scale*(x*c-y*s),h*.51-scale*(z*cp-d*sp),z*sp+d*cp];};
+  const seg = (u,v,stroke,width=1) => {const a=project(u),b=project(v);ctx.beginPath();ctx.strokeStyle=stroke;
+    ctx.lineWidth=width;ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();};
+  const point=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+  for(let i=-1.5;i<=1.5;i+=.25){seg([i,-1.5,0],[i,1.5,0],'#385067');seg([-1.5,i,0],[1.5,i,0],'#385067');}
+  const sequence=item.phase.frames;
+  const fraction=item.s*(sequence.length-1), index=Math.floor(fraction), u=fraction-index;
+  const a=sequence[index], b=sequence[Math.min(index+1,sequence.length-1)];
+  const shapes=[];
+  function box(corners,tints,outline) {
+    const p=corners.map(project);
+    faces.forEach((face,k)=>{const v=face.map(i=>p[i]);shapes.push({v,depth:v.reduce((sum,j)=>sum+j[2],0)/4,fill:tints[k%tints.length],outline});});
+  }
+  for (const table of data.tables) box(table,['#385069','#3f586f','#486782'],'#7490a8');
+  for (const post of data.posts) box(post,['#966538','#bb8751','#a57547'],'#e0af76');
+  box(a[4].map((p,i)=>point(p,b[4][i],u)),['#bd9256','#d3aa6b','#e0b979'],'#f0cd99');
+  data.armOrder.forEach((arm,k)=>{
+    a[k].forEach((p,i)=>{
+      const v=project(point(p,b[k][i],u));
+      shapes.push({v,depth:v[2],radius:scale*data.radii[k][i],fill:colors[arm]});
+    });
+  });
+  shapes.sort((a,b)=>a.depth-b.depth);
+  for (const shape of shapes) {
+    ctx.beginPath();ctx.fillStyle=shape.fill;ctx.strokeStyle=shape.outline||'#203144';ctx.lineWidth=.7;
+    if (shape.radius !== undefined) ctx.arc(shape.v[0],shape.v[1],Math.max(1,shape.radius),0,2*Math.PI);
+    else {shape.v.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();}
+    ctx.fill();ctx.stroke();
+  }
+  ctx.globalAlpha=.84;
+  for (let i=1;i<sequence.length;i++) seg(sequence[i-1][6],sequence[i][6],color,1.6);
+  ctx.globalAlpha=1;
+  seg(point(a[5],b[5],u),point(a[6],b[6],u),'#fff',2.6);
+}
+
+function renderChart(items) {
+  const {ctx,w,h}=surface($('chart')), x0=52, x1=w-17;
+  const x=s=>x0+s*(x1-x0);
+  const [a,b]=items;
+  if (data.kind==='carton') {
+    $('chartLabel').textContent='Ellenbogen links hinten';
+    const same=a.phase.id===b.phase.id;
+    $('chartNote').textContent=same ? 'Beide Kurven zeigen dieselbe Phase. Die senkrechten Linien markieren die aktuelle Modellposition.' :
+      'Bei gleicher Modellzeit können die beiden Modelle in unterschiedlichen Phasen sein.';
+    const vals=items.flatMap(item=>item.phase.frames.map(f=>f[7]));
+    const lo=Math.min(-.1,...vals)-.15, hi=Math.max(.1,...vals)+.15;
+    const y=q=>h-16-(q-lo)/(hi-lo)*(h-28);
+    ctx.strokeStyle='#6d839a';ctx.beginPath();ctx.moveTo(x0,y(0));ctx.lineTo(x1,y(0));ctx.stroke();
+    ctx.fillStyle='#d5e0eb';ctx.font='12px system-ui';ctx.fillText('0 rad',4,y(0)+4);
+    for (const [i,item] of items.entries()) {
+      const run=item.phase.frames;ctx.strokeStyle=sideColors[i];ctx.lineWidth=2.2;ctx.beginPath();
+      run.forEach((p,j)=>{const X=x(j/(run.length-1)),Y=y(p[7]);j?ctx.lineTo(X,Y):ctx.moveTo(X,Y);});ctx.stroke();
+      ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(x(item.s),9);ctx.lineTo(x(item.s),h-12);ctx.stroke();ctx.setLineDash([]);
+    }
+  } else {
+    $('chartLabel').textContent='IK-Stützstellen entlang der Phase';
+    $('chartNote').textContent=items.some(item=>item.phase.knots) ?
+      'Die Stützstellen zeigen den geometrischen Bahnfortschritt. Die Wiedergabe folgt den Controllerzeiten.' :
+      'Vergleichsdaten für die Tragphase und den axialen Vorschub vorne oben.';
+    for (const [i,item] of items.entries()) {
+      const y=31+42*i, knots=item.phase.knots||[];
+      ctx.fillStyle=ctx.strokeStyle=sideColors[i];ctx.font='12px system-ui';ctx.fillText(i?'Rechts':'Links',4,y+4);
+      ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();
+      for(const knot of knots){ctx.beginPath();ctx.moveTo(x(knot),y-8);ctx.lineTo(x(knot),y+8);ctx.stroke();}
+    }
+  }
+}
+
+function refresh() {
+  const selected=active(), first=locate(selected[0],cursor);
+  const nextPhase=selected[1].phases[first.index];
+  const second=locate(selected[1],isPhase()?nextPhase.start+first.s*nextPhase.duration:cursor);
+  const items=[first,second];
+  $('progress').value=1000*cursor/maxTime(selected);
+  $('phase').value=first.phase.id;
+  for(const [i,side] of sides.entries()){
+    const state=items[i],phase=state.phase;
+    $(side+'Time').textContent=num(state.time)+' / '+num(selected[i].duration)+' s';
+    $(side+'Stage').textContent=phase.label+' · '+num(phase.duration,2)+' s'+(phase.ik===undefined?'':' · '+phase.ik+' IK-Aufrufe');
+    renderModel($(side+'View'),state,sideColors[i]);
+  }
+  renderChart(items);
+}
+function stop(){playing=false;lastTick=null;$('play').textContent='Abspielen';}
+$('play').onclick=()=>{if(playing){stop();}else{if(cursor>=maxTime(active())) cursor=0;playing=true;$('play').textContent='Pause';}refresh();};
+$('restart').onclick=()=>{stop();cursor=0;refresh();};
+$('progress').oninput=()=>{stop();cursor=Number($('progress').value)/1000*maxTime(active());refresh();};
+$('phase').onchange=()=>{stop();cursor=active()[0].phases.find(p=>p.id===$('phase').value).start;refresh();};
+for(const id of ['left','right','sync']) $(id).onchange=()=>{stop();cursor=clamp(cursor,0,maxTime(active()));refresh();};
+$('camera').onclick=()=>{camera={...initialCamera};refresh();};
+for (const side of sides) {
+  const canvas=$(side+'View');
+  let grab=null;
+  canvas.onpointerdown=e=>{grab=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId);};
+  canvas.onpointerup=canvas.onpointercancel=()=>{grab=null;};
+  canvas.onpointermove=e=>{if(grab){camera.yaw+=(e.clientX-grab[0])*.008;camera.pitch=clamp(camera.pitch+(e.clientY-grab[1])*.008,-1.35,1.35);grab=[e.clientX,e.clientY];refresh();}};
+  canvas.onwheel=e=>{e.preventDefault();camera.zoom=clamp(camera.zoom*Math.exp(-e.deltaY*.001),.5,3);refresh();};
+  canvas.onkeydown=e=>{const dir={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[e.key];if(dir){e.preventDefault();camera.yaw+=dir[0];camera.pitch=clamp(camera.pitch+dir[1],-1.35,1.35);refresh();}};
+}
+function tick(now){if(playing){if(lastTick!==null)cursor=Math.min(maxTime(active()),cursor+(now-lastTick)*Number($('speed').value)/1000);lastTick=now;if(cursor>=maxTime(active()))stop();refresh();}requestAnimationFrame(tick);}
+cursor=active()[0].phases.find(p=>p.id===data.focus).start;
+window.addEventListener('resize',refresh);refresh();requestAnimationFrame(tick);
+}
+loadPreview().catch(error => {
+  document.getElementById('note').textContent = 'Modell konnte nicht geladen werden. ' + error.message;
+  console.error(error);
+});
+</script>
+</body>
+</html>

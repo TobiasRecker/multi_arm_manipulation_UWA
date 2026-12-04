@@ -12,6 +12,11 @@
   Schließen wählen und während des Tragens als starre Griffrelation
   binden. Den Planungsaufwand und die End-to-End-Fahrzeit über die
   geprüfte Folge bewerten. [Schnittstellen](docs/tool_operation_freedoms.md)
+- Erst in **Turn and draw held carton** und **Touch eight corners of held
+  carton** einsetzen. Vergleich bei gleichem Vierarmstart, gleicher
+  Endhaltung und gleichen Grenzen. Beim Stift ist in diesen Rezepten
+  die Längsachsendrehung zulässig. Der gerade Vorschub bei der realen
+  Eckprobe bleibt an den vermessenen geschlossenen Greifer gebunden.
 
 ## Acht Ecken des gehaltenen Kartons, Nutzerauftrag 03.12.2026
 
@@ -49,8 +54,9 @@
   grasp** mit gehaltenem Karton fort. Aktuellen Vierarmstart an den Hub binden
   und die durchgehende Aufnahme bestätigen lassen. Den Einstieg in die
   geprüfte Bahn vor dem ersten Strich suchen. Bei passend gebliebener
-  Griffgeometrie die gespeicherten Controllerdaten übernehmen. Bei verändertem
-  Griff zuerst die gespeicherte Karton- und Zeichenbahn mit neu berechneten
+  Griffgeometrie die gespeicherten Controllerdaten als Referenz übernehmen.
+  Eine schnellere vollständig geprüfte Werkzeugvariante kann sie ersetzen.
+  Bei verändertem Griff zuerst die gespeicherte Karton- und Zeichenbahn mit neu berechneten
   Gelenkbahnen prüfen. Danach kommt eine vollständige Neuplanung infrage.
 - Der erste reale Lauf ist ein Trockenlauf mit leerem linken Arbeitsgreifer
   und ausdrücklicher Motion Review der vollständigen Bahn sowie eines

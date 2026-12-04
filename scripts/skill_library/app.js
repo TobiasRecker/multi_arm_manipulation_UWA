@@ -678,6 +678,26 @@ function summarizeResult(result, mode) {
       }[result.outcome] || result.outcome.replaceAll("_", " ").toUpperCase()]);
     }
   }
+  const planning = result.operation_planning;
+  if (planning) {
+    const selection = {
+      qualified_alternative: "Alternative qualified offline",
+      reference_retained: "Checked reference retained",
+      nominal: "Nominal tool pose used",
+    }[planning.selection];
+    if (selection && typeof planning.asset_id === "string" && typeof planning.operation === "string") {
+      const operation = `${planning.asset_id} · ${planning.operation.replaceAll("_", " ")}`;
+      rows.push(["Operation planning", `${operation} · ${selection}`]);
+    }
+    const durations = [];
+    if (Number.isFinite(planning.selected_duration_s)) durations.push(`${planning.selected_duration_s.toFixed(1)} s selected`);
+    if (Number.isFinite(planning.reference_duration_s)) durations.push(`${planning.reference_duration_s.toFixed(1)} s reference`);
+    if (durations.length) rows.push(["Nominal controller time", durations.join(" · ")]);
+    const search = [];
+    if (Number.isInteger(planning.landmark_count)) search.push(`${planning.landmark_count} landmarks`);
+    if (Number.isInteger(planning.edge_checks)) search.push(`${planning.edge_checks} connections checked`);
+    if (search.length) rows.push(["Route search", search.join(" · ")]);
+  }
   if (result.localization_quality) {
     const q = result.localization_quality;
     const mode = q.required_extended_limit ? " · extended limit used" : "";
@@ -850,6 +870,7 @@ function updateStatus() {
       adapted: "Saved geometry adapted to the held grip",
       retimed: "Saved geometry timed for the selected speed",
       replanned: "Replanned for the held grip",
+      optimized: "Faster checked route for the held grip",
     }[result.kind];
     next.push(element("p", "", `${method} · ${result.phases} phases · ${result.duration_s.toFixed(1)} s nominal · ${result.min_neighbor_gap_mm.toFixed(1)} mm minimum neighbour gap`));
     if (result.rejected_references?.length) {

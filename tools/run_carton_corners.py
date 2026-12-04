@@ -208,6 +208,8 @@ def run(args, progress, result):
     result['corner_ids'] = plan['proof']['corner_ids']
     result['qualified'] = plan.get('success') is True
     result['duration_s'] = plan.get('duration_s')
+    if 'operation_planning' in plan:
+        result['operation_planning'] = plan['operation_planning']
     clearance = plan['proof'].get('minimum_neighbor_gap_m')
     if clearance is not None:
         result['min_neighbor_gap_mm'] = 1000 * clearance

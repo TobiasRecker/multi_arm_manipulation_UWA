@@ -12,7 +12,8 @@ FORCE = dict(comparable=True, threshold_n=10., exceeded=['right_rear'], arms={
 })
 
 
-def test_suspicious_force_is_forwarded_to_the_drawing_review(tmp_path, monkeypatch):
+@pytest.mark.parametrize('kind', ['replanned', 'optimized'])
+def test_suspicious_force_is_forwarded_to_the_drawing_review(tmp_path, monkeypatch, kind):
     import carton_drawing_force
     import run_carton_drawing_continuation as runner
     import stage_carton_drawing_continuation as staging
@@ -37,11 +38,14 @@ def test_suspicious_force_is_forwarded_to_the_drawing_review(tmp_path, monkeypat
     runner.write(request, dict(held_carton_confirmed=True, left_grippers_empty=True))
     bundle = tmp_path / 'drawing/hardware_0p1'
     bundle.mkdir(parents=True)
-    runner.write(bundle / 'proof.json', dict(continuation=dict(kind='replanned'), phases=[{}],
-                 total_duration_s=10., minimum_neighbor_gap_m=.05))
+    proof = dict(continuation=dict(kind=kind), phases=[{}], total_duration_s=10., minimum_neighbor_gap_m=.05)
+    if kind == 'optimized':
+        proof['operation_planning'] = dict(asset_id='pen_grasp_v1', operation='draw', selection='qualified_alternative')
+    runner.write(bundle / 'proof.json', proof)
 
     def reviewed(progress, result, actual_source, actual_status):
         assert result['force_comparison'] == FORCE
+        assert result.get('operation_planning') == proof.get('operation_planning')
         assert actual_source == source and actual_status == status
         return dict(phase='CARTON_DRAWING_DRY_RUN_COMPLETED')
 

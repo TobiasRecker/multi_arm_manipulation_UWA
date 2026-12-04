@@ -210,7 +210,11 @@ def run(args, progress):
         'reused': f"Reused {result.get('reused_phases', 0)} checked phases from the first drawing standoff.",
         'adapted': 'Preserved the saved carton and drawing path with new controller curves for the held grip.',
         'replanned': 'Replanned the full drawing sequence for the held grip.',
+        'optimized': 'Selected a faster checked drawing route using the pen operation profile.',
     }[result['kind']]
+    operation_planning = proof.get('operation_planning')
+    if operation_planning is not None:
+        result['operation_planning'] = operation_planning
     if args.mode != 'live':
         return result, summary
 

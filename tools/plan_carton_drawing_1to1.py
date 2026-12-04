@@ -805,7 +805,7 @@ def _exact_min_neighbor_gap(spheres, state, current_min, required_min=MIN_NEIGHB
     return min_gap
 
 
-def audit_controller_samples(teacher, pid, start, names, samples, face=None, stroke=None):
+def audit_controller_samples(teacher, pid, start, names, samples, face=None, stroke=None, *, worker_rotation=None):
     from uwa_cell_tasks.box_drawing import point_box_distance
 
     problem = teacher.problem
@@ -823,6 +823,7 @@ def audit_controller_samples(teacher, pid, start, names, samples, face=None, str
     phase_max_cm = 0.0
     phase_max_cr = 0.0
     phase_max_pen = 0.0
+    phase_max_angle = 0.0
     st = dict(start)
     for q in samples:
         st.update(zip(names, q))
@@ -832,6 +833,12 @@ def audit_controller_samples(teacher, pid, start, names, samples, face=None, str
             raise ValueError(f'{pid}: FCL collision on hardware interpolant')
         # Check virtual marker envelope clearance explicitly without raw-IK 1e-6m clamp
         tool = chain_worker.forward(st)
+        if worker_rotation is not None:
+            relative = worker_rotation.T @ tool[:3, :3]
+            cosine = np.clip((np.trace(relative) - 1.) / 2., -1., 1.)
+            phase_max_angle = max(phase_max_angle, float(np.arccos(cosine)))
+            if phase_max_angle > .001:
+                raise ValueError(f'{pid}: calibrated pen orientation leaves the selected roll path')
         pts = tool[:3, 3] + lengths[:, None] * tool[:3, 2]
         local_pts = (pts - pose_c[:3, 3]) @ pose_c[:3, :3]
         box_d, _ = point_box_distance(local_pts, dims_half)
@@ -873,9 +880,12 @@ def audit_controller_samples(teacher, pid, start, names, samples, face=None, str
             if pe > 2.5e-4:
                 raise ValueError(f'{pid}: pen tip error {pe*1000:.3f} mm > 0.25 mm')
 
-    return dict(minimum_neighbor_gap_m=phase_min_gap, fixed_grip_error_m=phase_max_cm,
-                fixed_grip_error_rad=phase_max_cr, virtual_task_error_m=phase_max_pen,
-                checked_samples=len(samples))
+    evidence = dict(minimum_neighbor_gap_m=phase_min_gap, fixed_grip_error_m=phase_max_cm,
+                    fixed_grip_error_rad=phase_max_cr, virtual_task_error_m=phase_max_pen,
+                    checked_samples=len(samples))
+    if worker_rotation is not None:
+        evidence['pen_orientation_error_rad'] = phase_max_angle
+    return evidence
 
 
 def interpolated_samples(times, values):
@@ -1693,6 +1703,9 @@ def plan_and_qualify(args):
 
     rejected_references = []
     if keep_holding:
+        from carton_drawing_operation_route import choose_drawing_operation_route
+
+        reference_only = getattr(args, 'reference_only', False)
         references = getattr(args, 'reuse_from', ())
         candidates = [(False, repeat_from / 'drawing')] if repeat_from else itertools.product((False, True), references)
         for adapt_grip, reference in candidates:
@@ -1708,6 +1721,13 @@ def plan_and_qualify(args):
                 rejected_references.append(dict(reference=str(reference), reason=str(error)))
                 print(f'Reference rejected: {error}', flush=True)
                 continue
+            reference_records = records
+            records, operation = choose_drawing_operation_route(teacher, records, reference_only=reference_only)
+            if operation['selection'] == 'qualified_alternative':
+                retained = sum(old is new and 'reference_sha256' in old
+                               for old, new in zip(reference_records, records, strict=True))
+                continuation = dict(continuation, reference_kind=continuation['kind'],
+                                    kind='optimized', reused_phases=retained)
             proof = dict(schema_version=1, success=True, executable=False, robot_commands_sent=False,
                          phase='FINITE_CONTROLLER_INTERPOLATION_AUDIT_PASSED',
                          model_signature=hw_signature, worker_arm=WORKER, pen_model='pen_grasp_v1',
@@ -1717,6 +1737,7 @@ def plan_and_qualify(args):
                          grasp_offsets={a: v.tolist() for a, v in teacher.offsets.items()},
                          speed_percent=speed_percent, limits=limits,
                          geometry_check_step_rad=.0025, wall_s=time.monotonic() - begun,
+                         operation_planning=operation,
                          continuation=dict(continuation, rejected_references=rejected_references))
             continuation_proof(out, records, proof)
             write_continuation_viewer(out, teacher, proof, model, records=records)
@@ -1867,6 +1888,11 @@ def plan_and_qualify(args):
         prev_state = rec["end"]
 
     _audit_phase_records(teacher, replan_audit_jobs)
+    operation = None
+    if keep_holding:
+        hw_records, operation = choose_drawing_operation_route(
+            teacher, hw_records, reference_only=reference_only,
+        )
 
     max_closure_m = 0.0
     max_closure_rad = 0.0
@@ -1909,10 +1935,13 @@ def plan_and_qualify(args):
         controller_files=hw_controller_files,
         bound_held_run=(bound['metadata'] if bound is not None else None),
         grasp_offsets={a: v.tolist() for a, v in teacher.offsets.items()},
-        continuation=dict(kind='replanned', join='approach_y_max', rejected_references=rejected_references)
+        continuation=dict(kind='optimized' if operation['selection'] == 'qualified_alternative' else 'replanned',
+                          join='approach_y_max', rejected_references=rejected_references)
         if keep_holding else None,
         required_followup='Explicit Motion Review and current N100 state binding before any real execution',
     )
+    if operation is not None:
+        hw_proof['operation_planning'] = operation
     write_json(hw_dir / 'proof.json', hw_proof)
 
     if keep_holding:
@@ -2031,6 +2060,8 @@ def main():
     parser.add_argument('--audit-workers', type=int, default=None,
                         help='Worker processes for parallel phase controller audits (default: auto)')
     parser.add_argument('--reuse-from', type=Path, action='append', default=[])
+    parser.add_argument('--reference-only', action='store_true',
+                        help='Keep the qualified held-carton reference sequence for an offline comparison')
     args = parser.parse_args()
     plan_and_qualify(args)
 
