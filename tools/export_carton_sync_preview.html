@@ -271,6 +271,8 @@ function initialize(payload) {
   const proof = data.proof;
   if (data.profile === 'video') {
     el('subtitle').textContent = (1000 * data.initial_gap_m).toFixed(0) + ' mm stand-off · Offline model';
+  } else if (data.profile === 'pilot') {
+    el('subtitle').textContent = 'Contact-free pilot preparation · 100 mm stand-off';
   }
   el('qualification').textContent = 'All stages qualified offline';
   metric(el('metrics'), 'Cycle period', proof.cycle_period_s.toFixed(2) + ' s');

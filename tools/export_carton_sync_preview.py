@@ -20,11 +20,13 @@ LEFT = 'left_rear'
 RIGHT = ('right_front', 'right_rear')
 SIGNS = np.array(list(product((-1, 1), repeat=3)))
 STAGE_LABELS = {
+    'reposition_held_carton': 'Reposition for following',
     'start_periodic_motion': 'Start turning',
     'advance_to_grasp': 'Advance to grasp',
     'close_while_moving': 'Close while turning',
     'hold_while_moving': 'Turn with three arms',
     'stop_upright_all_held': 'Settle into upright hold',
+    'stop_upright_open': 'Settle upright with Left rear open',
 }
 
 

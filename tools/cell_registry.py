@@ -21,6 +21,11 @@ JOB_ID_RE = re.compile(r"[a-f0-9]{32}")
 SAFE_ASSET_KEY_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 CLAIM_PATH_RE = re.compile(r"`([a-zA-Z0-9_./*-]+\.[a-zA-Z0-9_]+)`")
 PROGRAM_PHASE = "program_phase"
+# Source versions checked in the 1:1 Gazebo drawing scene. The static scene
+# uses the manifest's source mesh at its original scale.
+SCALED_CARTON_ASSET = "carton_avocado_v1"
+SCALED_CARTON_MANIFEST_SHA = "5474559a81314fccfe5fee13c479fbf40c3759abd885f1382162f5ba966a5c47"
+SCALED_CARTON_MEASUREMENT_SHA = "b53b57de2c7a5758c2c956dc67ee7861025c67adfd0aa1dbd67737619ae80b9b"
 PROGRAM_INFO = {
     "carton-supported-simulation-v1": (
         "Simulation-derived carton grasp",
@@ -600,6 +605,33 @@ class CellRegistry:
                     )
         return findings, phys
 
+    def _scaled_carton_findings(self, manifest_path, manifest, phys, scene_entries):
+        if (manifest.get("asset_id") != SCALED_CARTON_ASSET
+                or not str(manifest.get("use", "")).startswith("visual_only")
+                or file_sha256(manifest_path) != SCALED_CARTON_MANIFEST_SHA
+                or file_sha256(manifest_path.with_name("physical_dimensions.json")) != SCALED_CARTON_MEASUREMENT_SHA):
+            return []
+        config_path = self.repo / "uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml"
+        try:
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            return []
+        if (not isinstance(config, dict) or config.get("measured_carton") is not True
+                or not any(item.get("id") == config.get("object_id") for item in scene_entries)):
+            return []
+
+        def dimensions_text(dimensions):
+            return " × ".join(f"{value * 1000:.1f}" for value in dimensions) + " mm"
+
+        length, widths, heights = phys["length_m"], phys["width_range_m"], phys["rim_height_range_m"]
+        nominal = [length, sum(widths) / 2, max(heights)]
+        outer = [length, max(widths), max(heights)]
+        return [
+            f"Static cell visual uses the source mesh at {dimensions_text(manifest['dimensions_m'])}.",
+            f"The 1:1 Gazebo drawing program uses measured task dimensions {dimensions_text(nominal)} "
+            f"and scales the carton visual and collision shell to {dimensions_text(outer)}.",
+        ]
+
     def _repo_asset_entries(self, revision, jobs_by_asset):
         assets_dir = self._desc_dir() / "assets"
         if not assets_dir.is_dir():
@@ -657,13 +689,17 @@ class CellRegistry:
                     findings.append(f"Scene object {scene_entry.get('id')} uses invalid anchor {eff_anchor}.")
 
             dim_findings, phys_dims = self._dimension_findings(directory, manifest)
-            findings.extend(dim_findings)
 
             in_urdf = f"assets/{asset_id}/" in urdf_text
             use_mode = manifest.get("use") or ("urdf_visual_mount" if in_urdf else "unclassified")
             is_visual_only = str(use_mode).startswith("visual_only") or (in_urdf and not manifest_kind)
             quality_status = (manifest.get("quality") or {}).get("status")
             verification = self.read_verification(asset_id)
+            scaled_findings = []
+            if (asset_id == SCALED_CARTON_ASSET and dim_findings and not integrity_errors and anchor_ok
+                    and manifest_kind == "asset.json" and (verification or {}).get("compatible") is not False):
+                scaled_findings = self._scaled_carton_findings(manifest_path, manifest, phys_dims, scene_entries)
+            findings.extend(scaled_findings or dim_findings)
             verified_current = bool(
                 verification
                 and verification.get("compatible") is True
@@ -675,6 +711,8 @@ class CellRegistry:
 
             if integrity_errors or not anchor_ok:
                 compat = "incompatible"
+            elif scaled_findings:
+                compat = "compatible"
             elif verified_current and not dim_findings:
                 compat = "compatible"
             elif dim_findings or not manifest_kind:

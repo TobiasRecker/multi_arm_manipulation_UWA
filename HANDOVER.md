@@ -1,5 +1,17 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Avocado-Karton in der Cell Registry, 04.12.2026
+
+- **Compatible** für die statische Darstellung mit Rohmaßen und die
+  vermessene 1:1-Zeichensimulation mit Skalierung. Beide Maße stehen in der
+  Zeile. Der Status ist an Manifest, Messdatei, Szenenobjekt und aktivierte
+  Skalierung gebunden. Die übrigen Integritäts- und Maßbefunde gelten weiter.
+- Neun Registry-Tests bestanden. GET `/api/cell` auf einem isolierten
+  Prüfserver bestätigt die Statuszeile. Die laufende Power-Oberfläche zeigte
+  beim Abruf noch den vorherigen Stand. Der Synchronisationspilot war in
+  Arbeit. Die lokale Oberfläche lädt den neuen Code beim nächsten Neustart.
+  [Bedienung](docs/cell_registry.md) · [Arbeitsprotokoll](../../work/cell-registry-avocado-compatibility-20261204.md)
+
 ## Werkstücktoleranzen im Zeichenprogramm, 04.12.2026
 
 - Der Offline-Vergleich verwendet zentrierte Längenvariation und einen

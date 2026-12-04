@@ -10,6 +10,7 @@ import numpy as np
 
 import plan_carton_drawing_1to1 as drawing
 from prepare_carton_air_demo import moving_model, carton_coordinates
+from return_home_model import model_identity
 from task_obstacles import robot_model
 from tool_operations_catalog import resolve_operation
 from uwa_cell_gazebo.charuco_views import Chain
@@ -45,14 +46,13 @@ def _object_model(problem, shapes, obstacles, output):
 
 
 class HeldCarton:
-    def __init__(self, output, reference):
+    def __init__(self, output, reference, *, source=None, snapshot=None, repeat=None):
         self.reference = Path(reference).resolve() / 'hardware_0p1/proof.json'
         proof = json.loads(self.reference.read_bytes())
         if (proof.get('success') is not True or proof.get('executable') is not False
                 or proof.get('robot_commands_sent') is not False):
             raise ValueError('The synchronized grasp needs an offline-qualified carton reference')
         archive = proof['bound_held_run']
-        self.archive = archive
         self.reference_sha256 = drawing.sha256_file(self.reference)
         profile = REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
         problem = drawing.lightweight_hardware_problem(
@@ -60,11 +60,15 @@ class HeldCarton:
         self.problem = problem
         if proof['model_signature'] != problem.signature:
             raise ValueError('Archived reference and calibrated cell model differ')
-        lift = drawing.load_bound_held_run(archive['run_dir'], problem)
-        for key in ('weigh_proof_sha256', 'object_pose_sha256', 'contact_scene_sha256'):
-            if archive[key] != lift['metadata'][key]:
-                raise ValueError(f'Archived held-carton {key} changed')
+        lift = drawing.load_bound_held_run(source or archive['run_dir'], problem)
+        if source is None:
+            for key in ('weigh_proof_sha256', 'object_pose_sha256', 'contact_scene_sha256'):
+                if archive[key] != lift['metadata'][key]:
+                    raise ValueError(f'Archived held-carton {key} changed')
+        identity = model_identity(problem) if snapshot is not None else None
+        self.archive = lift['metadata'] if source else archive
         self.start = lift['start_q']
+        self.left_park = [self.start[j] for j in WORKER_JOINTS]
         self.jaws = lift['nominal_jaws']
 
         description = problem.original_description
@@ -91,6 +95,11 @@ class HeldCarton:
         self.center_to_corner = np.eye(4)
         self.center_to_corner[:3, 3] = -self.dimensions / 2
         self.center = lift['T_world_held_corner'] @ np.linalg.inv(self.center_to_corner)
+        self.lift_center = self.center.copy()
+        self.offsets = {arm: np.linalg.solve(self.center, problem.chains[arm].forward(self.start))
+                        for arm in HOLDERS}
+        if snapshot is not None:
+            self.bind_snapshot(source, snapshot, repeat, identity)
         self.shapes = drawing.carton_shapes(
             dict(mesh_file=asset / manifest['visual_mesh'], manifest=manifest),
             output / 'carton-shapes', WALL_THICKNESS_M, dimensions_m=outer.tolist(),
@@ -105,8 +114,6 @@ class HeldCarton:
         self.visual_model = output / 'robot.urdf'
         self.visual_model.write_text(drawing.append_obstacle_boxes(description, self.obstacles, inertial=False))
         self.physical = _object_model(problem, self.shapes, self.obstacles, output / 'held')
-        self.offsets = {arm: np.linalg.solve(self.center, problem.chains[arm].forward(self.start))
-                        for arm in HOLDERS}
         self.teacher = drawing.Measured1to1Teacher(
             problem, self.physical, self.dimensions, [], self.center, self.start,
             {arm: np.eye(4) for arm in ROBOT_IDS}, self.offsets, self.obstacles, self.jaws,
@@ -114,6 +121,27 @@ class HeldCarton:
         self.neighbor_gap_m = math.inf
         self.diagnostics = []
         self.check(self.center, self.start)
+
+    def bind_snapshot(self, source, path, repeat, identity):
+        snapshot = json.loads(path.read_bytes())
+        if (snapshot.get('protection_backend') != 'minimal' or snapshot.get('commands_sent') != []
+                or snapshot.get('model_identity') != identity):
+            raise ValueError('The four-arm observation must match the calibrated N100 model.')
+        bound = drawing.load_bound_held_run(
+            source, self.problem, snapshot_file=path, repeat_from=repeat,
+            dimensions=self.dimensions, allow_repeat_replan=True)
+        self.start = bound['start_q']
+        # Retain the measured joint angles even inside the drawing replay's
+        # start tolerance: this pilot is planned from scratch, not replayed.
+        for arm in ROBOT_IDS:
+            q = snapshot['arms'][arm]['samples'][-1]['actual_q']
+            self.start.update(zip(drawing.joint_names(arm), q, strict=True))
+        if bound['grasp_offsets'] is not None:
+            self.offsets = bound['grasp_offsets']
+        self.center = drawing.measured_repeat_pose(self.problem, self.start, self.offsets)
+        self.archive = dict(bound['metadata'], pilot_start='measured_four_arm',
+                            snapshot_sha256=drawing.sha256_file(path),
+                            T_world_held_corner=(self.center @ self.center_to_corner).tolist())
 
     def _pad_permissions(self, allowed):
         for pad in PADS:

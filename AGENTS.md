@@ -24,6 +24,9 @@
   und gleichem Griffzustand wiederverwenden. Den bewegten Zustell- und
   Schließablauf separat prüfen. Die Videovariante beginnt mit rund
   100 mm Abstand, damit die Zustellung im Bild sichtbar ist.
+  Der kontaktfreie Realpilot übernimmt **Carton is still held** und die
+  Referenzwahl des Zeichenprogramms, plant mit aktuellen vier Istgelenkständen
+  und hält links hinten den leeren Greifer bei 100 mm offen.
   [Bedienung](docs/carton_sync_grasp.md)
 
 ## Program Library, Übernahme geprüfter Bahnen, 04.12.2026

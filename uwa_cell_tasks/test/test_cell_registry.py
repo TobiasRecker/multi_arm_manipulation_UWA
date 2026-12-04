@@ -169,8 +169,11 @@ def test_real_repo_revision_and_assets_summary(tmp_path):
 
     by_id = {item["id"]: item for item in overview["assets"]}
     assert "carton_avocado_v1" in by_id
-    assert by_id["carton_avocado_v1"]["compatibility"] == "needs_check"
-    assert any("physical_dimensions.json" in f for f in by_id["carton_avocado_v1"]["findings"])
+    carton = by_id["carton_avocado_v1"]
+    assert carton["compatibility"] == "compatible"
+    assert "404.0 × 342.3 × 163.3 mm" in carton["findings"][0]
+    assert "440.0 × 342.5 × 180.0 mm" in carton["findings"][1]
+    assert "440.0 × 345.0 × 180.0 mm" in carton["findings"][1]
     assert by_id["right_table_mount"]["in_urdf"] is True
     assert by_id["scan:e6fa878e0efe44d0aefbc0e4186ca121"]["kind"] == "object_scan"
 
@@ -179,6 +182,37 @@ def test_real_repo_revision_and_assets_summary(tmp_path):
     assert prog["matching_current"] == 1
     assert prog["outdated_entries"] == 1
     assert prog["compatibility"] == "partial"
+
+
+def test_carton_scaling_compatibility_requires_checked_asset_and_profile(tmp_path):
+    repo = tmp_path / "repo"
+    relative_asset = Path("uwa_cell_description/assets/carton_avocado_v1")
+    shutil.copytree(REPO / relative_asset, repo / relative_asset)
+    profile = Path("uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml")
+    (repo / profile).parent.mkdir(parents=True)
+    shutil.copyfile(REPO / profile, repo / profile)
+    registry = CellRegistry(tmp_path / "registry", tmp_path / "runs", repo=repo, workspace=tmp_path)
+    revision = dict(revision_id="test", scene_objects=[dict(id="avocado_carton", asset="carton_avocado_v1")])
+
+    def status():
+        return registry._repo_asset_entries(revision, {})[0]["compatibility"]
+
+    assert status() == "compatible"
+    config = (repo / profile).read_text()
+    (repo / profile).write_text(config.replace("measured_carton: true", "measured_carton: false"))
+    assert status() == "needs_check"
+    (repo / profile).write_text(config)
+
+    dimensions_path = repo / relative_asset / "physical_dimensions.json"
+    original = dimensions_path.read_text()
+    dimensions = json.loads(original)
+    dimensions["length_m"] = .442
+    dimensions_path.write_text(json.dumps(dimensions))
+    assert status() == "needs_check"
+    dimensions_path.write_text(original)
+
+    (repo / relative_asset / "carton.stl").write_text("changed")
+    assert status() == "incompatible"
 
 
 def test_agent_escalation_chat_worktree_apply_and_revert(tmp_path):

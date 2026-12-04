@@ -338,7 +338,7 @@ function startButton(program, mode, label, style) {
   const button = element("button", `button ${style}`, label);
   button.type = "button";
   button.dataset.mode = mode;
-  button.disabled = !drawingStart(program, mode) && !program[`${mode}_available`];
+  button.disabled = !confirmedCartonStart(program, mode) && !program[`${mode}_available`];
   button.addEventListener("click", () => start(program, mode));
   return button;
 }
@@ -347,9 +347,16 @@ function drawingStart(program, mode) {
   return program?.kind === "carton_drawing_continuation" && (mode === "plan" || mode === "live");
 }
 
+function confirmedCartonStart(program, mode) {
+  return drawingStart(program, mode) || (program?.kind === "carton_sync_grasp" && mode === "plan");
+}
+
 function drawingConfirmationKey(program) {
   if (program?.kind === "carton_drawing_continuation") {
     return `drawing:${program.held_drawing_run ?? program.grasp_run ?? program.id}`;
+  }
+  if (program?.kind === "carton_sync_grasp") {
+    return `sync:${program.held_drawing_run ?? program.grasp_run ?? program.id}`;
   }
   return program?.held_drawing_run;
 }
@@ -518,10 +525,10 @@ function actions(program) {
   const drawing = program.kind === "carton_drawing_continuation";
   const corners = program.kind === "carton_corner_contact";
   const synchronizedGrasp = program.kind === "carton_sync_grasp";
-  if (drawing || corners) {
-    if (drawing) {
+  if (drawing || corners || synchronizedGrasp) {
+    if (drawing || synchronizedGrasp) {
       const reference = program.held_drawing_run ?? program.grasp_run;
-      if (reference) section.append(element("p", "", `Drawing reference ${reference.slice(0, 8)}.`));
+      if (reference) section.append(element("p", "", `${drawing ? "Drawing" : "Held-carton"} reference ${reference.slice(0, 8)}.`));
       section.append(element("p", "", "Confirm that both right grippers currently hold the carton at the saved grip points. You can confirm again after placing the carton back in the same position and orientation."));
     } else if (program.held_drawing_run) {
       section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
@@ -535,18 +542,20 @@ function actions(program) {
       confirm.id = "confirm-held-drawing";
       confirm.addEventListener("click", () => {
         state.heldDrawingConfirmation = state.heldDrawingConfirmation === confirmationKey ? null : confirmationKey;
-        if (drawing) state.actionError = "";
+        if (drawing || synchronizedGrasp) state.actionError = "";
         updateActions();
       });
       section.append(confirm);
     }
-    if (drawing || program.plan_available) {
+    if (drawing || synchronizedGrasp || program.plan_available) {
       const label = element("label", "home-check");
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.id = "held-carton-confirmed";
       if (corners) checkbox.addEventListener("change", updateActions);
-      label.append(checkbox, document.createTextNode(drawing || program.held_drawing_run
+      label.append(checkbox, document.createTextNode(synchronizedGrasp
+        ? " Both left grippers are empty and Left rear is open."
+        : drawing || program.held_drawing_run
         ? " Both left grippers are empty."
         : " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
       section.append(label);
@@ -566,9 +575,12 @@ function actions(program) {
         section.append(element("p", "feedback", blocker));
       }
     }
-  } else if (synchronizedGrasp) {
-    if (program.archive_blocker) section.append(element("p", "feedback", program.archive_blocker));
-    else section.append(element("p", "", "Plans use the archived carton grasp. The standard preview and mock run start following at 30 mm."));
+    if (synchronizedGrasp) {
+      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the confirmed grip and the current arm positions. Preparation collects a carton photo and sends no motion."));
+      for (const blocker of new Set([program.plan_blocker, program.archive_blocker].filter(Boolean))) {
+        section.append(element("p", "feedback", blocker));
+      }
+    }
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -609,7 +621,8 @@ function actions(program) {
       startButton(program, "live", "Review first corner", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
-    buttons.append(startButton(program, "demo", "Plan and preview", "primary"),
+    buttons.append(startButton(program, "plan", "Prepare 100 mm pilot", "primary"),
+      startButton(program, "demo", "Plan and preview", "secondary"),
       startButton(program, "video", "Plan 100 mm preview", "secondary"),
       startButton(program, "mock", "Run mock", "secondary"));
   } else if (home) {
@@ -819,6 +832,8 @@ function artifactLinks(run) {
     ["sync_preview", "Open synchronized grasp preview"],
     ["sync_proof", "Open synchronization qualification report"],
     ["sync_mock", "Open mock measurements"],
+    ["sync_photo", "Open current carton photo"],
+    ["sync_review", "Open pilot review package"],
     ["camera_preview", "Camera calibration preview"],
     ["oak_preview", "OAK4 pose preview"],
     ["usb_preview", "OAK Pro native view (inverted mount)"],
@@ -1141,16 +1156,17 @@ function updateActions() {
   const confirm = document.querySelector("#confirm-held-drawing");
   const repeatConfirmed = drawingConfirmationKey(program) === state.heldDrawingConfirmation;
   if (confirm) {
-    confirm.disabled = program.kind !== "carton_drawing_continuation" && blocked;
+    confirm.disabled = !confirmedCartonStart(program, "plan") && blocked;
     confirm.setAttribute("aria-pressed", String(repeatConfirmed));
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
   for (const button of document.querySelectorAll("[data-mode]")) {
-    if (drawingStart(program, button.dataset.mode)) {
+    if (confirmedCartonStart(program, button.dataset.mode)) {
       button.disabled = false;
       continue;
     }
-    const confirmationNeeded = program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
+    const confirmationNeeded = program.kind === "carton_corner_contact" &&
+      program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
     const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode !== "demo" && (
       document.querySelector("#held-carton-confirmed")?.checked !== true ||
       (button.dataset.mode === "live" && document.querySelector("#corner-gripper-closed")?.checked !== true)
@@ -1311,7 +1327,8 @@ async function poll() {
   } catch (error) {
     state.connectionError = `Run status unavailable. Retrying. ${error.message}`;
   }
-  if (state.run?.state !== "running" && run.program === "carton-turn-draw-v1") {
+  if (state.run?.state !== "running" && (run.program === "carton-turn-draw-v1" ||
+      (run.program === "carton-sync-grasp-v1" && run.mode === "plan"))) {
     state.heldDrawingConfirmation = null;
   }
   updateActions();
@@ -1323,10 +1340,11 @@ async function poll() {
 }
 
 async function start(program, mode) {
-  const drawing = drawingStart(program, mode);
+  const heldStart = confirmedCartonStart(program, mode);
+  const synchronizedPilot = program.kind === "carton_sync_grasp" && mode === "plan";
   const busy = state.pending || state.run?.state === "running";
-  if (busy || (!drawing && !program[`${mode}_available`])) {
-    if (drawing) {
+  if (busy || (!heldStart && !program[`${mode}_available`])) {
+    if (heldStart) {
       state.actionError = "Wait for the current program run to finish.";
       updateActions();
     }
@@ -1339,15 +1357,17 @@ async function start(program, mode) {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
     const corners = program.kind === "carton_corner_contact";
-    if (drawing || (corners && mode !== "demo")) {
-      if ((drawing || program.held_drawing_run) && state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
-        throw new Error(drawing ? "Confirm the current carton grip above." : "Confirm that the carton is still held above.");
+    if (heldStart || (corners && mode !== "demo")) {
+      if ((heldStart || program.held_drawing_run) && state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
+        throw new Error(heldStart ? "Confirm the current carton grip above." : "Confirm that the carton is still held above.");
       }
       const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
       if (!confirmed) {
-        throw new Error(drawing ? "Confirm that both left grippers are empty above." : "Confirm the held carton and empty left grippers above.");
+        throw new Error(synchronizedPilot ? "Confirm that the left grippers are empty and Left rear is open above."
+          : heldStart ? "Confirm that both left grippers are empty above." : "Confirm the held carton and empty left grippers above.");
       }
       payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
+      if (synchronizedPilot) payload.options.left_rear_open = true;
       if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
       if (corners && mode === "live") {
         if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
@@ -1361,7 +1381,7 @@ async function start(program, mode) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
-    if (drawing) state.heldDrawingConfirmation = null;
+    if (heldStart) state.heldDrawingConfirmation = null;
     state.connectionError = "";
     updateStatus();
     poll();

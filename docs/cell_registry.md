@@ -26,6 +26,7 @@ library** to open the new server's address.
    - Cell Registry agents never modify N100 protection, driver, or safety files. Instead, N100 suggestions raised during checks are appended to [`docs/n100_protection_todos.md`](n100_protection_todos.md) for the next authorized N100 maintenance pass.
 3. **Unified Asset & Program Compatibility Matrix**
    - Inspects all repo assets under `uwa_cell_description/assets/` (SHA-256 integrity, anchor frames, `physical_dimensions.json` comparison, layout/URDF usage, saved revision verification) and all Object-Scan drafts.
+   - **Open avocado carton** is compatible for its documented uses. The row shows the source mesh dimensions used by the static scene and the measured dimensions used by the scaled 1:1 Gazebo drawing model. The exception is bound to the checked manifest and measurement files, the matching scene object, and the enabled measured-carton profile. The standard dimension warning applies if those inputs change.
    - Summarizes `trajectory-catalog/index.json` compatibility against the active `model_signature` and `checker_identity`.
 4. **Automated Check/Update Agents, Escalation & Chat Popup**
    - Clicking **Check / Update** bundles the active cell revision, findings, asset manifests, and active multi-agent `work/*.md` exclusions and starts a background agent via `setup/agent_tools/antigravity/agy acp`.

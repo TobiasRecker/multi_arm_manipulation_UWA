@@ -20,6 +20,23 @@ For the video variant, the follower advances from 100 through 65 and
 30 to 0 mm while the carton turns. The complete longer path has its
 own offline qualification.
 
+## Prepare the contact-free real pilot
+
+In the N100-enabled Library, click **Carton is still held** and confirm
+that both left grippers are empty and **Left rear** is open. The held
+reference is selected just as in **Turn and draw held carton**, using the
+latest completed drawing or carton lift. **Prepare 100 mm pilot** reads
+all four joint positions, checks the confirmed grip and plans one steady
+period at 100 mm with entry and an upright stop. If the current drawing
+pose is outside the follower's reach for the full cycle, the plan can
+include a checked transfer of the carton by both right arms.
+
+The preparation saves the four-arm snapshot, the qualified model replay
+and a current OAK4 photo. The review package is for inspection. Real
+dispatch requires the real task executor, a common three-arm stop and
+recovery behavior verified on N100, and separate operator Motion Review.
+The preparation issues no motion or gripper targets.
+
 ## Reproduce locally
 
 ```bash

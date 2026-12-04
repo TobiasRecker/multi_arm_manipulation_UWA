@@ -106,6 +106,79 @@ def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, mo
     assert run["program"] == library.SYNC_PROGRAM
 
 
+def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path, monkeypatch):
+    import run_carton_sync_grasp as synchronization
+
+    archive = tmp_path / "archive"
+    proof = archive / "hardware_0p1/proof.json"
+    proof.parent.mkdir(parents=True)
+    proof.write_text("{}")
+    monkeypatch.setattr(synchronization, "REFERENCE", archive)
+    options = dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run="2" * 32)
+    runs = library.Runs(tmp_path / "runs", live_config=tmp_path / "n100.json")
+    with pytest.raises(ValueError, match="open and empty"):
+        runs.start(library.SYNC_PROGRAM, "plan", options)
+    with pytest.raises(ValueError, match="current carton grip"):
+        runs.start(library.SYNC_PROGRAM, "plan", dict(options, left_rear_open=True, held_carton_confirmed=False))
+    with pytest.raises(ValueError, match="N100-enabled"):
+        library.Runs(tmp_path / "offline").start(
+            library.SYNC_PROGRAM, "plan", dict(options, left_rear_open=True))
+
+    popen = Mock(return_value=Mock(pid=123))
+    monkeypatch.setattr(library.subprocess, "Popen", popen)
+    monkeypatch.setattr(library, "Thread", Mock())
+    monkeypatch.setattr(library, "process_stamp", lambda _: "process")
+    request = dict(options, left_rear_open=True)
+    runs.start(library.SYNC_PROGRAM, "plan", request)
+    command = popen.call_args.args[0]
+    assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
+    assert command[command.index("--mode") + 1] == "plan"
+    assert library.read_json(Path(command[command.index("--request") + 1])) == request
+
+
+def test_synchronization_pilot_prepares_a_bound_review_without_dispatch(tmp_path, monkeypatch):
+    import run_carton_sync_grasp as synchronization
+    import stage_carton_drawing_continuation
+
+    source, repeat = tmp_path / ("1" * 32), tmp_path / ("2" * 32)
+    photo, metadata = tmp_path / "oak.jpg", tmp_path / "oak.json"
+    photo.write_bytes(b"fixture image")
+    metadata.write_text("{}")
+    monkeypatch.setattr(synchronization, "held_drawing_reference", lambda _: (repeat, source, {}))
+    arms = {arm: {"samples": [{"actual_q": [0.] * 6}]}
+            for arm in ("left_front", "left_rear", "right_front", "right_rear")}
+    monkeypatch.setattr(synchronization, "observe", lambda _: (
+        {"commands_sent": [], "model_identity": "fixture", "arms": arms}, {}))
+    monkeypatch.setattr(stage_carton_drawing_continuation, "capture_review_photo",
+                        lambda *_: dict(photo=photo, metadata=metadata, display=None))
+    monkeypatch.setattr(synchronization, "offline_tool", lambda *args: list(args))
+
+    def simulate(command, *_):
+        tool = command[0]
+        destination = Path(command[command.index("--output") + 1])
+        if tool == "plan_carton_sync_grasp.py":
+            assert Path(command[command.index("--repeat-from") + 1]) == repeat
+            snapshot = Path(command[command.index("--snapshot-file") + 1])
+            destination.mkdir()
+            synchronization.write(destination / "proof.json", dict(
+                success=True, executable=False, robot_commands_sent=False, profile="pilot",
+                approach_offsets_m=[0.1], controller_sha256="controller",
+                bound_held_run={"snapshot_sha256": synchronization.sha(snapshot)}))
+        else:
+            assert tool == "export_carton_sync_preview.py"
+            destination.write_text("<html></html>")
+
+    monkeypatch.setattr(synchronization, "logged_command", simulate)
+    result = dict(artifacts={})
+    request = dict(held_carton_confirmed=True, left_grippers_empty=True, left_rear_open=True,
+                   held_drawing_run=repeat.name)
+    synchronization.run("plan", synchronization.Progress(tmp_path), result, request=request)
+    review = library.read_json(tmp_path / result["artifacts"]["sync_review"])
+    assert not review["executable"] and not review["robot_commands_sent"] and not review["motion_review_submitted"]
+    assert review["photo_sha256"] == synchronization.sha(tmp_path / result["artifacts"]["sync_photo"])
+    assert review["snapshot_sha256"] == review["bound_held_run"]["snapshot_sha256"]
+
+
 @pytest.mark.parametrize(("mode", "offset"), (("demo", 0.03), ("video", 0.1)))
 def test_synchronization_previews_plan_the_intended_profile(tmp_path, monkeypatch, mode, offset):
     import run_carton_sync_grasp as synchronization

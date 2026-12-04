@@ -31,7 +31,9 @@ from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availabi
 from run_carton_drawing_continuation import (
     PROGRAM as DRAWING_PROGRAM, catalog as drawing_catalog, validate_request as drawing_request,
 )
-from run_carton_sync_grasp import MODES as SYNC_MODES, PROGRAM as SYNC_PROGRAM, catalog as sync_catalog
+from run_carton_sync_grasp import (
+    MODES as SYNC_MODES, PROGRAM as SYNC_PROGRAM, catalog as sync_catalog, validate_pilot_request,
+)
 from run_return_home import PROGRAM as HOME_PROGRAM, catalog as home_catalog, validate_request as home_request
 from object_scan_library import Scans, catalog as scan_catalog
 from published_motion import (DRAWING_PREVIEW, PREVIEWS as MODEL_PREVIEWS, WOOD_PLAN_URL, WOOD_PREVIEW,
@@ -51,6 +53,8 @@ RUN_ARTIFACTS = {
     "sync_preview": (SYNC_PROGRAM, "sync/viewer.html", "text/html; charset=utf-8"),
     "sync_proof": (SYNC_PROGRAM, "sync/proof.json", "application/json"),
     "sync_mock": (SYNC_PROGRAM, "sync/mock-result.json", "application/json"),
+    "sync_photo": (SYNC_PROGRAM, "pilot-photo.jpg", "image/jpeg"),
+    "sync_review": (SYNC_PROGRAM, "pilot-review.json", "application/json"),
 }
 PREVIEWS = {"oak_preview", "right_front_preview", "right_rear_preview", "camera_preview",
             "usb_preview", "cross_view_preview", "pen_preview"}
@@ -262,7 +266,8 @@ class Runs:
                                stages=[], demo_available=False, live_available=False,
                                model_preview=WOOD_PREVIEW, model_plan=WOOD_PLAN_URL,
                                model_duration_s=wood[1]['duration_s']))
-        return dict(programs=[calibration, multi_camera, program, drawing, corners, sync_catalog(), *models, pen, home, scan],
+        sync = sync_catalog(self.directory, self.live_config is not None)
+        return dict(programs=[calibration, multi_camera, program, drawing, corners, sync, *models, pen, home, scan],
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),
@@ -347,6 +352,10 @@ class Runs:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
             corner_request(options, mode)
+        elif program == SYNC_PROGRAM and mode == 'plan':
+            if self.live_config is None:
+                raise ValueError("Open the N100-enabled UWA Robot Power Library.")
+            validate_pilot_request(options)
         elif options is not None:
             raise ValueError("This program mode takes no scene options.")
         if program == SYNC_PROGRAM and (blocker := sync_catalog()["archive_blocker"]):
@@ -366,6 +375,7 @@ class Runs:
                 HOME_PROGRAM: 'run_return_home.py',
                 DRAWING_PROGRAM: 'run_carton_drawing_continuation.py',
                 CORNER_PROGRAM: 'run_carton_corners.py',
+                SYNC_PROGRAM: 'run_carton_sync_grasp.py',
             }
             if mode in {'live', 'calibrate'} and program not in (PEN_PROGRAM, *runners_with_history):
                 camera = self.camera_status()
@@ -385,9 +395,6 @@ class Runs:
                     command.extend(['--request', str(path)])
             elif program == PEN_PROGRAM:
                 command = [sys.executable, str(ROOT / 'tools/run_pen_program.py'),
-                           '--mode', mode, '--output', str(output)]
-            elif program == SYNC_PROGRAM:
-                command = [sys.executable, str(ROOT / 'tools/run_carton_sync_grasp.py'),
                            '--mode', mode, '--output', str(output)]
             elif program == MULTI_CAMERA_PROGRAM:
                 command = [sys.executable, str(ROOT / 'tools/run_multi_camera_program.py'),
