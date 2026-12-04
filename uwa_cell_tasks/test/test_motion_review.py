@@ -480,3 +480,46 @@ def test_drawing_speed_and_trust_are_independent_and_bound_to_its_review(tmp_pat
     with pytest.raises(ValueError, match="Finish the drawing run"):
         store.settings(task=DRAWING_TASK, speed=65.)
     assert store.finish(ticket, True) == "done"
+
+
+def test_corner_requires_explicit_contact_review_at_its_own_speed(tmp_path):
+    from uwa_cell_tasks.motion_review import CORNER_TASK, DRAWING_TASK
+
+    store = ReviewStore(tmp_path)
+    store.area("new", True)
+    store.settings(task=CORNER_TASK, trust=100, speed=50.)
+    assert store.status(CORNER_TASK)["settings"] == dict(task=CORNER_TASK, trust=100, speed_percent=50.,
+                                                           speed_scope="task", series=None)
+    assert store.status(TASK)["settings"]["speed_percent"] == START_PERCENT
+    assert store.status(DRAWING_TASK)["settings"]["speed_percent"] == START_PERCENT
+    with pytest.raises(ValueError, match="set by the operator"):
+        store.settings(task=CORNER_TASK, speed=40., agent_series="field trial")
+
+    contact = dict(packet("contact", risk="high"), task=CORNER_TASK, speed_percent=50., capture_sha256="0" * 64)
+    photo = {"image": {"original_sha256": "0" * 64}}
+    with pytest.raises(ValueError, match="explicit high-risk contact review"):
+        store.submit("corner-motion", dict(contact, stage="motion"), photo)
+    with pytest.raises(ValueError, match="explicit high-risk contact review"):
+        store.submit("corner-medium", dict(contact, risk="medium"), photo)
+    with pytest.raises(ValueError, match="current visual evidence"):
+        store.submit("corner-without-photo", contact, {})
+    with pytest.raises(ValueError, match="does not match the requested capture"):
+        store.submit("corner-with-old-photo", dict(contact, capture_sha256="1" * 64), photo)
+
+    revoked = store.submit("corner-before-speed-change", contact, photo)
+    store.settings(task=CORNER_TASK, speed=45.)
+    with pytest.raises(ValueError, match="Review already revoked"):
+        store.claim(revoked)
+    with pytest.raises(ValueError, match="Speed changed"):
+        store.submit("stale-corner-speed", contact, photo)
+
+    ticket = store.submit("corner", dict(contact, speed_percent=45.), photo)
+    store.settings(task=TASK, speed=55.)
+    store.settings(task=DRAWING_TASK, speed=30.)
+    assert not store.claim(ticket)
+    store.decide(ticket, store.export(ticket)["sha256"], "approve")
+    assert store.claim(ticket)
+    store.begin_component(ticket, "close", "contact")
+    with pytest.raises(ValueError, match="Finish the corner contact run"):
+        store.settings(task=CORNER_TASK, speed=40.)
+    assert store.finish(ticket, True) == "done"

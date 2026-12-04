@@ -15,7 +15,7 @@ FIELDS = ('timestamp,actual_q,actual_qd,actual_TCP_pose,actual_TCP_force,'
 TYPES = b'DOUBLE,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,DOUBLE,VECTOR3D'
 
 
-def sample_arm(host, seconds=2.):
+def sample_arm(host, seconds=2., *, on_sample=None):
     if not math.isfinite(seconds) or not .1 <= seconds <= 10:
         raise ValueError('Finite weighing window must be between .1 and 10 seconds')
     from uwa_cell_control.capture_rtde import OutputReader
@@ -47,6 +47,8 @@ def sample_arm(host, seconds=2.):
                 q=list(values[1:7]), qd=list(values[7:13]), tcp_pose=list(values[13:19]),
                 wrench_base=list(values[19:25]), tcp_offset=list(values[25:31]),
                 payload_kg=values[31], payload_cog=list(values[32:35])))
+            if on_sample is not None:
+                on_sample(rows[-1])
             if len(rows) >= 3 and rows[-1]['device_time_s']-rows[0]['device_time_s'] >= seconds:
                 return rows
         raise TimeoutError('Weighing measurement window incomplete')

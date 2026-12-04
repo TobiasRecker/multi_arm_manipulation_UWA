@@ -22,6 +22,9 @@ from carton_asset import FILES as CARTON_ASSET_FILES, FILE_URL as CARTON_ASSET_F
 from carton_camera_session import validate_session
 from cell_registry import CellRegistry
 from cell_registry_agent import CellRegistryAgentManager
+from run_carton_corners import (
+    PROGRAM as CORNER_PROGRAM, catalog as corner_catalog, validate_request as corner_request,
+)
 from run_carton_program import live_inputs, CAMERA_PROGRAM, DRAWING_REPLAY
 from run_multi_camera_program import PROGRAM as MULTI_CAMERA_PROGRAM
 from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availability
@@ -34,9 +37,14 @@ from object_scan_library import Scans, catalog as scan_catalog
 WORKSPACE = ROOT.parents[1]
 PROGRAM_ID = "carton-supported-v1"
 RUN_ID = re.compile(r"[a-f0-9]{32}")
-DRAWING_ARTIFACTS = {
-    "drawing_preview": ("drawing/viewer.html", "text/html; charset=utf-8"),
-    "drawing_proof": ("drawing/hardware_0p1/proof.json", "application/json"),
+RUN_ARTIFACTS = {
+    "drawing_preview": (DRAWING_PROGRAM, "drawing/viewer.html", "text/html; charset=utf-8"),
+    "drawing_proof": (DRAWING_PROGRAM, "drawing/hardware_0p1/proof.json", "application/json"),
+    "corner_preview": (CORNER_PROGRAM, "corners/viewer.html", "text/html; charset=utf-8"),
+    "corner_proof": (CORNER_PROGRAM, "corners/plan.json", "application/json"),
+    "corner_benchmark": (CORNER_PROGRAM, "corners/benchmark.json", "application/json"),
+    "corner_result": (CORNER_PROGRAM, "execution/result.json", "application/json"),
+    "corner_trace": (CORNER_PROGRAM, "execution/contact-trace.jsonl", "text/plain; charset=utf-8"),
 }
 PREVIEWS = {"oak_preview", "right_front_preview", "right_rear_preview", "camera_preview",
             "usb_preview", "cross_view_preview", "pen_preview"}
@@ -235,7 +243,8 @@ class Runs:
         drawing = dict(drawing_catalog(self.directory, self.live_config is not None),
                        preview=dict(video='/assets/carton-air-trial.mp4', poster='/assets/carton-air-trial-poster.jpg',
                                     caption='Earlier simulation · Carton turning and drawing'))
-        return dict(programs=[calibration, multi_camera, program, drawing, pen, home, scan],
+        corners = corner_catalog(self.directory, self.live_config is not None)
+        return dict(programs=[calibration, multi_camera, program, drawing, corners, pen, home, scan],
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),
@@ -304,7 +313,8 @@ class Runs:
     def start(self, program, mode, options=None):
         allowed = {PROGRAM_ID: {"demo", "drawing_demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
                    MULTI_CAMERA_PROGRAM: {'setup', 'gui'}, PEN_PROGRAM: {'inspect', 'plan', 'live'},
-                   HOME_PROGRAM: {'demo', 'plan', 'live'}, DRAWING_PROGRAM: {'demo', 'plan', 'live'}}
+                   HOME_PROGRAM: {'demo', 'plan', 'live'}, DRAWING_PROGRAM: {'demo', 'plan', 'live'},
+                   CORNER_PROGRAM: {'demo', 'plan', 'live'}}
         if not isinstance(program, str) or not isinstance(mode, str) or program not in allowed or mode not in allowed[program]:
             raise ValueError("Choose a program and execution mode from the library.")
         if program == HOME_PROGRAM and mode != 'demo':
@@ -315,6 +325,10 @@ class Runs:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
             drawing_request(options)
+        elif program == CORNER_PROGRAM and mode != 'demo':
+            if self.live_config is None:
+                raise ValueError("Open the N100-enabled UWA Robot Power Library.")
+            corner_request(options, mode)
         elif options is not None:
             raise ValueError("This program mode takes no scene options.")
         with (self.directory / ".run.lock").open("a") as lease:
@@ -328,7 +342,12 @@ class Runs:
                 status = pen_availability(self.live_config is not None)
                 if not status[mode+'_available']:
                     raise ValueError(status['live_blocker'])
-            if mode in {'live', 'calibrate'} and program not in (PEN_PROGRAM, HOME_PROGRAM, DRAWING_PROGRAM):
+            runners_with_history = {
+                HOME_PROGRAM: 'run_return_home.py',
+                DRAWING_PROGRAM: 'run_carton_drawing_continuation.py',
+                CORNER_PROGRAM: 'run_carton_corners.py',
+            }
+            if mode in {'live', 'calibrate'} and program not in (PEN_PROGRAM, *runners_with_history):
                 camera = self.camera_status()
                 if mode == "live" and camera["live_blocker"]:
                     raise ValueError(camera["live_blocker"])
@@ -337,15 +356,8 @@ class Runs:
             identifier = uuid4().hex
             output = self.directory / identifier
             output.mkdir()
-            if program == HOME_PROGRAM:
-                command = [sys.executable, str(ROOT / 'tools/run_return_home.py'), '--mode', mode,
-                           '--output', str(output), '--runs', str(self.directory)]
-                if options is not None:
-                    path = output / "operator-request.json"
-                    write_json(path, options)
-                    command.extend(['--request', str(path)])
-            elif program == DRAWING_PROGRAM:
-                command = [sys.executable, str(ROOT / 'tools/run_carton_drawing_continuation.py'),
+            if program in runners_with_history:
+                command = [sys.executable, str(ROOT / 'tools' / runners_with_history[program]),
                            '--mode', mode, '--output', str(output), '--runs', str(self.directory)]
                 if options is not None:
                     path = output / 'operator-request.json'
@@ -362,7 +374,7 @@ class Runs:
                            "--program", program, "--mode", mode, "--output", str(output)]
                 if program == PROGRAM_ID and mode in {"demo", "drawing_demo", "live"}:
                     command.extend(["--trajectory-catalog", str(self.directory / "trajectory-catalog")])
-            if (mode in {'live', 'calibrate'} and program != DRAWING_PROGRAM
+            if (mode in {'live', 'calibrate'} and program not in {DRAWING_PROGRAM, CORNER_PROGRAM}
                     or program == PEN_PROGRAM and mode == 'plan'):
                 command.extend(["--live-config", str(self.live_config)])
             started_at = now()
@@ -456,17 +468,17 @@ class Handler(BaseHTTPRequestHandler):
             self.scan_get()
         elif self.path.startswith("/api/runs/"):
             identifier, separator, key = self.path.removeprefix("/api/runs/").partition("/artifacts/")
-            if separator and key in DRAWING_ARTIFACTS:
+            if separator and key in RUN_ARTIFACTS:
                 run = self.server.runs.get(identifier)
-                relative, media = DRAWING_ARTIFACTS[key]
-                if (run and run['program'] == DRAWING_PROGRAM
+                program, relative, media = RUN_ARTIFACTS[key]
+                if (run and run['program'] == program
                         and (run.get('result') or {}).get('artifacts', {}).get(key) == relative):
                     directory = (self.server.runs.directory / identifier).resolve()
                     path = (directory / relative).resolve()
                     if path.is_relative_to(directory) and path.is_file():
                         self.serve_static(path, media)
                         return
-                self.json(404, {"error": "Drawing artifact not found."})
+                self.json(404, {"error": "Run artifact not found."})
             elif separator:
                 body = self.server.runs.preview(identifier, key)
                 if body is None:

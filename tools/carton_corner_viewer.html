@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UWA | Held carton corner plan</title>
+<style>
+:root{color-scheme:dark;--page:#0e1721;--panel:#182534;--border:#60758e;--text:#f5f8fc;--muted:#c0d0e3;--checked:#a6efbf;--selected:#8eecff;--warn:#ffd58d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:16px/1.45 system-ui,sans-serif}
+main{max-width:1480px;margin:auto;padding:24px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.6rem,3vw,2.3rem);letter-spacing:-.02em}
+h2{font-size:1.1rem}
+header{margin-bottom:18px;display:flex;gap:10px 24px;align-items:end;justify-content:space-between;flex-wrap:wrap}
+header p,.note{color:var(--muted)}
+#assessment{color:var(--warn);font-weight:700}
+#assessment.checked{color:var(--checked)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,344px);gap:16px}
+.panel{border:1px solid var(--border);border-radius:10px;background:var(--panel);min-width:0}
+.scene{overflow:hidden}
+.viewport{position:relative}
+canvas{display:block;width:100%;height:clamp(340px,55vh,642px);background:#213249;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.views{position:absolute;top:10px;right:10px;display:flex;gap:6px}
+.controls{display:grid;grid-template-columns:auto minmax(100px,1fr) auto;gap:12px;align-items:center;padding:12px}
+.controls input{width:100%;accent-color:var(--selected)}
+.controls output{width:14ch;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+button{padding:6px 10px;font:inherit;border-radius:6px;border:1px solid #91a7c0;background:#2b415b;color:var(--text);cursor:pointer}
+button:hover:not(:disabled){background:#3e5877}
+button:focus-visible,input:focus-visible{outline:3px solid var(--selected);outline-offset:2px}
+button:disabled{opacity:.48;cursor:default}
+#play{background:var(--warn);color:var(--page);font-weight:700}
+.legend{display:flex;flex-wrap:wrap;gap:5px 16px;padding:0 12px 12px;color:var(--muted);font-size:.88rem}
+.legend i{display:inline-block;width:17px;vertical-align:middle;margin:0 5px 3px 0;border-top:3px solid var(--stroke)}
+.legend .dashed{border-top-style:dashed}
+aside{padding:15px}
+aside p{margin:8px 0}
+ol{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px}
+ol button{width:100%;display:grid;grid-template-columns:1.55em 1fr;gap:8px;text-align:left}
+ol button[aria-pressed="true"]{background:#214b61;border-color:var(--selected)}
+.id{display:block;overflow-wrap:anywhere;font:600 .89rem/1.3 ui-monospace,monospace}
+.tag{display:block;color:var(--muted);font-size:.85rem}
+.tag.checked{color:var(--checked)}
+.tag.unresolved{color:var(--warn)}
+#phase{padding:0 12px 10px;font-weight:700}
+#reason:empty{display:none}
+@media(max-width:920px){main{padding:12px}.layout{grid-template-columns:1fr}}
+@media(max-width:400px){.controls{grid-template-columns:auto 1fr}.controls output{grid-column:2;text-align:left}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Touch eight corners of held carton</h1><p id="toolMode"></p></div>
+    <p id="assessment"></p>
+  </header>
+  <div class="layout">
+    <section class="panel scene" aria-label="Model trajectory">
+      <div class="viewport">
+        <canvas id="canvas" aria-label="Rotatable model of the carton, arms and planned corner paths"></canvas>
+        <div class="views"><button id="overview">Overview</button><button id="top">Top</button></div>
+      </div>
+      <div class="controls">
+        <button id="play">Play</button>
+        <input type="range" id="progress" aria-label="Model time" min="0" max="1000" value="0">
+        <output id="clock" for="progress"></output>
+      </div>
+      <p id="phase"></p>
+      <div class="legend" aria-label="Model path legend">
+        <span><i style="--stroke:#aab9eb"></i>Transfer</span>
+        <span><i style="--stroke:#7ee6fe"></i>Approach</span>
+        <span><i style="--stroke:#ffd58d"></i>Maximum search</span>
+        <span><i class="dashed" style="--stroke:#a6efbf"></i>Withdrawal</span>
+      </div>
+    </section>
+    <aside class="panel">
+      <h2>Carton corners</h2>
+      <p class="note" id="detail"></p>
+      <ol id="corners"></ol>
+      <p class="note" id="reason"></p>
+      <p class="note">Drag to orbit and scroll to zoom. Select a corner to inspect its presentation.</p>
+    </aside>
+  </div>
+</main>
+<script>
+const data = __CARTON_CORNER_DATA__;
+const element = id => document.getElementById(id);
+const canvas = element('canvas');
+const context = canvas.getContext('2d');
+const pathColours = {transfer:'#aab9eb', approach:'#7ee6fe', search:'#ffd58d', withdrawal:'#a6efbf', retreat:'#a6efbf'};
+const phaseNames = {transfer:'Transfer', approach:'Approach', search:'Bounded search', withdrawal:'Reverse search', retreat:'Retreat'};
+const armColours = {left_front:'#788aa3', left_rear:'#61a9d2', right_front:'#d4a373', right_rear:'#d39ea5'};
+const cornerButtons = new Map();
+const initialFocus = data.initial.carton.slice(0,3).map(row => row[3]);
+const assessed = data.corners.filter(corner => corner.checked).length;
+const inScope = data.corners.filter(corner => corner.in_scope).length;
+let modelTime = 0, selected = null, zoom = 1, yaw = -.8, pitch = .4, pointer = null;
+let width = 1, height = 1, scale = 1, focus = initialFocus;
+let playing = false, lastTick = null;
+
+const toolMode = data.closed_profile ? 'Measured closed-gripper profile' : 'Virtual pen';
+const presentation = data.selected_mode === 'archived_turn' ? 'Archived 180° presentation' : 'Variable presentation';
+element('toolMode').textContent = toolMode + ' · ' + presentation + ' · Model preview';
+const assessment = element('assessment');
+assessment.textContent = assessed + ' / ' + inScope + ' paths checked' + (data.qualified ? ' · complete route' : ' · incomplete route');
+assessment.classList.toggle('checked', data.qualified);
+element('reason').textContent = data.reason || '';
+element('play').disabled = element('progress').disabled = !data.duration_s;
+
+function currentPose() {
+  const phase = data.phases.find(item => item.frames.at(-1).time_s > modelTime) || data.phases.at(-1);
+  if (!phase) return {phase: null, frame: data.initial};
+  let lower = 0, upper = phase.frames.length;
+  while (lower < upper) {
+    const middle = (lower + upper) >> 1;
+    if (phase.frames[middle].time_s <= modelTime) lower = middle + 1;
+    else upper = middle;
+  }
+  return {phase, frame: phase.frames[Math.max(0, lower - 1)]};
+}
+
+function transform(point, pose) {
+  return pose.slice(0, 3).map(row => row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]);
+}
+
+function project(point) {
+  const [x,y,z] = point.map((value, i) => value - focus[i]);
+  const horizontal = x * Math.cos(yaw) - y * Math.sin(yaw);
+  const depth = x * Math.sin(yaw) + y * Math.cos(yaw);
+  return [width / 2 + scale * horizontal,
+          height / 2 - scale * (z * Math.cos(pitch) - depth * Math.sin(pitch)),
+          z * Math.sin(pitch) + depth * Math.cos(pitch)];
+}
+
+function polyline(points, colour, weight, dashed = false) {
+  if (!points.length) return;
+  context.beginPath();
+  context.moveTo(points[0][0], points[0][1]);
+  for (const point of points.slice(1)) context.lineTo(point[0], point[1]);
+  context.strokeStyle = colour;
+  context.lineWidth = weight;
+  context.setLineDash(dashed ? [4, 4] : []);
+  context.stroke();
+  context.setLineDash([]);
+}
+
+function circle(point, radius, colour, edge, weight = 1) {
+  context.beginPath();
+  context.arc(point[0], point[1], radius, 0, Math.PI * 2);
+  if (colour) { context.fillStyle = colour; context.fill(); }
+  if (edge) { context.strokeStyle = edge; context.lineWidth = weight; context.stroke(); }
+}
+
+function render(frame) {
+  scale = Math.min(width, height) / 2.28 * zoom;
+  focus = selected ? frame.carton.slice(0,3).map(row => row[3]) : initialFocus;
+  context.clearRect(0, 0, width, height);
+  for (const box of data.boxes) {
+    const points = box.map(project);
+    for (const [i, point] of points.entries()) {
+      for (const bit of [1, 2, 4]) if (!(i & bit)) polyline([point, points[i | bit]], '#7187a6', .8);
+    }
+  }
+
+  const geometry = data.triangles.map(triangle => {
+    const points = triangle.map(point => project(transform(point, frame.carton)));
+    return {points, depth: (points[0][2] + points[1][2] + points[2][2]) / 3};
+  });
+  for (const [arm, spheres] of Object.entries(frame.arms)) {
+    for (const [index, sphere] of spheres.entries()) {
+      const point = project(sphere);
+      geometry.push({point, radius: Math.max(1, scale * data.radii[arm][index]), colour: armColours[arm], depth: point[2]});
+    }
+  }
+  geometry.sort((a,b) => a.depth - b.depth);
+  for (const shape of geometry) {
+    if (shape.point) circle(shape.point, shape.radius, shape.colour, '#223043');
+    else {
+      context.beginPath();
+      context.moveTo(...shape.points[0].slice(0,2));
+      for (const point of shape.points.slice(1)) context.lineTo(...point.slice(0,2));
+      context.closePath();
+      context.fillStyle = '#bd8c5d';
+      context.fill();
+    }
+  }
+
+  for (const path of data.phases) {
+    if (selected && selected !== path.corner) continue;
+    const withdrawing = ['withdrawal', 'retreat'].includes(path.kind);
+    polyline(path.frames.map(frame => project(frame.feature)), pathColours[path.kind] || '#aab9eb',
+             path.kind === 'search' ? 4 : 2, withdrawing);
+  }
+  const feature = project(frame.feature);
+  if (!data.closed_profile) polyline([project(frame.flange), feature], '#edf9fd', 1.5, true);
+  circle(feature, 4, '#f7fcff', '#183248');
+
+  for (const [index, corner] of data.corners.entries()) {
+    const point = project(transform(corner.position_carton_m, frame.carton));
+    const active = corner.id === selected;
+    const colour = active ? '#8eecff' : corner.checked ? '#a6efbf' : corner.in_scope ? '#ffd58d' : '#aebed3';
+    circle(point, active ? 7 : 4, '#1b2733', colour, active ? 3 : 1.5);
+    context.font = (active ? '700 ' : '600 ') + '12px system-ui';
+    context.strokeStyle = '#182230';
+    context.lineWidth = 2.4;
+    context.strokeText(index + 1, point[0] + 8, point[1] - 7);
+    context.fillStyle = colour;
+    context.fillText(index + 1, point[0] + 8, point[1] - 7);
+  }
+}
+
+function refresh() {
+  const {phase, frame} = currentPose();
+  element('phase').textContent = phase ? (phaseNames[phase.kind] || phase.kind)
+    + (phase.corner ? ' · ' + phase.corner : '') : 'Starting pose';
+  element('clock').value = modelTime.toFixed(1) + ' / ' + data.duration_s.toFixed(1) + ' s';
+  element('progress').value = data.duration_s ? 1000 * modelTime / data.duration_s : 0;
+  render(frame);
+}
+
+function choose(id) {
+  selected = id;
+  for (const [cornerId, button] of cornerButtons) button.setAttribute('aria-pressed', cornerId === id);
+  const corner = data.corners.find(item => item.id === id);
+  const bounds = corner ? corner.corner_bounds_mm.filter(value => value !== null) : [];
+  element('detail').textContent = bounds.length
+    ? 'Checked contact interval · up to ' + Math.max(...bounds).toFixed(1) + ' mm from this corner.'
+    : 'Accepted contact region · ' + data.tolerance_mm + ' mm from each corner.';
+}
+
+for (const [index, corner] of data.corners.entries()) {
+  const li = document.createElement('li'), button = document.createElement('button');
+  const number = document.createElement('span'), content = document.createElement('span');
+  const id = document.createElement('span'), status = document.createElement('span');
+  number.textContent = index + 1;
+  id.className = 'id';
+  id.textContent = corner.id;
+  status.className = 'tag' + (corner.checked ? ' checked' : corner.in_scope ? ' unresolved' : '');
+  status.textContent = corner.checked ? 'Controller-checked path' : corner.in_scope ? 'Unresolved' : 'Outside first-corner scope';
+  content.append(id, status);
+  button.append(number, content);
+  button.type = 'button';
+  button.onclick = () => {
+    stop();
+    choose(corner.id);
+    const path = data.phases.find(item => item.corner === corner.id && item.kind === 'approach');
+    modelTime = path ? path.frames[0].time_s : 0;
+    zoom = 3.5;
+    refresh();
+  };
+  cornerButtons.set(corner.id, button);
+  li.append(button);
+  element('corners').append(li);
+}
+
+function stop() {
+  playing = false;
+  lastTick = null;
+  element('play').textContent = 'Play';
+}
+
+function tick(now) {
+  if (!playing) return;
+  if (lastTick !== null) modelTime = Math.min(data.duration_s, modelTime + (now - lastTick) / 1000);
+  lastTick = now;
+  if (modelTime >= data.duration_s) stop();
+  refresh();
+  if (playing) requestAnimationFrame(tick);
+}
+
+element('play').onclick = () => {
+  if (playing) stop();
+  else {
+    if (modelTime >= data.duration_s) modelTime = 0;
+    choose(null);
+    zoom = 1;
+    playing = true;
+    element('play').textContent = 'Pause';
+    requestAnimationFrame(tick);
+  }
+  refresh();
+};
+element('progress').oninput = event => {
+  stop();
+  modelTime = data.duration_s * Number(event.target.value) / 1000;
+  refresh();
+};
+element('overview').onclick = () => { choose(null); yaw = -.8; pitch = .4; zoom = 1; refresh(); };
+element('top').onclick = () => { yaw = 0; pitch = Math.PI / 2; refresh(); };
+canvas.onpointerdown = event => {
+  pointer = [event.clientX, event.clientY];
+  canvas.setPointerCapture(event.pointerId);
+};
+canvas.onpointerup = canvas.onpointercancel = () => { pointer = null; };
+canvas.onpointermove = event => {
+  if (!pointer) return;
+  yaw += (event.clientX - pointer[0]) * .009;
+  pitch = Math.max(-1.48, Math.min(1.57, pitch + (event.clientY - pointer[1]) * .009));
+  pointer = [event.clientX, event.clientY];
+  refresh();
+};
+canvas.addEventListener('wheel', event => {
+  event.preventDefault();
+  zoom = Math.max(.44, Math.min(8, zoom * Math.exp(-event.deltaY * .0015)));
+  refresh();
+}, {passive:false});
+choose(null);
+new ResizeObserver(() => {
+  const ratio = window.devicePixelRatio || 1;
+  width = canvas.clientWidth;
+  height = canvas.clientHeight;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  refresh();
+}).observe(canvas);
+</script>
+</body>
+</html>

@@ -217,6 +217,7 @@ function programBadgeLabel(program) {
   if (program.kind === "pen_grasp") return "Single-arm grasp";
   if (program.kind === "return_to_home") return "Cell return";
   if (program.kind === "carton_drawing_continuation") return "Carton continuation";
+  if (program.kind === "carton_corner_contact") return "Corner contact";
   return /air trial/i.test(program.title || "") ? "Cooperative trial" : "Two-arm grasp";
 }
 
@@ -487,7 +488,8 @@ function actions(program) {
   const pen = program.kind === "pen_grasp";
   const home = program.kind === "return_to_home";
   const drawing = program.kind === "carton_drawing_continuation";
-  if (drawing) {
+  const corners = program.kind === "carton_corner_contact";
+  if (drawing || corners) {
     if (program.held_drawing_run) {
       section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
       const confirm = element("button", "button secondary", "Carton is still held");
@@ -507,12 +509,29 @@ function actions(program) {
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.id = "held-carton-confirmed";
+      if (corners) checkbox.addEventListener("change", updateActions);
       label.append(checkbox, document.createTextNode(program.held_drawing_run
         ? " Both left grippers are empty."
         : " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
       section.append(label);
     }
-    if (program.live_blocker && !program.held_drawing_run) section.append(element("p", "feedback", program.live_blocker));
+    if (corners && program.live_available) {
+      const label = element("label", "home-check");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.id = "corner-gripper-closed";
+      checkbox.addEventListener("change", updateActions);
+      label.append(checkbox, document.createTextNode(" Left rear is closed with an empty gripper."));
+      section.append(label);
+    }
+    if (corners) {
+      section.append(element("p", "", "Plan corners checks all eight targets. Review first corner prepares a review of one real contact and its return path in UWA Robot Power."));
+      for (const blocker of new Set([program.plan_blocker, program.live_blocker].filter(Boolean))) {
+        section.append(element("p", "feedback", blocker));
+      }
+    } else if (program.live_blocker && !program.held_drawing_run) {
+      section.append(element("p", "feedback", program.live_blocker));
+    }
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -548,6 +567,10 @@ function actions(program) {
     if (program.plan_available) buttons.append(startButton(program, "plan", "Plan held carton", "secondary"));
     if (program.live_available) buttons.append(startButton(program, "live", "Review dry run", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Run recorded drawing demo", "secondary"));
+  } else if (corners) {
+    buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
+      startButton(program, "live", "Review first corner", "primary"));
+    if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (home) {
     buttons.append(startButton(program, "plan", "Plan only", "secondary"),
       startButton(program, "live", "Start program", "primary"));
@@ -600,14 +623,15 @@ function phaseTitle(run, phase) {
   return (phase || "").replaceAll("_", " ").replaceAll("-", " ");
 }
 
-function runState(run) {
+function runBadge(run) {
   const waiting = run.mode === "live" && run.state === "running" &&
     ["motion_review", "contact_review"].includes(run.phase);
-  const label = waiting ? "REVIEW REQUIRED" :
+  const incomplete = run.program === "carton-corners-v1" && run.state === "succeeded" && Boolean(run.result?.blocked_reason);
+  const label = waiting ? "REVIEW REQUIRED" : incomplete ? "NO COMPLETE PATH" :
     ({ running: "RUNNING", succeeded: "COMPLETE", failed: "FAILED" }[run.state] || "UNKNOWN");
   const mode = { live: "CELL", demo: "OFFLINE DEMO", drawing_demo: "OFFLINE DRAWING", calibrate: "OAK4 CALIBRATION",
     setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY" }[run.mode];
-  return `${mode} · ${label}`;
+  return element("strong", `status ${incomplete ? "failed" : run.state}`, `${mode} · ${label}`);
 }
 
 function verdict(code) {
@@ -622,7 +646,7 @@ function verdict(code) {
   }[code] || code;
 }
 
-function summarizeResult(result) {
+function summarizeResult(result, mode) {
   const evidence = element("dl", "evidence");
   const rows = [
     ["Robot poses", result.motion],
@@ -638,6 +662,22 @@ function summarizeResult(result) {
     ["Contact", result.contact],
     ["Wrist check", result.wrist],
   ];
+  if (Array.isArray(result.corner_ids)) {
+    if (mode !== "live") rows.push(["Corner order", result.corner_ids.join(" → ")]);
+    rows.push(["First corner", result.first_corner]);
+    rows.push([mode === "live" ? "First-corner path" : "Eight-corner path",
+      result.qualified === true ? "OFFLINE QUALIFIED" : "INCOMPLETE"]);
+    rows.push(["Blocker", result.blocked_reason]);
+    if (Number.isFinite(result.duration_s)) rows.push(["Nominal motion", `${result.duration_s.toFixed(1)} s`]);
+    if (typeof result.outcome === "string") {
+      rows.push(["First contact", {
+        contact_found: "CONFIRMED",
+        contact_inconclusive: "INCONCLUSIVE",
+        travel_exhausted: "SEARCH COMPLETED WITHOUT CONTACT",
+        measurement_unavailable: "MEASUREMENT UNAVAILABLE",
+      }[result.outcome] || result.outcome.replaceAll("_", " ").toUpperCase()]);
+    }
+  }
   if (result.localization_quality) {
     const q = result.localization_quality;
     const mode = q.required_extended_limit ? " · extended limit used" : "";
@@ -690,6 +730,11 @@ function artifactLinks(run) {
   for (const [key, label] of [
     ["drawing_preview", "Open drawing motion preview"],
     ["drawing_proof", "Open drawing qualification report"],
+    ["corner_preview", "Open corner motion preview"],
+    ["corner_proof", "Open corner qualification report"],
+    ["corner_benchmark", "Open presentation comparison"],
+    ["corner_result", "Open corner contact measurements"],
+    ["corner_trace", "Open raw force trace"],
     ["camera_preview", "Camera calibration preview"],
     ["oak_preview", "OAK4 pose preview"],
     ["usb_preview", "OAK Pro native view (inverted mount)"],
@@ -778,7 +823,7 @@ function updateStatus() {
     return;
   }
   const program = state.programs.find(candidate => candidate.id === run.program);
-  const badge = element("strong", `status ${run.state}`, runState(run));
+  const badge = runBadge(run);
   const summary = element("div", "run-summary");
   summary.setAttribute("role", "status");
   summary.append(badge, element("h3", "", program?.title || run.program));
@@ -795,7 +840,7 @@ function updateStatus() {
     next.push(element("p", "camera-reference", `${names[p.mode] || "POSE REJECTED"} · ${p.primary_camera || p.error || "No accepted measurement"}`));
     if (p.verification) next.push(element("p", "", `Second view: ${p.verification.status} · ${p.verification.reason || ""}`));
   }
-  const evidence = run.result && summarizeResult(run.result);
+  const evidence = run.result && summarizeResult(run.result, run.mode);
   if (evidence) next.push(evidence);
   if (run.trajectory_reuse) next.push(trajectoryReuse(run.trajectory_reuse));
   if (run.program === "carton-turn-draw-v1" && run.result?.join) {
@@ -978,7 +1023,7 @@ function updateLibraryBanner() {
   const program = state.programs.find(candidate => candidate.id === run.program);
   const mainPart = element("div", "status-banner-main");
   mainPart.append(
-    element("strong", `status ${run.state}`, runState(run)),
+    runBadge(run),
     element("strong", "", program?.title || run.program),
   );
   if (run.message) mainPart.append(element("span", "", run.message));
@@ -1017,7 +1062,11 @@ function updateActions() {
   }
   for (const button of document.querySelectorAll("[data-mode]")) {
     const confirmationNeeded = program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
-    button.disabled = blocked || confirmationNeeded || !program[`${button.dataset.mode}_available`];
+    const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode !== "demo" && (
+      document.querySelector("#held-carton-confirmed")?.checked !== true ||
+      (button.dataset.mode === "live" && document.querySelector("#corner-gripper-closed")?.checked !== true)
+    );
+    button.disabled = blocked || confirmationNeeded || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
   }
   const feedback = document.querySelector("#action-feedback");
   if (feedback) {
@@ -1176,7 +1225,9 @@ async function poll() {
   updateActions();
   updateStatus();
   if (state.run?.state === "running") state.timer = setTimeout(poll, 1250);
-  else if (run.mode === "calibrate" || (run.program === "carton-turn-draw-v1" && run.mode === "live")) await loadCatalog();
+  else if (run.mode === "calibrate" || (run.mode === "live" && ["carton-turn-draw-v1", "carton-corners-v1"].includes(run.program))) {
+    await loadCatalog();
+  }
 }
 
 async function start(program, mode) {
@@ -1187,7 +1238,8 @@ async function start(program, mode) {
   try {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
-    if (program.kind === "carton_drawing_continuation" && mode !== "demo") {
+    const corners = program.kind === "carton_corner_contact";
+    if ((program.kind === "carton_drawing_continuation" || corners) && mode !== "demo") {
       const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
       if (!confirmed) throw new Error("Confirm the held carton and empty left grippers above.");
       payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
@@ -1196,6 +1248,12 @@ async function start(program, mode) {
           throw new Error("Confirm that the carton is still held above.");
         }
         payload.options.held_drawing_run = program.held_drawing_run;
+      }
+      if (corners && mode === "live") {
+        if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
+          throw new Error("Confirm that the left-rear gripper is closed and empty.");
+        }
+        payload.options.worker_gripper_closed = true;
       }
     }
     state.run = normalizeRun(await request("/api/runs", {

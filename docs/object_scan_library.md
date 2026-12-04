@@ -12,6 +12,9 @@ zulässigen Ablagebereiche und die maximale Fallhöhe. **Return to Home** liest
 die Ablagegrenzen aus derselben `properties.json` im Asset-Verzeichnis
 `uwa_cell_description/assets/carton_avocado_v1/`. Die 3D-Rekonstruktion und
 die physisch gemessenen Außenmaße sind ebenfalls dem Asset zugeordnet.
+Stift und Robotiq 2F-85 haben zusätzlich
+[Werkzeug- und Operationsprofile](tool_operation_freedoms.md) mit den
+möglichen Dreh- und Translationsachsen.
 
 ## Holzbalken aufnehmen
 

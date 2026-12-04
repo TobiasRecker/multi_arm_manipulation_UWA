@@ -600,6 +600,38 @@ function assetProperties(asset) {
   return properties;
 }
 
+function operationRange(freedom) {
+  if (freedom.range === "periodic") return "Full turn";
+  if (freedom.range == null) return "Bounds needed";
+  const rotation = freedom.kind === "rotation";
+  const factor = rotation ? 180 / Math.PI : 1000;
+  const format = new Intl.NumberFormat("en-AU", { maximumFractionDigits: 2 });
+  const unit = rotation ? "°" : " mm";
+  return freedom.range.map(value => format.format(value * factor) + unit).join(" to ");
+}
+
+function toolOperations(profiles, detailed) {
+  const section = el("section", "scan-detail");
+  section.append(el("h3", "", "Operation profiles"));
+  for (const profile of profiles) {
+    const group = el("div");
+    const heading = el("p");
+    heading.append(el("strong", "", profile.label));
+    group.append(heading);
+    if (detailed && profile.feature) group.append(el("p", "", `Feature · ${profile.feature.replaceAll("_", " ")}`));
+    const freedoms = profile.freedoms.map(freedom => {
+      const range = operationRange(freedom);
+      if (!detailed) return `${freedom.label} · ${range}`;
+      const frame = freedom.frame === "task" ? "Task frame" : "Feature frame";
+      const choice = freedom.selection === "acquisition" ? "Set at acquisition" : "Planner can vary along the path";
+      return `${freedom.label} · ${range} · ${frame} ${freedom.axis.toUpperCase()} · ${choice}`;
+    });
+    group.append(freedoms.length ? smallList(freedoms) : el("p", "", "Fixed pose"));
+    section.append(group);
+  }
+  return section;
+}
+
 function assetCard(asset, standalone = false) {
   const card = el("article", "panel scan-panel asset-card");
   const body = el("div", "asset-copy");
@@ -622,7 +654,23 @@ function assetCard(asset, standalone = false) {
     const size = `${asset.model.dimensions_mm.join(" × ")} mm`;
     body.append(el("p", "", ["Model dimensions", size, asset.model.dimension_source].filter(Boolean).join(" · ")));
   }
-  if (asset.properties) body.append(assetProperties(asset));
+  if (asset.properties) {
+    const properties = assetProperties(asset);
+    if (properties.childElementCount) body.append(properties);
+  }
+  if (asset.operation_profiles?.length) body.append(toolOperations(asset.operation_profiles, standalone));
+  if (standalone && asset.geometry_note) body.append(el("p", "", asset.geometry_note));
+  if (standalone && asset.sources?.length) {
+    const sources = el("details");
+    sources.append(el("summary", "", "Geometry sources"),
+      smallList(asset.sources.map(source => `${source.path} · ${source.sha256.slice(0, 12)}`)));
+    if (asset.revision) {
+      const revision = el("p", "", `Asset revision · ${asset.revision.slice(0, 12)}`);
+      revision.title = asset.revision;
+      sources.append(revision);
+    }
+    body.append(sources);
+  }
   if (asset.model?.textured_faces?.length) body.append(el("p", "", `Photo-textured faces · ${asset.model.textured_faces.length} of 6`));
   if (asset.coverage?.summary) body.append(el("p", "", asset.coverage.summary));
   if (asset.coverage?.missing_views?.length) {
@@ -661,19 +709,25 @@ function renderAssets(view, assets) {
   }
   const filter = el("input");
   filter.type = "search";
-  filter.placeholder = "Name or description";
+  filter.placeholder = "Name, description or operation";
   const toolbar = el("div", "asset-toolbar");
   const count = el("p", "asset-date");
   toolbar.append(field("Search assets", filter), count);
   const results = el("div", "asset-grid");
   const status = el("p", "asset-filter-result", "");
   status.setAttribute("role", "status");
-  const cards = assets.map(asset => [asset, assetCard(asset)]);
+  const cards = assets.map(asset => {
+    const operations = (asset.operation_profiles || []).flatMap(profile => [profile.id, profile.label, profile.feature,
+      ...profile.freedoms.flatMap(freedom => [freedom.id, freedom.label])]);
+    const searchText = [asset.name, asset.description, asset.id, asset.kind, ...(asset.aliases || []), ...operations]
+      .filter(Boolean).join(" ").toLowerCase();
+    return [searchText, assetCard(asset)];
+  });
   const update = () => {
     const query = filter.value.trim().toLowerCase();
     let shown = 0;
-    for (const [asset, card] of cards) {
-      card.hidden = !`${asset.name} ${asset.description || ""}`.toLowerCase().includes(query);
+    for (const [searchText, card] of cards) {
+      card.hidden = !searchText.includes(query);
       if (!card.hidden) shown++;
     }
     count.textContent = `${shown} of ${assets.length} shown`;

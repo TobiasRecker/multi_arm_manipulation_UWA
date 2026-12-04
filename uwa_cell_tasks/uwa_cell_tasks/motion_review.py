@@ -12,7 +12,10 @@ import uuid
 
 TASK = "carton_supported_grasp"
 DRAWING_TASK = "carton_drawing_continuation"
-SUPPORTED_TASKS = {TASK, DRAWING_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
+CORNER_TASK = "carton_corner_contact"
+SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
+TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_speed_percent"}
+TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact"}
 START_PERCENT = 100 / 3
 RISKS = {"low": 1, "medium": 2, "high": 3}
 TRUST = {0: 0, 50: 1, 100: 2}
@@ -47,8 +50,8 @@ def caps(value):
 
 
 def task_speed(state, task):
-    if task == DRAWING_TASK:
-        return state.get("drawing_speed_percent", START_PERCENT)
+    if task in TASK_SPEED_KEYS:
+        return state.get(TASK_SPEED_KEYS[task], START_PERCENT)
     return state["speed_percent"]
 
 
@@ -145,15 +148,15 @@ class ReviewStore:
                  end_series=False, agent_series=None):
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", task):
             raise ValueError("Invalid task name")
-        drawing = task == DRAWING_TASK
-        if drawing and (series_name is not None or series_min is not None or end_series or agent_series is not None):
-            raise ValueError("Drawing speed is set by the operator.")
+        independent_speed = task in TASK_SPEED_KEYS
+        if independent_speed and (series_name is not None or series_min is not None or end_series or agent_series is not None):
+            raise ValueError(f"{TASK_LABELS[task].capitalize()} speed is set by the operator.")
         with self.write() as db:
             state = self._control(db)
-            if drawing and (speed is not None or trust is not None) and db.execute(
+            if independent_speed and (speed is not None or trust is not None) and db.execute(
                     "SELECT 1 FROM tickets WHERE status='running' AND json_extract(meta,'$.task')=?",
-                    (DRAWING_TASK,)).fetchone():
-                raise ValueError("Finish the drawing run before changing its task settings.")
+                    (task,)).fetchone():
+                raise ValueError(f"Finish the {TASK_LABELS[task]} run before changing its task settings.")
             old_speed = task_speed(state, task)
             old_trust = state["task_trust"].get(task, 0)
             if agent_series is not None:
@@ -167,7 +170,7 @@ class ReviewStore:
                     raise ValueError("Choose a configured task trust level")
                 state["task_trust"][task] = trust
             if speed is not None:
-                state["drawing_speed_percent" if drawing else "speed_percent"] = percent(speed)
+                state[TASK_SPEED_KEYS.get(task, "speed_percent")] = percent(speed)
             if (series_min is None) != (series_name is None):
                 raise ValueError("Both series name and minimum speed are required")
             if series_name is not None:
@@ -178,9 +181,13 @@ class ReviewStore:
             if end_series:
                 state["series"] = None
             if task_speed(state, task) != old_speed:
-                scope = " AND json_extract(meta,'$.task') "
-                scope += "=?" if drawing else "!=?"
-                self._invalidate(db, "Speed changed; reassess the plan", scope, (DRAWING_TASK,))
+                scope = " AND json_extract(meta,'$.task')"
+                if independent_speed:
+                    self._invalidate(db, "Speed changed; reassess the plan", scope + "=?", (task,))
+                else:
+                    placeholders = ",".join("?" for _ in TASK_SPEED_KEYS)
+                    self._invalidate(db, "Speed changed; reassess the plan",
+                                     scope + f" NOT IN ({placeholders})", tuple(TASK_SPEED_KEYS))
             if trust is not None and trust < old_trust:
                 self._invalidate(db, "Task trust reduced", " AND json_extract(meta,'$.task')=?", (task,))
             self._save(db, state)
@@ -188,11 +195,19 @@ class ReviewStore:
     def submit(self, operation, meta, preview):
         if meta["task"] not in SUPPORTED_TASKS or meta["stage"] not in {"motion", "contact"} or meta["risk"] not in RISKS:
             raise ValueError("Unsupported task, stage or risk")
+        if meta["task"] == CORNER_TASK and (meta["stage"] != "contact" or meta["risk"] != "high"):
+            raise ValueError("Corner contact requires explicit high-risk contact review")
         if not meta["reason"].strip() or not meta["components"]:
             raise ValueError("A reason and a bound action are required")
         if meta["stage"] == "contact" and (not preview.get("image")
                 or (meta["risk"] == "low" and meta["task"] != "return_to_home")):
             raise ValueError("Contact requires current visual evidence and an eligible risk rating")
+        if meta["task"] == CORNER_TASK:
+            capture = meta.get("capture_sha256")
+            image = preview["image"]
+            if (not isinstance(image, dict) or not isinstance(capture, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", capture) or image.get("original_sha256") != capture):
+                raise ValueError("Corner contact photograph does not match the requested capture")
         content = encoded(preview)
         sha = digest(encoded([operation, meta, digest(content.encode())]).encode())
         with self.write() as db:
@@ -323,7 +338,8 @@ class ReviewStore:
             history = [dict(r) for r in db.execute("SELECT id,status,reason,actor FROM tickets "
                        "WHERE status NOT IN ('pending','approved','running') ORDER BY changed DESC LIMIT 8")]
         return dict(settings=dict(task=task, trust=state["task_trust"].get(task, 0), speed_percent=task_speed(state, task),
-                                  series=None if task == DRAWING_TASK else state["series"]), session_id=state["session_id"],
+                                  speed_scope="task" if task in TASK_SPEED_KEYS else "shared",
+                                  series=None if task in TASK_SPEED_KEYS else state["series"]), session_id=state["session_id"],
                     area_released=bool(state["session_id"]), area_released_at=state.get("area_released_at"),
                     pending=active, history=history)
 

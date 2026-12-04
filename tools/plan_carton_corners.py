@@ -1,0 +1,717 @@
+#!/usr/bin/env python3
+"""Plan and compare bounded contact searches with one three-arm held-carton task."""
+
+import argparse
+from dataclasses import dataclass
+from itertools import product
+import math
+from pathlib import Path
+from types import SimpleNamespace
+import time
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from scipy.interpolate import BPoly
+from scipy.spatial.transform import Rotation, Slerp
+
+import plan_carton_drawing_1to1 as drawing
+from carton_corner_viewer import write_viewer
+from carton_corner_geometry import (
+    CORNERS, HERE, approach_directions, approach_rotation, build_scene, first_surface,
+    overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
+)
+
+ROOT = HERE.parents[1]
+DEFAULT_REFERENCE = ROOT / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
+DEFAULT_RECIPE = HERE / 'config/carton_programs/carton-corners-v1.json'
+NAMES = tuple(joint for arm in drawing.ROBOT_IDS for joint in drawing.joint_names(arm))
+WORKER_NAMES = tuple(drawing.joint_names(drawing.WORKER))
+
+
+@dataclass
+class Approach:
+    pose: np.ndarray
+    corner: np.ndarray
+    outward: np.ndarray
+    rotation: np.ndarray
+    pre: np.ndarray
+    clear: dict
+    near: dict
+    uncertainty: float
+    estimate: float
+
+
+def _offset_pose(pose, delta):
+    moved = pose.copy()
+    moved[:3, 3] += delta
+    return moved
+
+
+class HeldPath(list):
+    def __init__(self, states, reference=None):
+        super().__init__(states)
+        self.reference = reference
+
+
+class CornerPlanner:
+    def __init__(self, scene, recipe, recipe_sha256=None):
+        self.scene = scene
+        self.binding = dict(recipe_sha256=recipe_sha256, reference_sha256=scene.reference_sha256,
+                            model_identity=scene.identity, speed_percent=scene.teacher.speed_percent,
+                            tool_profile=scene.tool)
+        self.teacher = scene.teacher
+        self.probe = recipe['probe']
+        self.tolerance = recipe['corner_tolerance_m']
+        self.tool_point = np.asarray(scene.tool['tool0_point_m'])
+        self.physical = scene.tool['kind'] == 'closed_gripper'
+        self.probe_envelope = probe_envelope(scene, self.probe['maximum_speed_m_s'])
+        self.holder_chain = self.teacher.problem.chains[drawing.HOLDERS[0]]
+        self.worker_chain = self.teacher.problem.chains[drawing.WORKER]
+        self.inverse_grasp = np.linalg.inv(self.teacher.offsets[drawing.HOLDERS[0]])
+        self.bounds = np.asarray([self.teacher.collision.bounds[name] for name in WORKER_NAMES])
+        self.audit_samples = self.ik_calls = 0
+        self.contact_link = scene.tool.get('contact_link')
+        holder = drawing.HOLDERS[0]
+        reference_inverse = np.linalg.inv(scene.proof['grasp_offsets'][holder])
+        anchors = ('approach_y_max', 'approach_z_min', 'approach_y_min')
+        self.station_states = [scene.archived[name]['start'] for name in anchors]
+        self.archive_object_inverse = reference_inverse
+        self.stations = {
+            name: self.holder_chain.forward(state) @ reference_inverse
+            for name, state in zip(('upright', 'tilted', 'turned'), self.station_states)
+        }
+
+    def object_pose(self, state):
+        return self.holder_chain.forward(state) @ self.inverse_grasp
+
+    def worker_positions(self, state):
+        return np.array([state[name] for name in WORKER_NAMES])
+
+    def worker_ik(self, target, state, seed=None, *, local=True):
+        q0 = self.worker_positions(state) if seed is None else seed
+        q = q0.copy()
+        trial = dict(state)
+        self.ik_calls += 1
+        for _ in range(58 if not local else 22):
+            trial.update(zip(WORKER_NAMES, q))
+            tool, jacobian = self.teacher.arm_kinematics(drawing.WORKER, trial)
+            error = np.r_[target[:3, 3] - tool[:3, 3],
+                          Rotation.from_matrix(target[:3, :3] @ tool[:3, :3].T).as_rotvec()]
+            if np.max(np.abs(error)) < 2e-8:
+                if local and np.max(np.abs(q - q0)) > .6:
+                    break
+                return trial
+            dq, *_ = np.linalg.lstsq(jacobian, error, rcond=.001)
+            q = q + dq * min(1., .35 / max(1e-12, np.max(np.abs(dq))))
+            if np.any(q < self.bounds[:, 0]) or np.any(q > self.bounds[:, 1]):
+                break
+        raise ValueError('No continuous working-arm IK at the requested approach')
+
+    def search_travel(self):
+        depth = self.probe['maximum_depth_m']
+        if not self.physical:
+            depth = min(depth, .001)
+        return min(self.probe['maximum_travel_m'], self.probe['clearance_m'] + depth)
+
+    def _allow_tip(self, allowed):
+        if self.physical:
+            self.teacher.held_model.scene.allowed_collision_matrix.set_entry(
+                'air_demo_carton', self.contact_link, allowed)
+
+    def check(self, state, approach=None, *, intersect_allowed=False):
+        pose = self.object_pose(state)
+        bound = None
+        if approach is not None:
+            fk = self.worker_chain.forward(state)
+            point = fk[:3, :3] @ self.tool_point + fk[:3, 3]
+            corner_world = approach.pose[:3, :3] @ approach.corner + approach.pose[:3, 3]
+            displacement = point - approach.pre
+            if np.linalg.norm(displacement - (displacement @ approach.outward) * approach.outward) > .00025:
+                raise ValueError('Contact interpolation leaves the checked axial corridor')
+            bound = float(np.linalg.norm(point - corner_world)) + approach.uncertainty
+            if self.physical and intersect_allowed:
+                cloud = self.scene.tool_cloud @ fk[:3, :3].T + fk[:3, 3]
+                cloud = (cloud - approach.pose[:3, 3]) @ approach.pose[:3, :3]
+                radius = overlap_radius(cloud, self.scene.outer / 2 + approach.uncertainty, approach.corner)
+                if radius is not None:
+                    bound = max(bound, radius + approach.uncertainty)
+            if intersect_allowed and bound > self.tolerance:
+                raise ValueError('Possible contact is outside the 10 mm corner region')
+        self._allow_tip(intersect_allowed)
+        try:
+            if not self.teacher.full_check(pose, state):
+                raise ValueError('Collision with cell or held carton')
+        finally:
+            self._allow_tip(False)
+        return bound
+
+    def audit(self, label, start, samples, approach=None, permitted_after=None):
+        scene, teacher = self.scene, self.teacher
+        minimum_gap, maximum_closure, maximum_angle = math.inf, 0., 0.
+        contact_bounds = []
+        state = dict(start)
+        for q in samples:
+            state.update(zip(NAMES, q))
+            pose = self.object_pose(state)
+            allowed = False
+            if approach is not None and permitted_after is not None:
+                fk = self.worker_chain.forward(state)
+                point = fk[:3, :3] @ self.tool_point + fk[:3, 3]
+                allowed = (approach.pre - point) @ approach.outward >= permitted_after
+            contact_bound = self.check(state, approach, intersect_allowed=allowed)
+            if allowed:
+                contact_bounds.append(contact_bound)
+            gap = drawing._exact_min_neighbor_gap(
+                teacher.problem.spheres, state, minimum_gap, drawing.MIN_NEIGHBOR_GAP_M)
+            minimum_gap = min(minimum_gap, gap)
+            arm = drawing.HOLDERS[1]
+            expected = pose @ teacher.offsets[arm]
+            actual = teacher.problem.chains[arm].forward(state)
+            maximum_closure = max(maximum_closure, float(np.linalg.norm(expected[:3, 3] - actual[:3, 3])))
+            maximum_angle = max(maximum_angle, float(np.linalg.norm(Rotation.from_matrix(
+                actual[:3, :3] @ expected[:3, :3].T).as_rotvec())))
+        self.audit_samples += len(samples)
+        if maximum_closure > .0001 or maximum_angle > .001:
+            raise ValueError(f'{label}: held grasp closure exceeds the existing Cartesian bounds')
+        return dict(checked_samples=len(samples), minimum_neighbor_gap_m=minimum_gap,
+                    closure_error_m=maximum_closure, closure_error_rad=maximum_angle,
+                    possible_contact_bound_mm=1000 * max(contact_bounds) if contact_bounds else None)
+
+    def group(self, name, states, *, approach=None, permitted_after=None, search=False):
+        start, end = states[0], states[-1]
+        record, _ = drawing.qualify_controller_phase(
+            self.teacher, name, states, start, envelope=self.scene.envelope, audit=False)
+        # A uniform scale preserves the entire interpolant. The 5 mm/s check is
+        # at the selected physical feature instead of the generic flange TCP.
+        if search:
+            points = record['trajectories'][drawing.WORKER]['points']
+            scale = self.probe_envelope.time_scale(drawing.WORKER, points)
+            if scale > 1.:
+                for trajectory in record['trajectories'].values():
+                    for point in trajectory['points']:
+                        point['time'] *= scale
+                        point['velocities'] = (np.asarray(point['velocities']) / scale).tolist()
+                        point['accelerations'] = (np.asarray(point['accelerations']) / scale**2).tolist()
+                    trajectory['duration_s'] *= scale
+                record['duration_s'] *= scale
+        duration = round(record['duration_s'] * 1e9) / 1e9
+        record['duration_s'] = duration
+        for arm, trajectory in record['trajectories'].items():
+            trajectory['duration_s'] = duration
+            for point in trajectory['points']:
+                point['time'] = round(point['time'] * 1e9) / 1e9
+            self.scene.envelope.check_trajectory(arm, trajectory['points'])
+        if search:
+            self.probe_envelope.check_trajectory(drawing.WORKER, record['trajectories'][drawing.WORKER]['points'])
+        times, values = drawing.phase_controller_arrays(record, NAMES)
+        samples = drawing.interpolated_samples(times, values)
+        evidence = self.audit(name, start, samples, approach, permitted_after)
+        arms = [arm for arm in drawing.ROBOT_IDS if any(
+            abs(point['positions'][i] - start[joint]) > 1e-10
+            for point in record['trajectories'][arm]['points']
+            for i, joint in enumerate(drawing.joint_names(arm)))]
+        if not arms or 'left_front' in arms:
+            raise ValueError(f'{name}: unexpected moving arm set')
+        return dict(phase=name, arms=arms, start={j: start[j] for j in NAMES},
+                    end={j: end[j] for j in NAMES},
+                    trajectories={arm: record['trajectories'][arm] for arm in arms},
+                    duration_s=record['duration_s'], qualification=evidence)
+
+    def approach_candidates(self, corner_id, pose, held, current, *, budget):
+        signs = CORNERS[corner_id]
+        corner = signs * self.teacher.dimensions / 2
+        uncertainty = 0.
+        if self.physical:
+            measurement = self.scene.tool['corners'].get(corner_id)
+            if measurement is None:
+                return []
+            corner = np.asarray(measurement['centered_carton_m'])
+            uncertainty = measurement['uncertainty_m'] + self.scene.tool['tool_uncertainty_m']
+            available = min(self.probe['maximum_depth_m'],
+                            self.probe['maximum_travel_m'] - self.probe['clearance_m'])
+            if 2 * uncertainty >= available:
+                return []
+        base = self.worker_chain.forward(held)[:3, 3] - pose[:3, 3]
+        toward_worker = pose[:3, :3].T @ base
+        directions = sorted(approach_directions(signs), key=lambda direction: -direction @ toward_worker)
+        guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
+        checked, candidates, counts = 0, [], {}
+        for direction, roll in product(directions, (0., np.pi / 2, np.pi, -np.pi / 2)):
+            direction_key = tuple(direction)
+            if counts.get(direction_key, 0) >= 3:
+                continue
+            surface = first_surface(self.teacher.triangles, corner, direction)
+            if surface is None and not self.physical:
+                # The carton has a cut-out rim. Search the seam up to 4 mm
+                # inside the accepted corner region along each incident face.
+                adjacent = []
+                for inset, axis in product((.001, .002, .004), range(3)):
+                    target = corner.copy()
+                    target[axis] -= inset * signs[axis]
+                    hit = first_surface(self.teacher.triangles, target, direction)
+                    if hit is not None:
+                        adjacent.append(hit)
+                if adjacent:
+                    surface = min(adjacent, key=lambda hit: np.linalg.norm(hit - corner))
+            if self.physical:
+                if surface is None or np.linalg.norm(surface - corner) > .006:
+                    continue
+            if surface is None or np.linalg.norm(surface - corner) + uncertainty > .007:
+                continue
+            outward = pose[:3, :3] @ direction
+            surface_world = pose[:3, :3] @ surface + pose[:3, 3]
+            pre = surface_world + outward * (self.probe['clearance_m'] + uncertainty)
+            rotation = approach_rotation(-outward, roll)
+            targets = [point_for_tool(rotation, xyz, self.tool_point) for xyz in (pre + .025 * outward, pre)]
+            for guess in guesses:
+                if checked >= budget:
+                    return sorted(candidates, key=lambda item: item.estimate)
+                checked += 1
+                try:
+                    try:
+                        clear = self.worker_ik(targets[0], held, guess, local=False)
+                    except ValueError:
+                        q = drawing.solve_near(self.teacher.problem, drawing.WORKER, held, targets[0], guess)
+                        clear = dict(held, **dict(zip(WORKER_NAMES, q)))
+                    if any(np.max(np.abs(self.worker_positions(clear) - self.worker_positions(other.clear))) < 1e-4
+                           for other in candidates):
+                        continue
+                    self.check(clear)
+                    near = self.worker_ik(targets[1], clear)
+                    self.check(near)
+                    estimate = np.max(np.abs(self.worker_positions(clear) - self.worker_positions(current)))
+                    candidate = Approach(pose, corner, outward, rotation, pre, clear, near,
+                                         uncertainty, float(estimate))
+                    end = point_for_tool(rotation, pre - self.search_travel() * outward, self.tool_point)
+                    self.check(self.worker_ik(end, near), candidate, intersect_allowed=True)
+                    candidates.append(candidate)
+                    counts[direction_key] = counts.get(direction_key, 0) + 1
+                    if counts[direction_key] >= 3:
+                        break
+                except ValueError:
+                    continue
+        return sorted(candidates, key=lambda item: item.estimate)
+
+    def archive_path(self, initial, target, state):
+        poses = list(self.stations.values())
+        indexes = [next((i for i, pose in enumerate(poses) if np.max(np.abs(pose - end)) < 1e-6), None)
+                   for end in (initial, target)]
+        if any(index is None for index in indexes) or indexes[0] == indexes[1]:
+            return None
+        begin, finish = indexes
+        reverse = finish < begin
+        source_ids = ('present_z_min', 'present_y_min')[min(begin, finish):max(begin, finish)]
+        if reverse:
+            source_ids = source_ids[::-1]
+        path, progress = [state], []
+        for source_id in source_ids:
+            source = self.scene.archived[source_id]
+            samples, values = drawing.phase_controller_arrays(source, NAMES)
+            curve = BPoly.from_derivatives(samples, values)
+            times = np.linspace(samples[0], samples[-1], max(25, int(samples[-1] * 2)))
+            if reverse:
+                times = times[::-1]
+            if not progress:
+                progress.append(dict(zip(NAMES, curve(times[0]))))
+            for joints in curve(times[1:]):
+                recording = dict(zip(NAMES, joints))
+                pose = self.holder_chain.forward(recording) @ self.archive_object_inverse
+                path.append(self.teacher.solve(pose, path[-1]))
+                progress.append(recording)
+        if np.max(np.abs(self.object_pose(path[-1]) - target)) > 1e-6:
+            raise ValueError('Archive did not end at the selected held pose')
+        return path, progress
+
+    def holder_path(self, target, state):
+        initial = self.object_pose(state)
+        try:
+            archived = self.archive_path(initial, target, state)
+        except ValueError:
+            archived = None
+        if archived is not None:
+            path, progress = archived
+            return HeldPath(path, progress)
+        distance = np.linalg.norm(target[:3, 3] - initial[:3, 3])
+        angle = Rotation.from_matrix(initial[:3, :3].T @ target[:3, :3]).magnitude()
+        if distance <= 1e-8 and angle <= 1e-8:
+            return HeldPath([dict(state)])
+        num = max(3, int(np.ceil(distance / .007 + angle / .035)))
+        rot = Slerp([0, 1], Rotation.from_matrix([initial[:3, :3], target[:3, :3]]))
+        path = [state]
+        for t in np.linspace(0., 1., num + 1)[1:]:
+            pose = np.eye(4)
+            pose[:3, :3] = rot(t).as_matrix()
+            pose[:3, 3] = (1. - t) * initial[:3, 3] + t * target[:3, 3]
+            path.append(self.teacher.solve(pose, path[-1]))
+        return HeldPath(path)
+
+    def connect(self, name, state, holder_path, goal, *, detour=True):
+        q0, q1 = self.worker_positions(state), self.worker_positions(goal)
+        last = holder_path[-1]
+        if len(holder_path) == 1 and np.max(np.abs(q0 - q1)) < 1e-8:
+            return []
+        # The nearby branch often connects directly. Fall back to a vetted
+        # joint-space detour when the swept path around a stationary carton fails.
+        variants = ((0., 1.), (0., .68), (.30, 1.)) if len(holder_path) > 1 else ((0., 1.),)
+        s = np.linspace(0., 1., max(2, len(holder_path)))
+        routes = []
+        if holder_path.reference is not None:
+            centerline = np.array([self.worker_positions(row) for row in holder_path.reference])
+            for blend in (.35, .65, 1.):
+                before = np.maximum(0., 1 - s / blend)
+                after = np.maximum(0., 1 - (1 - s) / blend)
+                routes.append(centerline + before[:, None]**2 * (q0 - centerline[0])
+                              + after[:, None]**2 * (q1 - centerline[-1]))
+        for begin, end in variants:
+            progress = np.clip((s - begin) / (end - begin), 0, 1)
+            routes.append((1 - progress[:, None]) * q0 + progress[:, None] * q1)
+        for route in routes:
+            try:
+                samples = [dict(holder_path[min(i, len(holder_path) - 1)], **dict(zip(WORKER_NAMES, q)))
+                           for i, q in enumerate(route)]
+                if len(samples) == 2:
+                    for u in np.linspace(0., 1., 11)[1:-1]:
+                        self.check(dict(state, **dict(zip(WORKER_NAMES, (1 - u) * q0 + u * q1))))
+                else:
+                    for knot in samples[1:-1]:
+                        self.check(knot)
+                return [self.group(name, samples)]
+            except ValueError:
+                continue
+        if holder_path.reference is not None:
+            # The reference standoffs split a difficult coupled transition
+            # into loaded presentation and two free worker connectors.
+            archived_states = [dict(held, **{j: saved[j] for j in WORKER_NAMES})
+                               for held, saved in zip(holder_path, holder_path.reference)]
+            before = self.connect(name + '_join', state, HeldPath([state]), archived_states[0], detour=detour)
+            during = self.group(name + '_present', archived_states)
+            after = self.connect(name + '_leave', archived_states[-1], HeldPath([archived_states[-1]]),
+                                 goal, detour=detour)
+            return [*before, during, *after]
+        if detour and len(holder_path) == 1:
+            def route_clear(pose, checked):
+                self.check(checked)
+                drawing._exact_min_neighbor_gap(self.teacher.problem.spheres, checked, math.inf,
+                                                drawing.MIN_NEIGHBOR_GAP_M)
+
+            model = SimpleNamespace(check=route_clear, diagnostics=[])
+            positions = drawing._plan_worker_route(
+                model, self.teacher.problem, self.object_pose(state), state, q0, q1)
+            return [self.group(name, [dict(last, **dict(zip(WORKER_NAMES, q))) for q in positions])]
+        raise ValueError('No checked simultaneous connector for the held-carton transfer')
+
+    def make_probe(self, corner_id, approach):
+        clear, near = approach.clear, approach.near
+        approach_states = [clear]
+        for distance in np.linspace(.025, 0., 7)[1:-1]:
+            point = approach.pre + distance * approach.outward
+            target = point_for_tool(approach.rotation, point, self.tool_point)
+            approach_states.append(self.worker_ik(target, approach_states[-1]))
+        approach_states.append(near)
+        approach_group = self.group('approach_' + corner_id, approach_states, approach=approach)
+        retreat_group = self.group('retreat_' + corner_id, approach_states[::-1], approach=approach)
+        clearance = self.probe['clearance_m']
+        travel = self.search_travel()
+        segments = max(1, math.ceil(travel / self.probe['maximum_step_m'] - 1e-10))
+        states, distances, steps, bounds = [near], np.linspace(0., travel, segments + 1), [], []
+        # Probe endpoints are repeatable, rest-to-rest joints. Reverse is the
+        # independently audited counterpart of the exact outward controller law.
+        for i, distance in enumerate(distances[1:], 1):
+            position = approach.pre - distance * approach.outward
+            target = point_for_tool(approach.rotation, position, self.tool_point)
+            states.append(self.worker_ik(target, states[-1]))
+            label = f'{corner_id}_{i:02d}'
+            forward = self.group('probe_' + label, states[-2:], approach=approach,
+                                 permitted_after=clearance - 1e-6, search=True)
+            reverse = self.group('reverse_' + label, states[-2:][::-1], approach=approach,
+                                 permitted_after=clearance - 1e-6, search=True)
+            steps.append(dict(forward=forward, reverse=reverse, distance_m=float(distance)))
+            bounds.append(forward['qualification']['possible_contact_bound_mm'])
+        if not any(bound is not None for bound in bounds):
+            raise ValueError('The checked probe does not reach a qualifying corner interval')
+        probe = dict(kind='probe', corner_id=corner_id, axis_world=(-approach.outward).tolist(),
+                     steps=steps, corner_bounds_mm=bounds, corner_carton_m=approach.corner.tolist(),
+                     T_world_carton=approach.pose.tolist(), feature_pre_world_m=approach.pre.tolist())
+        return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
+
+    def reverse_transfer(self, group):
+        duration_ns = round(group['duration_s'] * 1e9)
+        duration = duration_ns / 1e9
+        trajectories = {}
+        for arm, trajectory in group['trajectories'].items():
+            points = [
+                dict(point, time=(duration_ns - round(point['time'] * 1e9)) / 1e9,
+                     velocities=[-v for v in point['velocities']])
+                for point in reversed(trajectory['points'])
+            ]
+            self.scene.envelope.check_trajectory(arm, points)
+            trajectories[arm] = dict(trajectory, points=points, duration_s=duration)
+        evidence = dict(group['qualification'], time_reversal_of=group['phase'])
+        return dict(group, phase='return_' + group['phase'], start=group['end'], end=group['start'],
+                    trajectories=trajectories, duration_s=duration, qualification=evidence)
+
+    def poses(self, mode, corner_id, state):
+        pose = self.object_pose(state)
+        if mode == 'archived_turn':
+            return ([self.stations['upright'], self.stations['tilted']] if '_y_max_' in corner_id else
+                    [self.stations['turned']])
+        variations = [pose, self.scene.center]
+        variations.extend(_offset_pose(pose, np.array([dx, dy, dz]))
+                          for dx, dy, dz in [(-.03, 0, 0), (0, .03, 0), (0, -.03, 0), (0, 0, .03),
+                                            (0, 0, .06), (-.03, 0, .03)])
+        for axis, degrees in ((2, 15), (2, -15), (0, 15), (0, -15), (2, 30), (2, -30), (0, 30), (0, -30),
+                              (0, 60), (0, -60), (2, 75), (2, -75)):
+            candidate = pose.copy()
+            candidate[:3, :3] = pose[:3, :3] @ Rotation.from_rotvec(
+                np.deg2rad(degrees) * np.eye(3)[axis]).as_matrix()
+            variations.append(candidate)
+        return [*variations, *self.stations.values()]
+
+    def from_recorded_standoff(self, corner_id, state, budget):
+        face = self.object_pose(state)
+        station = next((q for label, q in zip(self.stations, self.station_states)
+                        if np.max(np.abs(face - self.stations[label])) < 1e-6), None)
+        if station is None:
+            raise ValueError('No archived standoff at the current carton pose')
+        canonical = dict(state, **{joint: station[joint] for joint in WORKER_NAMES})
+        join = self.connect('transfer_' + corner_id + '_reset', state, HeldPath([state]), canonical)
+        candidates = self.approach_candidates(corner_id, face, canonical, canonical, budget=budget)
+        for candidate in candidates:
+            try:
+                transfer = self.connect('transfer_' + corner_id, canonical, HeldPath([canonical]),
+                                        candidate.clear, detour=False)
+                probe = self.make_probe(corner_id, candidate)
+                return candidate, [*join, *transfer], probe
+            except ValueError:
+                continue
+        raise ValueError('No checked approach from the recorded standoff')
+
+    def route(self, mode, order, budget, progress=None, *, prefix=None):
+        begun = time.monotonic()
+        checked_before, ik_before = self.audit_samples, self.ik_calls
+        sequence, completed, presentations, rejected, transfers = [], [], [], [], []
+        state = self.scene.start
+        if prefix is not None:
+            if (self.physical or prefix['mode'] != mode or not self.binding['recipe_sha256']
+                    or prefix.get('binding') != self.binding):
+                raise ValueError('A preview checkpoint requires the same virtual route, model, speed and recipe')
+            completed = list(prefix['corner_ids'])
+            sequence = list(prefix['sequence'])
+            if not completed or completed != list(order)[:len(completed)]:
+                raise ValueError('The preview checkpoint differs from the requested corner order')
+            nominal = list(preview_groups(sequence))
+            if any(nominal[0]['start'][j] != state[j] for j in NAMES):
+                raise ValueError('The preview checkpoint differs from the archived held start')
+            transfers = [group for group in nominal if group['phase'].startswith('transfer_')]
+            presentations = [self.object_pose(group['end']).tolist() for group in transfers
+                             if set(group['arms']) & set(drawing.HOLDERS)]
+            state = nominal[-1]['end']
+        for cid in order[len(completed):]:
+            chosen = None
+            visited = []
+            for pose_index, pose in enumerate(self.poses(mode, cid, state)):
+                if any(np.max(np.abs(pose - p)) < 1e-8 for p in visited):
+                    continue
+                visited.append(pose)
+                try:
+                    holders = self.holder_path(pose, state)
+                except ValueError as exc:
+                    rejected.append([cid, pose_index, 'holders', str(exc)])
+                    continue
+                candidates = self.approach_candidates(cid, pose, holders[-1], state, budget=budget)
+                if not candidates:
+                    rejected.append([cid, pose_index, 'approach', 'No reachable collision-free approach in budget'])
+                for allow_detour in (False, True):
+                    for approach in candidates if not allow_detour else candidates[:1]:
+                        if allow_detour and len(holders) > 1 and holders.reference is None:
+                            break
+                        try:
+                            transfer = self.connect('transfer_' + cid, state, holders, approach.clear,
+                                                    detour=allow_detour)
+                            probe = self.make_probe(cid, approach)
+                        except ValueError as exc:
+                            rejected.append([cid, pose_index, 'controller', str(exc)])
+                            continue
+                        chosen = (approach, transfer, probe)
+                        break
+                    if chosen:
+                        break
+                if chosen:
+                    break
+            if not chosen:
+                try:
+                    chosen = self.from_recorded_standoff(cid, state, budget)
+                except ValueError as exc:
+                    rejected.append([cid, -1, 'recorded_standoff', str(exc)])
+                    break
+            approach, transfer, probe = chosen
+            if any(len(group['arms']) > 1 for group in transfer):
+                presentations.append(approach.pose.tolist())
+            sequence.extend(dict(kind='motion', group=group) for group in transfer)
+            transfers.extend(transfer)
+            sequence.extend(probe)
+            state = approach.clear
+            completed.append(cid)
+            print(f'{mode}: qualified {cid} ({len(completed)}/{len(order)})', flush=True)
+            if progress is not None:
+                progress(mode, list(completed), sequence)
+        returned = False
+        if completed:
+            try:
+                try:
+                    if mode == 'archived_turn':
+                        return_groups = [self.reverse_transfer(group) for group in reversed(transfers)]
+                    else:
+                        return_groups = self.connect('return_upright', state, self.holder_path(self.scene.center, state),
+                                                     self.scene.start)
+                    expected = return_groups[-1]['end'] if return_groups else state
+                    if max(abs(expected[j] - self.scene.start[j]) for j in NAMES) > 1e-6:
+                        raise ValueError('Direct return does not reproduce the initial joint state')
+                except ValueError as exc:
+                    rejected.append(['return_upright', -1, 'direct_return', str(exc)])
+                    # A corner probe and its retreat close at the same standoff.
+                    # Reversing the collision-checked transfers therefore
+                    # returns along the exact same swept geometry.
+                    return_groups = [self.reverse_transfer(group) for group in reversed(transfers)]
+                sequence.extend(dict(kind='motion', group=group) for group in return_groups)
+                expected = return_groups[-1]['end'] if return_groups else state
+                returned = bool(max(abs(expected[j] - self.scene.start[j]) for j in NAMES) <= 1e-6)
+            except ValueError as exc:
+                rejected.append(['return_upright', -1, 'controller', str(exc)])
+        proof = dict(mode=mode, complete=completed == list(order) and returned, corner_ids=completed,
+                     requested_order=list(order),
+                     upright_return=returned, nominal_duration_s=sum(g['duration_s'] for g in preview_groups(sequence)),
+                     holder_transfers=sum(bool(set(group['arms']) & set(drawing.HOLDERS))
+                                          for group in preview_groups(sequence)),
+                     controller_samples=self.audit_samples - checked_before, ik_calls=self.ik_calls - ik_before,
+                     planning_s=time.monotonic() - begun, rejected=rejected, presentation_poses=presentations,
+                    resumed_virtual_checkpoint=prefix is not None)
+        proof['minimum_neighbor_gap_m'] = min(
+            (group['qualification']['minimum_neighbor_gap_m'] for group in preview_groups(sequence)), default=None)
+        return proof, sequence
+
+
+def preview_groups(sequence):
+    for step in sequence:
+        if step['kind'] == 'motion':
+            yield step['group']
+        else:
+            yield from (s['forward'] for s in step['steps'])
+            yield from (s['reverse'] for s in reversed(step['steps']))
+
+
+def preview_model(scene, directory):
+    from uwa_cell_tasks.reviewed_carton import preview_model as portable_preview
+    path = portable_preview(scene.teacher.problem, directory)
+    root = ET.parse(path).getroot()
+    link = root.find(f"link[@name='{drawing.WORKER}_tool0']")
+    visual = ET.SubElement(link, 'visual', name='corner_contact_feature')
+    offset = ' '.join(map(str, scene.tool['tool0_point_m']))
+    ET.SubElement(visual, 'origin', xyz=offset)
+    ET.SubElement(ET.SubElement(visual, 'geometry'), 'sphere', radius='.003')
+    ET.SubElement(ET.SubElement(visual, 'material', name='corner_contact_feature'), 'color', rgba='0 0.9 1 1')
+    return ET.tostring(root, encoding='unicode')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--recipe', type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument('--reference', type=Path, default=DEFAULT_REFERENCE)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--scope', choices=('all', 'first'), default='all')
+    parser.add_argument('--mode', choices=('both', 'archived_turn', 'pose_search'), default='both')
+    parser.add_argument('--bind-held-run', type=Path)
+    parser.add_argument('--snapshot-file', type=Path)
+    parser.add_argument('--repeat-from', type=Path)
+    parser.add_argument('--tool-profile', type=Path)
+    parser.add_argument('--speed-percent', type=float, default=drawing.START_PERCENT)
+    parser.add_argument('--ik-attempts-per-pose', type=int, default=112)
+    args = parser.parse_args()
+    if args.repeat_from and (not args.bind_held_run or not args.snapshot_file):
+        parser.error('--repeat-from requires the original lift and a motion snapshot')
+    if args.ik_attempts_per_pose < 1:
+        parser.error('--ik-attempts-per-pose must be positive')
+    recipe, tool = read_recipe(args.recipe), read_tool(args.tool_profile)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    scene = build_scene(out, args.reference, tool, args.speed_percent, lift=args.bind_held_run,
+                        snapshot=args.snapshot_file, repeat=args.repeat_from)
+    planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe))
+    order = recipe['corner_order'] if args.scope == 'all' else recipe['corner_order'][:1]
+    modes = ('archived_turn', 'pose_search') if args.mode == 'both' else (args.mode,)
+    if args.scope == 'first' and args.mode == 'both':
+        modes = ('pose_search',)
+    orders = [order]
+    if args.scope == 'first' and tool['kind'] == 'closed_gripper':
+        orders = [[corner] for corner in recipe['corner_order'][:4] if corner in tool['corners']]
+        if not orders:
+            raise ValueError('The physical profile needs at least one measured left-side corner')
+    def progress(mode, completed, sequence):
+        write_artifact(out / 'progress.json', dict(
+            robot_commands_sent=False, executable=False, mode=mode, corner_ids=completed,
+            binding=planner.binding, sequence=sequence,
+        ))
+
+    results = []
+    for order in orders:
+        for mode in modes:
+            results.append(planner.route(mode, order, args.ik_attempts_per_pose, progress))
+            if args.scope == 'all':
+                write_results(out, planner, args, recipe, tool, scene, results, render=True)
+        if args.scope == 'first' and any(proof['complete'] for proof, _ in results):
+            break
+    if args.scope != 'all':
+        write_results(out, planner, args, recipe, tool, scene, results, render=True)
+    (out / 'progress.json').unlink(missing_ok=True)
+
+
+def write_artifact(path, payload):
+    temp = path.with_suffix('.tmp')
+    drawing.write_json(temp, payload)
+    temp.replace(path)
+
+
+def write_results(out, planner, args, recipe, tool, scene, results, *, render):
+    qualified = [(proof, seq) for proof, seq in results if proof['complete']]
+    winner, sequence = min(qualified, key=lambda result: result[0]['nominal_duration_s']) if qualified else max(
+        results, key=lambda result: len(result[0]['corner_ids']))
+    executable = bool(qualified and args.scope == 'first' and args.bind_held_run
+                      and args.snapshot_file and tool['kind'] == 'closed_gripper')
+    groups = list(preview_groups(sequence))
+    object_preview = [dict(phase=g['phase'], start=planner.object_pose(g['start']).tolist(),
+                           end=planner.object_pose(g['end']).tolist()) for g in groups]
+    preview_start = dict(scene.start, **scene.teacher.nominal_jaws)
+    corner_from_center = planner.object_pose(scene.start) @ scene.teacher.inv_center
+    attachment = dict(arm=drawing.HOLDERS[0], T_tool0_carton=(
+        planner.inverse_grasp @ scene.teacher.inv_center).tolist())
+    preview_carton = dict(T_world_object=corner_from_center.tolist(), shell_boxes=scene.shell_boxes,
+                          attachment=attachment)
+    plan = dict(schema_version=1, kind='carton_corner_contact', task='carton_corner_contact',
+                scope=args.scope, executable=executable, success=winner['complete'],
+                qualified=winner['complete'], corner_ids=winner['corner_ids'],
+                robot_commands_sent=False, start={j: scene.start[j] for j in NAMES},
+                end=groups[-1]['end'] if groups else {j: scene.start[j] for j in NAMES},
+                model_identity=scene.identity, grasp_binding=scene.binding, speed_percent=args.speed_percent,
+                recipe_sha256=drawing.sha256_file(args.recipe), tool_profile=tool, limits=scene.limits,
+                proof=dict(winner, reference_sha256=scene.reference_sha256),
+                probe_settings=recipe['probe'], corner_order=winner['requested_order'], recipe_corner_order=recipe['corner_order'],
+                corner_tolerance_m=recipe['corner_tolerance_m'], sequence=sequence,
+                duration_s=winner['nominal_duration_s'],
+                reason=None if winner['complete'] else
+                'No complete controller-checked route in the search budget. See the pose and corner rejections.',
+                preview=dict(start=preview_start, robot_description=preview_model(scene, out),
+                             carton=preview_carton, duration_s=winner['nominal_duration_s'], carton_poses=object_preview))
+    write_artifact(out / 'benchmark.json', dict(
+        schema_version=1, recipe_sha256=plan['recipe_sha256'], reference_sha256=scene.reference_sha256,
+        bounds=scene.limits, corner_order=winner['requested_order'], selected=winner['mode'],
+        routes=[proof for proof, _ in results],
+    ))
+    write_artifact(out / 'plan.json', plan)
+    if render:
+        write_viewer(out / 'viewer.html', plan, scene)
+    print(f'{winner["mode"]}: {len(winner["corner_ids"])}/{len(winner["requested_order"])} corners,'
+          f" upright_return={winner['upright_return']}, executable={executable}", flush=True)
+
+
+if __name__ == '__main__':
+    main()

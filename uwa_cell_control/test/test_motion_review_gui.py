@@ -16,7 +16,7 @@ import pytest
 from PySide6 import QtCore, QtGui, QtWidgets
 from motion_review_view import Timeline, Track
 from ur_power_gui import Window
-from uwa_cell_tasks.motion_review import ReviewStore, START_PERCENT
+from uwa_cell_tasks.motion_review import CORNER_TASK, DRAWING_TASK, ReviewStore, START_PERCENT, TASK
 
 
 def track(name, distance, seconds):
@@ -114,9 +114,8 @@ def test_mock_contact_photo_decision_and_quit(tmp_path, monkeypatch):
             window.finish_quit()
 
 
-def test_drawing_controls_apply_speed_and_trust_to_the_selected_task(tmp_path):
-    from uwa_cell_tasks.motion_review import DRAWING_TASK, TASK
-
+@pytest.mark.parametrize('task', [DRAWING_TASK, CORNER_TASK])
+def test_carton_continuation_controls_apply_speed_and_trust_to_the_selected_task(tmp_path, task):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = Window(review_mock=tmp_path)
     window.show()
@@ -134,9 +133,9 @@ def test_drawing_controls_apply_speed_and_trust_to_the_selected_task(tmp_path):
         wait(lambda: panel.status is not None)
         panel.speed.setValue(120)
         assert panel.save_speed.isEnabled()
-        panel.task.setCurrentIndex(panel.task.findData(DRAWING_TASK))
+        panel.task.setCurrentIndex(panel.task.findData(task))
         assert not panel.save_speed.isEnabled()
-        wait(lambda: panel.status['settings']['task'] == DRAWING_TASK)
+        wait(lambda: panel.status['settings']['task'] == task)
         panel.speed.setValue(150)
         panel.save_speed.click()
         wait(lambda: panel.status['settings']['speed_percent'] == 50.)
@@ -145,6 +144,12 @@ def test_drawing_controls_apply_speed_and_trust_to_the_selected_task(tmp_path):
         wait(lambda: panel.status['settings']['trust'] == 100)
         assert store.status(TASK)['settings']['speed_percent'] == START_PERCENT
         assert store.status(TASK)['settings']['trust'] == 0
+        if task == CORNER_TASK:
+            assert 'Probe feed up to 5 mm/s' in panel.series.text()
+            older = panel.status.copy()
+            older['settings'] = {key: value for key, value in older['settings'].items() if key != 'speed_scope'}
+            panel.render_status(older)
+            assert not panel.speed.isEnabled() and not panel.save_trust.isEnabled()
         panel.task.setCurrentIndex(panel.task.findData(TASK))
         wait(lambda: panel.status['settings']['task'] == TASK)
         assert panel.speed.value() == 100

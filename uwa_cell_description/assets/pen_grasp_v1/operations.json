@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "asset_id": "pen_grasp_v1",
+  "name": "Pen with holder adapter",
+  "description": "Round marking tip on the pen holder used by the UWA cell.",
+  "geometry_note": "Existing adapter CAD and a nominal tip reference. Resolve the actual mounted feature frame for planning.",
+  "sources": [
+    "uwa_cell_description/assets/pen_grasp_v1/manifest.json",
+    "uwa_cell_description/assets/pen_grasp_v1/adapter-1.stl",
+    "uwa_cell_description/assets/pen_grasp_v1/adapter-2.stl",
+    "config/pen_programs/pen-left-rear-v1.json"
+  ],
+  "operations": {
+    "draw": {
+      "label": "Draw on a surface",
+      "feature": "pen_tip",
+      "basis": "Operator description, 2026-12-04",
+      "freedoms": [
+        {"id": "roll", "label": "Roll about the pen axis", "kind": "rotation", "frame": "feature", "axis": "z", "range": "periodic", "selection": "waypoint"},
+        {"id": "tilt_x", "label": "Tilt about surface tangent X", "kind": "rotation", "frame": "task", "axis": "x", "range": null, "selection": "waypoint"},
+        {"id": "tilt_y", "label": "Tilt about surface tangent Y", "kind": "rotation", "frame": "task", "axis": "y", "range": null, "selection": "waypoint"}
+      ]
+    }
+  }
+}

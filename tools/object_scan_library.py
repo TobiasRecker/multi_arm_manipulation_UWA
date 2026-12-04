@@ -13,6 +13,7 @@ from threading import Thread
 from uuid import uuid4
 
 from carton_asset import catalog_entry
+from tool_operations_catalog import catalog_entries as tool_catalog_entries
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,7 +206,8 @@ class Scans:
 
     def assets(self):
         assets = [data['asset'] for data in self._sessions() if data['asset'] is not None]
-        return [catalog_entry(), *sorted(assets, key=lambda asset: asset['updated_at'], reverse=True)]
+        return [catalog_entry(), *tool_catalog_entries(),
+                *sorted(assets, key=lambda asset: asset['updated_at'], reverse=True)]
 
     @staticmethod
     def presentation(data):

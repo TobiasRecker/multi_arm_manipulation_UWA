@@ -1,0 +1,79 @@
+# Acht Ecken des gehaltenen Kartons
+
+**UWA Robot Power → Program library → Touch eight corners of held carton**
+plant die acht Eckbereiche aus dem bestätigten Wiegehub oder dem bestätigten
+Ende des letzten Zeichendurchlaufs. **Plan corners** verwendet die aktuelle
+Vierarmstellung und den virtuellen Stift. **Plan from archived grasp** nutzt die
+archivierte Wiederholung. Links hinten führt das Werkzeug. Der freie linke
+Vorderarm bleibt in seiner nachgewiesenen Stellung.
+
+Die acht Ziel-IDs und ihre Reihenfolge stehen im
+[Rezept](../config/carton_programs/carton-corners-v1.json). In der aufrechten
+Ausgangslage ist die linke Seite `y_max`. Bis zu 10 mm Abstand von der
+jeweiligen Ecke sind als Treffer zulässig. Die benachbarten Flächen können in
+dieser Kugel als Kontaktstelle dienen. Der Planer verbindet die geprüften
+Such- und Rückzugswege über freie Bewegung und koordinierte Präsentationen.
+Der Posevergleich verwendet dieselben Ecken und Limits für die archivierten
+Präsentationen bis 180° und die Suche mit variierten Posen.
+
+## Offline wiederholen
+
+```bash
+cell=src/multi_arm_manipulation_UWA
+source "$cell/scripts/env.bash"
+export PYTHONPATH="$cell/uwa_cell_motion:$cell/uwa_cell_tasks:$PYTHONPATH"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python3 "$cell/tools/plan_carton_corners.py" \
+    --output setup/tasks/carton-corners-offline
+```
+
+Die Ausgabe enthält Controllergruppen, Status jedes Prüfpfads,
+Grenzwerte, Sollzeit, Planungsaufwand und geprüfte Modellabstände.
+`benchmark.json` führt auch unvollständige Routen mit ihrem erreichten
+Präfix. Nur eine vollständige Rückkehr erlaubt einen gültigen Vergleich
+der Gesamtdauer. Die Modellvorschau zeigt die ausgeführte Controllerfolge
+bis zum maximal geprüften Suchweg. Physische Messzeiten fallen zusätzlich an.
+
+## Erster Kontaktpilot
+
+**Review first corner** bereitet genau eine erreichbare linke Ecke vor.
+Den durchgehend gehaltenen Karton, beide leeren linken Greifer und den
+geschlossenen Greifer links hinten bestätigen. Die Freigabe zeigt die
+aktuelle OAK4-Aufnahme sowie Anfahrt, begrenzten Suchweg und Rückzug.
+Der reale Lauf verwendet ein eigenes Trust- und Transporttempo in
+**Motion review → Task settings**. Der eingestellte Startwert entspricht
+0,1 rad/s und 83,33 mm/s. Die Zustellung verwendet höchstens 5 mm/s.
+
+Die Datei `setup/skill_library/carton-closed-gripper-contact.json` ist für
+die vermessene physische Geometrie des vorhandenen Greifers und Kartons
+vorgesehen. Die Koordinaten sind in Metern. Sie enthält folgende Felder.
+
+| Feld | Messbezug |
+|---|---|
+| `schema_version`, `kind`, `arm` | `1`, `closed_gripper`, `left_rear` |
+| `contact_link` | `left_rear_robotiq_85_left_finger_tip_link` oder die entsprechende rechte Fingerspitze |
+| `tool0_point_m`, `tool_uncertainty_m` | Vermessener Kontaktpunkt im Werkzeugrahmen und obere Unsicherheit |
+| `jaw_rad`, `closed_position_raw` | Geschlossene Robotiq-Stellung im Modell und zugehöriger gemessener Registerwert `POS` |
+| `measurement_reference` | Verweis auf den Messbeleg der physischen Geometrie |
+| `corners` | Objekt mit Eck-ID und je `centered_carton_m` für die Lage im zentrierten Kartonrahmen und `uncertainty_m` für deren obere Unsicherheit |
+
+Für den Pilot reicht eine vermessene linke Ecke. Der Planer prüft, ob
+Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen. Die
+Zustellung beginnt mit 5 mm Abstand und besteht aus Teilstrecken bis
+0,5 mm. Jeder mögliche Rückweg ist vorab geprüft. **Motion Review**
+bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.
+
+Am Vorpunkt werden die drei UR-Kraftsignale tariert. Die beiden rechten
+Arme bleiben während der Suche an ihrer geprüften Haltepose. Nach jedem
+Schritt erfasst der N100 ein endliches Kraftfenster. Der Arbeitsarm und
+die vorzeichenrichtig addierten Halterkräfte werden auf dieselbe Achse
+projiziert. Ab 4 N auf einem Kanal endet der Vorschub. Die Bestätigung
+braucht ein gleichgerichtet ausgewertetes Gegenkraftsignal aus dem
+anderen Kanal und einen möglichen Kontakt innerhalb der 10 mm.
+
+Die Versuchsausgabe enthält Ergebnis, Suchweg, räumliches Trefferintervall
+und den bestätigten Rückzug. Die Kraftspur legt Einzelwerte, Zeitstempel,
+Kraftprojektionen und unvollständige Messfenster offen. Bei unklarem
+Kontakt oder erschöpftem Suchweg erfolgt der bereits geprüfte Rückweg
+aus passender Iststellung. Ein unbestätigter Controllerzustand beendet
+die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-am-real-gehaltenen-karton-antasten)

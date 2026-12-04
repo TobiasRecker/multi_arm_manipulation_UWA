@@ -34,8 +34,9 @@ def validate_request(options):
 def latest_cell_run(runs):
     """A newer possible carton movement invalidates the old starting evidence."""
     latest = None
+    conditional_motion = {PROGRAM, 'carton-corners-v1'}
     cell_programs = {'carton-supported-v1', 'return-to-home-v1',
-                     'multi-camera-calibration-capture-v1', PROGRAM}
+                     'multi-camera-calibration-capture-v1', *conditional_motion}
     for path in runs.glob('*/run.json'):
         if not RUN_ID.fullmatch(path.parent.name):
             continue
@@ -43,7 +44,7 @@ def latest_cell_run(runs):
             run = load_json(path)
             if run['program'] not in cell_programs or run['mode'] not in ('live', 'setup'):
                 continue
-            if run['program'] == PROGRAM and not (path.parent / 'motion-may-have-run').exists():
+            if run['program'] in conditional_motion and not (path.parent / 'motion-may-have-run').exists():
                 continue
             started = datetime.fromisoformat(run['started_at']).timestamp()
             if latest is None or started > latest[0]:

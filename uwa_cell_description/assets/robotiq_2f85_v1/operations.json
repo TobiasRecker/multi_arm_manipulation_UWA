@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "asset_id": "robotiq_2f85_v1",
+  "name": "Robotiq 2F-85",
+  "description": "Parallel-jaw gripper with an articulated finger model for the UWA cell.",
+  "geometry_note": "Use the installed mount, actual fingers and jaw state when locating a gripper feature.",
+  "sources": [
+    "uwa_cell_description/urdf/robotiq_tools.xacro",
+    "uwa_cell_description/urdf/robotiq_2f_85.xacro",
+    "uwa_cell_description/meshes/collision/2f_85/robotiq_base.stl",
+    "uwa_cell_description/meshes/collision/2f_85/left_finger.stl",
+    "uwa_cell_description/meshes/collision/2f_85/left_finger_tip.stl",
+    "uwa_cell_description/meshes/collision/2f_85/left_inner_knuckle.stl",
+    "uwa_cell_description/meshes/collision/2f_85/left_knuckle.stl",
+    "uwa_cell_description/meshes/collision/2f_85/right_finger.stl",
+    "uwa_cell_description/meshes/collision/2f_85/right_finger_tip.stl",
+    "uwa_cell_description/meshes/collision/2f_85/right_inner_knuckle.stl",
+    "uwa_cell_description/meshes/collision/2f_85/right_knuckle.stl"
+  ],
+  "operations": {
+    "acquire_grasp": {
+      "label": "Acquire a grasp",
+      "feature": "grasp_center",
+      "basis": "Operator description, 2026-12-04",
+      "freedoms": [
+        {"id": "grasp_slide", "label": "Shift grasp along task Z", "kind": "translation", "frame": "task", "axis": "z", "range": null, "selection": "acquisition"}
+      ]
+    }
+  }
+}

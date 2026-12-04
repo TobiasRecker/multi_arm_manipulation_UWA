@@ -1,5 +1,98 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Aufgabenspezifische Werkzeugfreiheiten, 04.12.2026
+
+- Die Asset Library führt den Stift mit Adapter und den Robotiq 2F-85
+  mit Operationsprofilen und versionierten CAD-/Montagequellen. Freie
+  Rollwinkel, begrenzte Achsen und offene Grenzen sind je Operation
+  sichtbar. Beim Stift sind die Kippgrenzen, beim Robotiq die
+  Griffverschiebung auftragsbezogen zu erfragen.
+- Die gemeinsame Auflösung verbindet Werkzeugeigenschaften und
+  bestätigte Aufgabengrenzen. Sie erzeugt konkrete Rückfragen oder
+  kartesische Zielalternativen für das vorhandene IK-Format. Die
+  Offline-Folgensuche verbindet geprüfte Phasenvarianten einschließlich
+  Start und Ende nach Controllerzeiten.
+- Replay des Auswahlkerns auf zwei bereits geprüften Kartonvarianten
+  liefert 631,113 s über acht Eckphasen. Der Holzrahmen-Replay bestätigt
+  die 26 gespeicherten Phasen samt Werkstück- und Greiferanschlüssen bei
+  49,096 s. Das Ergebnis bindet die Hashes der Offline-Ausgangsdaten.
+  [Nachweis](../../setup/tasks/tool-operation-freedoms-20261204/replay.json)
+- Die neuen Bausteine sind für neue Aufgabenadapter verfügbar. Die
+  bestehenden Programme verwenden weiterhin ihre bisher gebundene
+  Bahnwahl. Bohrer und Keilmarker sind dokumentierte Anwendungsbeispiele
+  für weitere Werkzeugprofile. [Schnittstellen](docs/tool_operation_freedoms.md)
+
+## Acht Ecken des gehaltenen Kartons, 03.12.2026
+
+- **Touch eight corners of held carton** bindet denselben gehaltenen
+  Karton wie der Zeichenablauf. Neue Eckziele und ihre Reihenfolge liegen
+  im Rezept. Die ersten vier liegen im Kartonframe an `y_max`, die
+  weiteren an `y_min`. Nutzergrenze 10 mm räumliche Eckabweichung.
+- Zwei archivierte Einzelpfade sind mit virtuellem Stift vollständig
+  geprüft. Ein Tausch der ersten beiden IDs im Rezept wählt
+  `x_min_y_max_z_max` als neuen ersten Kontakt. Die nominelle Einzelbahn
+  liegt bei 41,683 s gegenüber 127,443 s für die andere Ecke.
+  [Erstes Ziel](../../setup/tasks/carton-corners-20261203/first-virtual/benchmark.json)
+  · [Geändertes Rezept](../../setup/tasks/carton-corners-20261203/reordered/benchmark.json)
+- Die Archivroute über die 180°-Präsentation bestand mit acht Ecken und
+  identischer Vierarm-Endhaltung. 1.117,927 s Sollzeit, 69,595 mm minimaler
+  Nachbarabstand. Die unabhängige Dateiprüfung bestätigte 224
+  Controllergruppen einschließlich 96 Zustell-/Rückzugspaare.
+  [Archivvergleich](../../setup/tasks/carton-corners-20261203/offline-qualified/benchmark.json)
+- Die Variante mit Zwischenpräsentationen bestand mit gleicher
+  Eckreihenfolge, gleichem Start und identischer Vierarm-Endhaltung.
+  631,113 s Sollzeit, 43,55 % kürzer, bei 63,112 mm kleinstem
+  Nachbarabstand. Erste abgewandte Ecke nach 75° Drehung um die Hochachse,
+  danach eine gekippte Zwischenstellung. Die letzten beiden Ecken
+  verwenden die vorhandene 180°-Präsentation.
+  [Vorschau](../../setup/tasks/carton-corners-20261203/pose-search/viewer.html)
+  · [Prüfwerte](../../setup/tasks/carton-corners-20261203/pose-search/benchmark.json)
+- Realpilot auf eine linke Ecke begrenzt. Der N100-Aufgabenadapter wertet
+  endliche 20-Hz-RTDE-Fenster des Arbeitsarms und beider Halter bei
+  festgehaltenem Karton aus. 4 N gemessene Änderung beenden die Suche.
+  Der Treffer braucht das unabhängige Gegenkraftsignal und die
+  Lagezuordnung. Jeder Zustellschritt und Rückweg ist Teil des
+  Controllerpakets und der Freigabe.
+- Für echte Kontakte fehlen das vermessene Greifer-/Eckprofil und die
+  Umschaltung des aktiven N100-Review-Einstiegs. Die automatische
+  Freigabeprüfung hat den Umschaltversuch mangels eigener Freigabe für
+  die aktive Robot Runtime abgelehnt. Die
+  [Bedienung](docs/carton_corner_contact.md) beschreibt die Profilfelder
+  und den Ablauf der Einzelkontaktfreigabe.
+
+## Geprüfter Offline-Vergleich von Kartonbahn und IK-Raster, 03.12.2026
+
+- Bei den 26 Phasen der Wiederholung liefert die gespeicherte Folge 412,9 s,
+  dieselbe Geometrie mit neu getakteten Übergängen 324,5 s und die schnellste
+  geprüfte Alternative bei fester Kartonpose 264,6 s. Die beste geprüfte
+  Posevariation verschiebt die Unterseitenpose 30 mm in Welt−Y und benötigt
+  292,5 s. Die geometrischen Haltegriffe, die Grenzprofile und die globalen
+  Anfangs-/Endgelenkstellungen sind jeweils gebunden.
+- Die feste Variante hält den negativen Ellenbogenzweig durchgehend. Die
+  Arbeitsphasen der Gegenseite verwenden Handgelenk 3 mit +2π zur
+  Archivdarstellung und erlauben so kürzere Verbindungen. Die Offline-Prüfung
+  rechnet mit der tatsächlich interpolierten Controllerbahn.
+- Adaptives IK-Raster in allen 15 Kartonphasen auf titanpc geprüft. 1.280 auf
+  895 IK-Anfragen und 8.720 auf 8.419 Controllerprüfpunkte. Beim Holzrahmen
+  sank die IK-Aufrufzahl beim Tragen von 48 auf 20 und beim axialen Vorschub
+  von 18 auf 8 bei bestandener jeweiliger Modellprüfung. Die Werkzeuge
+  laufen als getrennte Offline-Vergleiche. [Nachweise und Bedienung](../../work/carton-interaction-benchmark-20261203.md)
+
+## Objektbezogene Interaktionspose und adaptive IK, 03.12.2026
+
+- Realer Trockenlauf `8e5c3d65`: 501,9 s vom ersten Bewegungsstart bis zur
+  letzten beendeten Phase. Vier Präsentations-/Rückfahrten nehmen 305,7 s
+  ein, mit zwei großen Ellenbogenwechseln links hinten auf dem Hinweg.
+  Dieselben vier Phasen beanspruchen nominell 304,1 von 412,9 s und 76 %
+  der Geometrieprüfpunkte im offline geprüften Wiederholungsplan.
+- Modellversuch an den unveränderten Arbeitslagen: Zwei alternative
+  Ellenbogenstellungen bestanden je 198 Prüfstellen der Unterseitenarbeit.
+  Die direkt verbundenen Übergänge kollidierten im Modell. Weiterer
+  Vergleich für das Toolkit: alternative Gesamtfolge bei festen Posen,
+  dann freie Werkstückpose, jeweils mit gleich gebundenem Tempo und
+  vollständiger Controllerprüfung. Adaptives IK-Raster separat messen.
+  [Befund, Methodik und Literatur](../../work/carton-interaction-planning-20261203.md)
+
 ## Wiederholung mit weiterhin gehaltenem Karton, 03.12.2026
 
 - **Carton is still held** erscheint nach einem bestätigten Abschluss mit

@@ -587,6 +587,9 @@ resolution on each axis. [Camera setup and layout history](docs/oak_overview.md)
 The Gazebo carton harness supports force-triggered contact search at a held
 workpiece. [Skill recipe, operating instructions and measured comparison](docs/seek_contact.md)
 
+The Program Library's **Touch eight corners of held carton** uses the
+approach, bounded seek and retreat pattern for eight workpiece-relative
+targets and a one-corner hardware pilot. [Corner recipe and pilot setup](docs/carton_corner_contact.md)
 
 [Real carton commissioning preparation](docs/carton_hardware_commissioning.md)
 now includes shared ROS Robotiq services/actions, native observations and two

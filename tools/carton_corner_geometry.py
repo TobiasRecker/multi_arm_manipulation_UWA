@@ -1,0 +1,271 @@
+"""Held-carton geometry and object-relative corner approaches for offline planning."""
+
+from itertools import combinations, product
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+import yaml
+
+import plan_carton_drawing_1to1 as drawing
+from return_home_model import model_identity
+from uwa_cell_control.scan_separation import Geometry, corners
+from uwa_cell_motion.motion_envelope import MotionEnvelope
+
+HERE = drawing.REPO
+CORNERS = {
+    '_'.join(f'{axis}_{side}' for axis, side in zip('xyz', sides)): np.array([
+        1. if side == 'max' else -1. for side in sides
+    ]) for sides in product(('min', 'max'), repeat=3)
+}
+TASK = 'carton_corner_contact'
+PHYSICAL_LINKS = tuple(f'{drawing.WORKER}_robotiq_85_{side}_finger_tip_link'
+                       for side in ('left', 'right'))
+
+
+def _vector(value, size=3):
+    array = np.asarray(value, dtype=float)
+    if array.shape != (size,) or not np.isfinite(array).all():
+        raise ValueError(f'Expected a finite {size}-component vector')
+    return array
+
+
+def read_recipe(path):
+    recipe = json.loads(Path(path).read_bytes())
+    if recipe['schema_version'] != 1 or recipe['worker'] != drawing.WORKER:
+        raise ValueError('Unsupported carton-corner recipe or working arm')
+    order = recipe['corner_order']
+    if len(order) != 8 or set(order) != set(CORNERS):
+        raise ValueError('A recipe must name the eight distinct carton corners')
+    if not all('_y_max_' in corner for corner in order[:4]):
+        raise ValueError('The left-side corners must precede the far-side corners')
+    probe = recipe['probe']
+    bounds = {'clearance_m': .005, 'maximum_travel_m': .008, 'maximum_depth_m': .003,
+              'maximum_step_m': .0005, 'maximum_speed_m_s': .005}
+    for name, cap in bounds.items():
+        if not 0 < probe[name] <= cap:
+            raise ValueError(f'{name} exceeds the corner pilot profile')
+    if probe['maximum_travel_m'] <= probe['clearance_m'] or probe['threshold_n'] != 4.:
+        raise ValueError('Probe must cover the nominal surface using the 4 N pilot threshold')
+    if recipe['corner_tolerance_m'] != .01:
+        raise ValueError('The reviewed corner tolerance is 10 mm')
+    return recipe
+
+
+def read_tool(path):
+    if path is None:
+        return dict(kind='virtual_pen', tool0_point_m=[0., 0., drawing.PEN_LENGTH_M])
+    path = Path(path)
+    data = json.loads(path.read_bytes())
+    if (data.get('schema_version') != 1 or data.get('kind') != 'closed_gripper'
+            or data.get('arm') != drawing.WORKER or data.get('contact_link') not in PHYSICAL_LINKS
+            or not str(data.get('measurement_reference', '')).strip()):
+        raise ValueError('A measured closed-gripper contact profile is required')
+    if type(data.get('closed_position_raw')) is not int or not 240 <= data['closed_position_raw'] <= 255:
+        raise ValueError('Record the measured closed Robotiq POS value in [240, 255]')
+    point = _vector(data['tool0_point_m'])
+    if not np.isfinite(data['jaw_rad']) or not .65 <= data['jaw_rad'] <= .83:
+        raise ValueError('Measured closed jaw position is outside its supported range')
+    if not 0 < data['tool_uncertainty_m'] <= .003 or not .01 < np.linalg.norm(point) < .3:
+        raise ValueError('Invalid physical contact point or uncertainty')
+    localized = data['corners']
+    if not localized or not set(localized) <= set(CORNERS):
+        raise ValueError('Measured local corner positions are required for a physical probe')
+    for corner in localized.values():
+        _vector(corner['centered_carton_m'])
+        if not 0 < corner['uncertainty_m'] <= .003:
+            raise ValueError('Physical corner uncertainty must be in (0, 3] mm')
+    return dict(data, sha256=drawing.sha256_file(path))
+
+
+def load_reference(directory):
+    path = Path(directory) / 'hardware_0p1/proof.json'
+    proof = json.loads(path.read_bytes())
+    if (proof.get('success') is not True or proof.get('executable') is not False
+            or proof.get('robot_commands_sent') is not False):
+        raise ValueError('Expected an offline qualified drawing reference')
+    records = {}
+    for name in ('approach_y_max', 'approach_z_min', 'approach_y_min',
+                 'present_z_min', 'present_y_min', 'return_box'):
+        source = path.with_name(name + '.json')
+        if drawing.sha256_file(source) != proof['controller_files'][name]:
+            raise ValueError(f'{name}: drawing reference controller file changed')
+        records[name] = json.loads(source.read_bytes())
+    return proof, records, drawing.sha256_file(path)
+
+
+def _load_collision(description, problem, directory):
+    model = drawing.CollisionModel(description, directory)
+    for pair in ET.parse(problem.directory / 'moveit/robot.srdf').findall('disable_collisions'):
+        model.scene.allowed_collision_matrix.set_entry(pair.get('link1'), pair.get('link2'), True)
+    return model
+
+
+def _closed_scene(teacher, tool, directory):
+    problem = teacher.problem
+    original = ET.fromstring(problem.original_description)
+    derived = ET.fromstring(teacher.held_model.description)
+    for node in list(derived):
+        if (node.get('name') or '').startswith('pen_task_'):
+            derived.remove(node)
+        elif node.tag == 'link' and node.get('name').startswith(drawing.WORKER + '_robotiq_85_'):
+            for collision in node.findall('collision'):
+                node.remove(collision)
+            name = node.get('name')
+            node.extend(original.find(f"link[@name='{name}']").findall('collision'))
+    closed = _load_collision(ET.tostring(derived, encoding='unicode'), problem, directory)
+    closed.bounds.update({'air_demo_' + axis + '_joint': (-10., 10.) for axis in ('x', 'y', 'z')})
+    for holder in drawing.HOLDERS:
+        for side in ('left', 'right'):
+            closed.scene.allowed_collision_matrix.set_entry(
+                'air_demo_carton', f'{holder}_robotiq_85_{side}_finger_tip_link', True)
+    teacher.held_model = closed
+    geometry = Geometry(problem.original_description, problem.names)
+    bodies = [body for body in geometry.bodies[drawing.WORKER] if body.link == tool['contact_link']]
+    if not bodies:
+        raise ValueError('Measured closed-gripper feature is absent from the collision geometry')
+    teacher.nominal_jaws[problem.names[drawing.WORKER][6]] = float(tool['jaw_rad'])
+    # A registration can select a small surface patch but cannot invent a remote tip.
+    frames = geometry.fk.frames(teacher.nominal_jaws)
+    tool_frame = frames[drawing.WORKER + '_tool0']
+    cloud = np.concatenate([body.world_visual(frames) for body in bodies])
+    tool_cloud = (cloud - tool_frame[:3, 3]) @ tool_frame[:3, :3]
+    if np.linalg.norm(tool_cloud - tool['tool0_point_m'], axis=1).min() > .015:
+        raise ValueError('Measured contact point is not near the selected closed finger geometry')
+    return tool_cloud
+
+
+def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=None, repeat=None):
+    proof, archived, reference_sha256 = load_reference(reference)
+    cfg_dir = HERE / 'uwa_cell_motion/config'
+    task_cfg = yaml.safe_load((HERE / 'uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml').read_text())
+    problem = drawing.lightweight_hardware_problem(
+        output / 'model', drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml'),
+        HERE / 'config/hardware_inventory.yaml')
+    identity = model_identity(problem)
+    if snapshot is not None:
+        data = json.loads(snapshot.read_bytes())
+        if data.get('snapshot', data).get('model_identity') != identity:
+            raise ValueError('Snapshot and local cell model differ')
+    obstacles = drawing.right_table_mount_obstacles(problem.original_description)
+    problem.description = drawing.append_obstacle_boxes(problem.description, obstacles, inertial=False)
+    problem.original_description = drawing.append_obstacle_boxes(
+        problem.original_description, obstacles, inertial=False)
+    problem.spheres = drawing.SphereModel(problem.description, problem.names, problem.cfg['sphere_spacing_m'])
+    problem.chains = {arm: drawing.Chain(problem.original_description, 'world', arm + '_tool0')
+                      for arm in drawing.ROBOT_IDS}
+    problem.collision = _load_collision(problem.description, problem, output / 'environment')
+    asset = HERE / 'uwa_cell_description/assets/carton_avocado_v1'
+    measure = json.loads((asset / 'physical_dimensions.json').read_bytes())
+    manifest = json.loads((asset / 'asset.json').read_bytes())
+    outer = np.array([measure['length_m'], max(measure['width_range_m']), max(measure['rim_height_range_m'])])
+    dims = outer.copy()
+    dims[1] = np.mean(measure['width_range_m'])
+    shapes = drawing.carton_shapes(
+        dict(mesh_file=asset / manifest['visual_mesh'], manifest=manifest), output / 'carton-shapes',
+        task_cfg['wall_thickness_m'], dimensions_m=outer.tolist(),
+        origin_offset_m=(0., (dims[1] - outer[1]) / 2, 0.))
+    triangles = np.vstack([np.array(s['vertices'])[s['triangles']] for s in shapes]) - dims / 2
+    shell_boxes = [dict(lo=np.min(s['vertices'], axis=0).tolist(),
+                        hi=np.max(s['vertices'], axis=0).tolist()) for s in shapes]
+    held = drawing.build_held_fcl_model(problem, shapes, obstacles, output / 'held', physical=True)
+    bound = drawing.load_bound_held_run(
+        lift, problem, snapshot_file=snapshot, repeat_from=repeat, dimensions=dims) if lift else None
+    if bound:
+        start = bound['start_q']
+        center = bound['T_world_held_corner'].copy()
+        center[:3, 3] += center[:3, :3] @ (dims / 2)
+        offsets = (bound['grasp_offsets'] if repeat else
+                   {arm: np.linalg.solve(center, problem.chains[arm].forward(start))
+                    for arm in drawing.HOLDERS})
+        if repeat:
+            center = problem.chains[drawing.HOLDERS[0]].forward(start) @ np.linalg.inv(offsets[drawing.HOLDERS[0]])
+        jaws = bound['nominal_jaws']
+        binding = bound['metadata']
+    else:
+        start = archived['approach_y_max']['start']
+        offsets = {arm: np.asarray(raw) for arm, raw in proof['grasp_offsets'].items()}
+        center = problem.chains[drawing.HOLDERS[0]].forward(start) @ np.linalg.inv(offsets[drawing.HOLDERS[0]])
+        binding = proof['bound_held_run']
+        lift_proof = Path(binding['run_dir']) / 'plan/weigh-plan/proof.json'
+        if drawing.sha256_file(lift_proof) != binding['weigh_proof_sha256']:
+            raise ValueError('Archived weigh-lift proof changed')
+        jaws = json.loads(lift_proof.read_bytes())['nominal_contact_joints']
+    teacher = drawing.Measured1to1Teacher(
+        problem, held, dims, triangles, center, start,
+        {arm: np.eye(4) for arm in drawing.ROBOT_IDS}, offsets, [], jaws, held_above_table=True)
+    teacher.speed_percent = speed_percent
+    tool_cloud = _closed_scene(teacher, tool, output / 'closed-held') if tool['kind'] == 'closed_gripper' else None
+    if tool_cloud is not None:
+        for corner, measurement in tool['corners'].items():
+            if np.linalg.norm(np.asarray(measurement['centered_carton_m']) - CORNERS[corner] * dims / 2) > .01:
+                raise ValueError(f'{corner}: measured point is outside the supported asset corner')
+    limits = drawing.drawing_limits(speed_percent)
+    envelope = drawing.drawing_envelope(problem, drawing.ROBOT_IDS, speed_percent)
+    return SimpleNamespace(teacher=teacher, proof=proof, archived=archived, reference_sha256=reference_sha256,
+                           start=start, center=center, outer=outer, limits=limits, envelope=envelope,
+                           tool=tool, tool_cloud=tool_cloud, identity=identity, binding=binding, bound=bound,
+                           shell_boxes=shell_boxes)
+
+
+def approach_directions(signs):
+    """Use incident face normals and their diagonals, without world-frame assumptions."""
+    for size in (1, 2, 3):
+        for axes in combinations(range(3), size):
+            axis = np.zeros(3)
+            axis[list(axes)] = signs[list(axes)]
+            yield axis / np.linalg.norm(axis)
+
+
+def approach_rotation(inward, roll):
+    helper = np.eye(3)[np.argmin(np.abs(inward))]
+    x = np.cross(helper, inward)
+    x /= np.linalg.norm(x)
+    base = np.column_stack((x, np.cross(inward, x), inward))
+    return base @ Rotation.from_rotvec(np.array([0., 0., roll])).as_matrix()
+
+
+def point_for_tool(rotation, point, offset):
+    pose = np.eye(4)
+    pose[:3, :3] = rotation
+    pose[:3, 3] = point - rotation @ offset
+    return pose
+
+
+def first_surface(triangles, corner, outward):
+    # A short ray is sufficient near a vertex and avoids opposite walls.
+    origin = corner + .025 * outward
+    ray = -outward
+    a = triangles[:, 0]
+    edges = triangles[:, 1:] - a[:, None]
+    cross = np.cross(ray, edges[:, 1])
+    det = np.einsum('ij,ij->i', edges[:, 0], cross)
+    live = np.abs(det) > 1e-12
+    inverse = np.divide(1., det, out=np.zeros_like(det), where=live)
+    d = origin - a
+    u = inverse * np.einsum('ij,ij->i', d, cross)
+    q = np.cross(d, edges[:, 0])
+    v = inverse * (q @ ray)
+    t = inverse * np.einsum('ij,ij->i', edges[:, 1], q)
+    hits = t[live & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t >= 0)]
+    if not len(hits) or hits.min() > .035:
+        return None
+    return origin + hits.min() * ray
+
+
+def overlap_radius(cloud, half, corner):
+    """Conservative maximum distance for an AABB overlap with the carton envelope."""
+    lo, hi = np.maximum(cloud.min(axis=0), -half), np.minimum(cloud.max(axis=0), half)
+    if np.any(lo > hi):
+        return None
+    return float(np.linalg.norm(corners((hi - lo) / 2) + (lo + hi) / 2 - corner, axis=1).max())
+
+
+def probe_envelope(scene, speed):
+    point = scene.tool['tool0_point_m']
+    return MotionEnvelope(scene.teacher.problem.original_description,
+                          {drawing.WORKER: [dict(frame=drawing.WORKER + '_tool0', offset_m=point)]},
+                          scene.limits['joint_rad_s'], min(scene.limits['tcp_m_s'], speed))

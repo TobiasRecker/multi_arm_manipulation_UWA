@@ -75,3 +75,28 @@ früher aus. Messergebnisse, Modellgrenzen und Quelldaten stehen im
 [Laufbericht](../../../setup/tasks/seek_contact_20261123/report/report.md).
 Den Vergleich kann man mit `tools/compare_seek_contact.py NOMINELL/run
 VORSTEHEND/run AUSGABE` aus den beiden Laufverzeichnissen neu erzeugen.
+
+## Eine Ecke am real gehaltenen Karton antasten
+
+**Touch eight corners of held carton** nutzt links hinten den geschlossenen,
+leeren Greifer. In der Kontaktphase bleiben die beiden rechten Halter in
+ihrer geprüften Pose. Die Freigabe umfasst alle einzeln geprüften
+Teilstrecken von höchstens 0,5 mm und deren Rückwege.
+
+Der N100 liest die drei nativen RTDE-Kraftsignale bei 20 Hz. Nach 0,1 s
+Setzzeit nimmt er an der Vorposition ein Tarafenster von 1 s auf. Nach
+jedem Schritt folgt ein Messfenster von 0,35 s. Die Kraftauswertung nutzt
+die auf die Zustellrichtung projizierten Änderungen. Dafür vergleicht sie
+die Reaktion des Arbeitsarms mit der vorzeichenrichtig addierten
+Gegenkraft der Halter. Erreicht eine Seite 4 N, endet der Vorschub
+an dieser Stellung. Zur Bestätigung muss auch die andere Seite mindestens 2 N in der
+erwarteten Richtung und mehr als ihre gemessene Streuung liefern.
+
+Der gemessene Kraftanstieg und die geometrische Zuordnung innerhalb
+von 10 mm ergeben gemeinsam den Ecktreffer. Der Pilot protokolliert die
+Kraftfenster an den gemessenen Endstellungen. Für Kraftspitzen zwischen
+zwei Endstellungen sind diese Fenster zeitlich zu grob. Nach einem
+Treffer, einem unklaren Befund oder einem ausgeschöpften Suchweg folgt
+der geprüfte Rückweg, sofern die aktuelle Stellung zum Start des
+Rückwegs passt. Ein Controllerfehler oder eine abweichende Stellung
+beendet den Ablauf an der erreichten Position.

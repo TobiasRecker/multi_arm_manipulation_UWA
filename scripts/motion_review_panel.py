@@ -13,6 +13,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 ROOT = Path(__file__).resolve().parents[1]
 TRUST = ('Unsure · review every path', 'Familiar · auto-approve low risk', 'Confident · auto-approve low and medium risk')
+CORNER_TASK = 'carton_corner_contact'
+OPERATOR_SPEED_NOTES = {
+    'carton_drawing_continuation': 'Drawing settings · High-risk dry runs require explicit Motion Review.',
+    CORNER_TASK: 'Corner settings · Probe feed up to 5 mm/s · Explicit Motion Review required.',
+}
 
 
 def use_host_desktop_libraries():
@@ -142,6 +147,7 @@ class ReviewPanel(QtWidgets.QWidget):
         self.task = QtWidgets.QComboBox()
         self.task.addItem('Supported carton grasp', 'carton_supported_grasp')
         self.task.addItem('Turn and draw held carton', 'carton_drawing_continuation')
+        self.task.addItem('Touch eight corners of held carton', CORNER_TASK)
         self.task.addItem('Pick pen from holder', 'pen_holder_grasp')
         self.task.addItem('Return to Home', 'return_to_home')
         self.task.setAccessibleName('Task for trust and speed settings')
@@ -200,15 +206,17 @@ class ReviewPanel(QtWidgets.QWidget):
                         self.save_speed, self.series_button):
             control.setEnabled(bool(enabled))
         self.task.setEnabled(bool(enabled))
-        trust_current = connected and self.status['settings'].get('task') == self.task.currentData()
+        settings = self.status['settings'] if connected else {}
+        current = self.task.currentData()
+        trust_current = settings.get('task') == current and (
+            current != CORNER_TASK or settings.get('speed_scope') == 'task')
         self.trust.setEnabled(bool(enabled and trust_current))
         self.save_trust.setEnabled(bool(enabled and trust_current))
         self.speed.setEnabled(bool(enabled and trust_current))
         self.save_speed.setEnabled(bool(enabled and trust_current and self.speed_draft is not None))
-        self.series_button.setEnabled(bool(enabled and trust_current
-                                           and self.task.currentData() != 'carton_drawing_continuation'))
         self.area_button.setEnabled(bool((self.active_session or enabled) and not self.revoking))
-        self.series_button.setEnabled(bool(enabled and self.status['area_released']))
+        self.series_button.setEnabled(bool(enabled and trust_current and self.status['area_released']
+                                           and self.task.currentData() not in OPERATOR_SPEED_NOTES))
         self.preview.setEnabled(bool(self.export and self.export['preview'].get('robot_description')
                                      and self.export['preview'].get('start')))
         pending = self.item and self.item.get('status') == 'pending'
@@ -383,8 +391,10 @@ class ReviewPanel(QtWidgets.QWidget):
             self.speed_draft = None
             self.speed_value.setText(speed_text(settings['speed_percent']))
         series = settings.get('series')
-        if settings['task'] == 'carton_drawing_continuation':
-            self.series.setText('Drawing settings · High-risk dry runs require explicit Motion Review.')
+        if settings['task'] == CORNER_TASK and settings.get('speed_scope') != 'task':
+            self.series.setText('Corner settings require the updated N100 Motion Review backend.')
+        elif settings['task'] in OPERATOR_SPEED_NOTES:
+            self.series.setText(OPERATOR_SPEED_NOTES[settings['task']])
         else:
             self.series.setText(f"Test series · {series['name']} · minimum {series['min_percent']:g}%"
                                 if series else 'Agent speed reductions require your consent.')
@@ -451,13 +461,18 @@ class ReviewPanel(QtWidgets.QWidget):
             state = 'AWAITING AUTOMATIC RELEASE'
         self.summary.setText(state + ' · ' + item['summary'])
         arms = ', '.join(arm.replace('_', ' ').capitalize() for arm in item['arms'])
-        clock = f"  ·  {item['duration_s']:.1f} s" if item['stage'] == 'motion' else '  ·  Held in place'
+        corner = item['task'] == CORNER_TASK
+        if corner:
+            clock = f"  ·  {item['duration_s']:.1f} s nominal · One corner"
+        else:
+            clock = f"  ·  {item['duration_s']:.1f} s" if item['stage'] == 'motion' else '  ·  Held in place'
         cap = speed_text(item['speed_percent'])
         if 'joint_limit_rad_s' in item:
             cap = f"{2.5 * item['speed_percent']:.4g} mm/s TCP  ·  {item['joint_limit_rad_s']:.4g} rad/s per joint"
         self.details.setText(f"{item['risk'].upper()} risk  ·  {item['reason']}\n{arms}{clock}\n"
                              f"Arm speed cap  ·  {cap}  ·  Plan {item['sha256'][:12]}")
-        self.preview.setText('Show held pose in RViz' if item['stage'] == 'contact' else 'Open RViz')
+        self.preview.setText('Show corner path in RViz' if corner else
+                             'Show held pose in RViz' if item['stage'] == 'contact' else 'Open RViz')
         if item.get('explicit_regular_start'):
             self.details.setText(self.details.text() + '\nIncludes a regular External Control program start.'
                                  + (' Required for ' + ', '.join(item['program_start_arms']) if item.get('program_start_arms') else ''))
@@ -475,10 +490,19 @@ class ReviewPanel(QtWidgets.QWidget):
         groups = data['preview'].get('groups', [])
         if groups:
             names = {'high': 'High approach', 'entry': 'Open entry'}
+            corner = self.item['task'] == CORNER_TASK
+            if corner:
+                names.update(probe='Bounded search', reverse='Checked stepwise reversal',
+                             approach='Contact approach', retreat='Retreat', transfer='Presentation')
             lines = []
             for group in groups:
                 arms = ' + '.join(arm.replace('_', ' ') for arm in group['arms'])
-                lines.append(f"{names.get(group['phase'], group['phase'])}  ·  {arms}")
+                phase = group['phase']
+                name = (names.get(phase.split('_', 1)[0], phase.replace('_', ' '))
+                        if corner else names.get(phase, phase))
+                line = f'{name}  ·  {arms}'
+                if not corner or not lines or lines[-1] != line:
+                    lines.append(line)
             self.schedule.setText('  →  '.join(lines))
             self.schedule.show()
         image = data['preview'].get('image')
@@ -515,6 +539,7 @@ class ReviewPanel(QtWidgets.QWidget):
         instructions = {
             'pen_holder_grasp': ' · Check the open left-rear pads around the pen adapter, the holder rim and vertical lift clearance.',
             'return_to_home': ' · Verify the support, grip group and release space against the current image.',
+            CORNER_TASK: ' · Check the held carton, selected corner and closed empty left-rear gripper against the checked path.',
         }
         instruction = instructions.get(self.item.get('task'), ' · Check support and both open grippers around the carton walls.')
         layout.addWidget(plain(f'Contact review · {self.photo.width()} × {self.photo.height()} pixels' + instruction))

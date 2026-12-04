@@ -1,5 +1,48 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Freiheitsgrade aus Werkzeug und Operation, Nutzerauftrag 04.12.2026
+
+- Bei Aufgaben aus einem Prompt das Werkzeug samt Kontaktmerkmal in der
+  Asset Library identifizieren. Für die konkrete Operation feste
+  Koordinaten, periodische Freiheiten und begrenzte Freiheiten im
+  Werkstück- oder Werkzeugrahmen angeben. Unbekannte Grenzen sichtbar
+  machen und bei Bedarf den Bediener gezielt fragen.
+- Stift, Bohrer und Keilmarker können dieselbe Planungslogik mit anderen
+  Operationsdaten verwenden. Eine zulässige Griffverschiebung vor dem
+  Schließen wählen und während des Tragens als starre Griffrelation
+  binden. Den Planungsaufwand und die End-to-End-Fahrzeit über die
+  geprüfte Folge bewerten. [Schnittstellen](docs/tool_operation_freedoms.md)
+
+## Acht Ecken des gehaltenen Kartons, Nutzerauftrag 03.12.2026
+
+- Acht werkstückbezogene Eck-IDs im Rezept. Die linken vier kommen zuerst,
+  die Treffergrenze beträgt 10 mm räumlichen Abstand je Ecke. Gleiche
+  Start-/Endlage, Toolprofil und Limits für den Vergleich der Posen verwenden.
+- Ersten Realpilot auf eine Ecke, geschlossenen leeren Arbeitsgreifer links
+  hinten und ausdrückliche **Motion Review** beschränken. Rechte Halter
+  bleiben während der Suche stehen. 4 N gemessene axiale Kraftänderung
+  am Arbeitsarm oder an der Summe der Halter beendet den Vorschub. Das
+  zweite Signal und die Ortsgrenze bestätigen den Treffer.
+- Zustellschritte und Rückwege vorab im Controllerinterpolanten prüfen.
+  Kraftauswertung ist auf die konkrete Aufgabe begrenzt. Für den realen
+  Greifer und die konkrete Kontaktecke gemessene Geometrie binden.
+  [Bedienung und Profile](docs/carton_corner_contact.md)
+
+## Objektbezogene Mehrarm-Bahnplanung, Nutzerauftrag 03.12.2026
+
+- Werkzeugbahn und Griffe möglichst im Frame des primären Werkstücks
+  beschreiben. Für neue Programme aus einem Prompt die gemeinsame
+  Interaktionspose und den begrenzenden Arm über die ganze Aufgabe bewerten.
+  Weniger Planungszeit, Fahrzeit und menschliche Iterationen anstreben.
+- Für den Karton alternative IK-Zweige an den vorhandenen Präsentationsposen
+  und dann zulässige Änderungen der Werkstückpose untersuchen.
+  Manipulierbarkeit und adaptive IK-Abtastung anhand Literatur und Offline-
+  Vergleich bewerten. [Arbeitsprotokoll](../../work/carton-interaction-planning-20261203.md)
+- Nutzer hat die beiden Offline-Vergleiche bestätigt. Feste und variierte
+  Kartonpose bei gleichen Grenzen und Endzuständen messen, IK-Aufwand auf
+  identischen Bahnen vergleichen und das Raster auf den Holzrahmen übertragen.
+  [Vergleich](../../work/carton-interaction-benchmark-20261203.md)
+
 ## Gehaltenen Karton drehen und bemalen, Nutzerauftrag 02.12.2026
 
 - **Turn and draw held carton** setzt einen abgeschlossenen **Supported carton

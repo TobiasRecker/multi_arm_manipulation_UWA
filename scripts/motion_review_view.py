@@ -170,26 +170,37 @@ def view(record, directory):
     if pen:
         from uwa_cell_gazebo.charuco_views import Chain
         pen_chain = Chain(description, 'world', pen['arm'] + '_tool0')
+    carton_chain = None
     if carton:
         transform = np.asarray(carton['T_world_object'], float)
         boxes = carton.get('shell_boxes') or [{'lo': [0, 0, 0], 'hi': carton['size_m']}]
-        rotation = Rotation.from_matrix(transform[:3, :3]).as_quat()
-        packet = MarkerArray()
+        if attachment := carton.get('attachment'):
+            from uwa_cell_gazebo.charuco_views import Chain
+            carton_chain = Chain(description, 'world', attachment['arm'] + '_tool0')
+            tool0_carton = np.asarray(attachment['T_tool0_carton'], float)
+        carton_packet = MarkerArray()
+        carton_centers = []
         for index, box in enumerate(boxes):
             lo, hi = np.asarray(box['lo']), np.asarray(box['hi'])
             marker = Marker()
             marker.header.frame_id = 'world'
             marker.id, marker.ns, marker.type = index, 'carton', Marker.CUBE
-            center = transform[:3, :3] @ ((lo + hi) / 2) + transform[:3, 3]
-            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = map(float, center)
-            orientation = marker.pose.orientation
-            orientation.x, orientation.y, orientation.z, orientation.w = map(float, rotation)
             marker.scale.x, marker.scale.y, marker.scale.z = map(float, hi - lo)
             marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1., .65, .18, .6
-            packet.markers.append(marker)
-        markers.publish(packet)
-        carton_packet = packet
-        carton_base_z = [marker.pose.position.z for marker in packet.markers]
+            carton_centers.append((lo + hi) / 2)
+            carton_packet.markers.append(marker)
+
+        def place_carton(pose):
+            rotation = Rotation.from_matrix(pose[:3, :3]).as_quat()
+            for marker, local in zip(carton_packet.markers, carton_centers, strict=True):
+                center = pose[:3, :3] @ local + pose[:3, 3]
+                marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = map(float, center)
+                orientation = marker.pose.orientation
+                orientation.x, orientation.y, orientation.z, orientation.w = map(float, rotation)
+            markers.publish(carton_packet)
+
+        place_carton(transform)
+        carton_base_z = [marker.pose.position.z for marker in carton_packet.markers]
 
     app = QtWidgets.QApplication([])
     window = QtWidgets.QWidget()
@@ -254,7 +265,9 @@ def view(record, directory):
                 marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = map(float, location)
                 packet.markers.append(marker)
             markers.publish(packet)
-        if carton and carton.get('lift'):
+        if carton_chain is not None:
+            place_carton(carton_chain.forward(positions) @ tool0_carton)
+        elif carton and carton.get('lift'):
             lift = carton['lift']
             u = min(1.,max(0.,pos/lift['duration_s'])) if phase == lift['phase'] else 0.
             dz = lift['height_m']*(10*u**3-15*u**4+6*u**5)
