@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Continue a completed Supported carton grasp into the three-face drawing program."""
+"""Bind the currently held carton to the three-face drawing program."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import json
 from datetime import datetime
+import json
 from pathlib import Path
 import sys
 
@@ -22,9 +22,10 @@ RECORDED_REFERENCE = REFERENCE / 'bound_e009a722'
 
 def validate_request(options):
     fields = {'held_carton_confirmed', 'left_grippers_empty'}
-    if (not isinstance(options, dict) or options.keys() not in (fields, fields | {'held_drawing_run'})
+    allowed = fields | {'held_drawing_run'}
+    if (not isinstance(options, dict) or not fields <= options.keys() <= allowed
             or any(options[key] is not True for key in fields)):
-        raise ValueError('Confirm that the grasp has been maintained and that both left grippers are empty.')
+        raise ValueError('Confirm the current carton grip and that both left grippers are empty.')
     if 'held_drawing_run' in options:
         selected = options['held_drawing_run']
         if not isinstance(selected, str) or not RUN_ID.fullmatch(selected):
@@ -73,6 +74,29 @@ def current_repeat(runs):
     return directory, source, recorded_carton(source)
 
 
+def held_drawing_reference(runs):
+    """Choose a completed reference for an explicit confirmation of the current grasp."""
+    candidates = []
+    for path in runs.glob('*/run.json'):
+        if not RUN_ID.fullmatch(path.parent.name):
+            continue
+        try:
+            run = load_json(path)
+            if (run['id'] == path.parent.name and run['mode'] == 'live'
+                    and run['program'] in (PROGRAM, 'carton-supported-v1')):
+                candidates.append((datetime.fromisoformat(run['started_at']).timestamp(), path.parent, run['program']))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    for _, directory, program in sorted(candidates, reverse=True):
+        try:
+            repeat = directory if program == PROGRAM else None
+            source = runs / repeat_candidate(repeat) if repeat else directory
+            return repeat, source, recorded_carton(source)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    raise ValueError('A completed Supported carton grasp is needed as a drawing reference.')
+
+
 def demo_grasp(runs):
     proof = load_json(RECORDED_REFERENCE / 'hardware_0p1/proof.json')
     source = runs / proof['bound_held_run']['run_id']
@@ -80,28 +104,22 @@ def demo_grasp(runs):
 
 
 def catalog(runs, live):
-    repeat = None
     try:
-        source, _ = current_grasp(runs)
+        repeat, source, _ = held_drawing_reference(runs)
         blocker = None
     except (OSError, ValueError, TypeError, KeyError) as error:
-        source = None
+        repeat = source = None
         blocker = str(error)
-        if live:
-            try:
-                repeat, source, _ = current_repeat(runs)
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
     try:
         demo_grasp(runs)
         demo = True
     except (OSError, ValueError, TypeError, KeyError):
         demo = False
     return dict(id=PROGRAM, kind='carton_drawing_continuation', title='Turn and draw held carton',
-                description='Continue a completed Supported carton grasp, turn the carton and follow the checked three-face drawing sequence.',
+                description='Confirm the current carton grip, turn the carton and follow the checked three-face drawing sequence.',
                 object='Held avocado carton', arms=['Right front', 'Right rear', 'Left rear'],
-                demo_available=demo, plan_available=bool(live and source),
-                live_available=bool(live and source),
+                demo_available=demo, plan_available=bool(live),
+                live_available=bool(live),
                 live_blocker=(blocker if live else 'Open the N100-enabled UWA Robot Power Library.'),
                 grasp_run=source.name if source else None,
                 held_drawing_run=repeat.name if repeat else None,
@@ -131,7 +149,7 @@ def drawing_status(out):
 
 def run(args, progress):
     out = progress.output
-    progress.update('snapshot', 'Binding the completed held-carton start.')
+    progress.update('snapshot', 'Binding the held-carton start to a completed reference.')
     repeat = None
     if args.mode == 'demo':
         source, report = demo_grasp(args.runs)
@@ -140,12 +158,9 @@ def run(args, progress):
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
         options = load_json(args.request) if args.request else None
         validate_request(options)
-        if 'held_drawing_run' in options:
-            repeat, source, report = current_repeat(args.runs)
-            if repeat.name != options['held_drawing_run']:
-                raise ValueError('The latest held endpoint changed. Refresh the Library and confirm it again.')
-        else:
-            source, report = current_grasp(args.runs)
+        repeat, source, report = held_drawing_reference(args.runs)
+        if 'held_drawing_run' in options and (repeat is None or repeat.name != options['held_drawing_run']):
+            raise ValueError('The drawing reference changed. Refresh the Library and confirm the current grip again.')
     planner_args = ['--bind-held-run', source, '--keep-holding', '--output', out / 'drawing']
     if repeat:
         planner_args += ['--repeat-from', repeat]

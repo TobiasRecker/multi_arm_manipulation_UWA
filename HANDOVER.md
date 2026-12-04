@@ -1,5 +1,27 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Werkstücktoleranzen im Zeichenprogramm, 04.12.2026
+
+- Der Offline-Vergleich verwendet zentrierte Längenvariation und einen
+  tangentialen rechten vorderen Griffversatz. Werkstückmittelpunkt und
+  metrische Zeichnung folgen der archivierten 264,576-s-Referenz. Der
+  schnelle Instanzpfad prüft den modellgebundenen Toleranzbereich sowie
+  die Messreserve für die tatsächlich erzeugte Gelenkbahn.
+- Der Nennkarton und +2 mm Länge bestanden die vorhandene Einzelprüfung.
+  Die kombinierte Variante −2 mm Länge und −2 mm Griffversatz erreichte
+  bei Originalzeiten etwa 0,100076 rad/s am rechten vorderen Handgelenk
+  bei erlaubten 0,1 rad/s. Physischer Normalkontakt, metrische Vermessung
+  und Realfreigabe sind getrennte Schritte.
+  [Bedienung](docs/carton_tolerance_corridor.md) ·
+  [Arbeitsprotokoll](../../work/carton-tolerance-corridor-20261204.md)
+- Bei Originalzeiten sind +0,5 bis +2,0 mm Länge und 0 bis +0,5 mm
+  Griffversatz mit mindestens 0,01 mm Reserve für die Summe der
+  Messfehler nachgewiesen. Der einmalige Intervalllauf dauerte 92,85 s.
+  Die Instanzausgabe mit Fehlergrenzen und offline geprüftem Startanschluss
+  bestand. Bei +4,4 mm Länge fand der FCL-Einzelweg in `present_y_min`
+  eine Kollision des rechten hinteren Oberarms mit dem Karton.
+  [Nachweis](../../setup/tasks/carton-tolerance-corridor-20261204/measurement-reserve/report.json)
+
 ## Synchronize and grasp held carton, 04.12.2026
 
 - Offline- und Mock-Programm aus dem archivierten Wiegehub
@@ -23,6 +45,65 @@
   0 mm bei Nullverstärkung.
   [Bedienung](docs/carton_sync_grasp.md) ·
   [Arbeitsprotokoll](../../work/carton-sync-grasp-20261204.md)
+- Die Videovariante beginnt im Replay mit 100 mm Abstand und verwendet
+  die drei axialen Zustellabschnitte 100 → 65 → 30 → 0 mm. Alle
+  Abschnitte finden während der Drehung statt. Der neue Offline-Nachweis
+  enthält 2.619 Prüfpunkte und 72,04 mm kleinsten Nachbararmabstand.
+  Die 30-mm-Controllerdaten und ihre Mock-Referenz sind byteidentisch
+  zur bisherigen Referenz.
+  [100-mm-Vorschau](../../setup/tasks/carton-sync-grasp-video-20261204/sync/viewer.html) ·
+  [Modellvideo und Arbeitsprotokoll](../../work/carton-sync-grasp-video-20261204.md)
+
+## ROS-Timeout vor der ersten Zeichenanfahrt, 04.12.2026
+
+- Lauf `f2c8498a` brach um 14:21 AWST vor Zielversand in
+  `approach_y_max` ab. Der N100-Controller-Manager **links hinten**
+  meldete beim Senden der Antwort auf `list_controllers` einen ROS-Timeout.
+  Der Ablauf meldete nach 5 s eine fehlende Antwort. Keine Fahrt und
+  keine Greiferbefehle. Der Vierarmabgleich liegt maximal 0,0743 mrad
+  vom Planungsstart entfernt.
+- Um 14:24 AWST waren alle vier External-Control-Verbindungen und
+  Bahnregler aktiv. Zwei lesende Folgeabfragen aller vier
+  Controllerlisten bestanden. [Diagnose](../../work/carton-drawing-manager-timeout-20261204.md)
+- Auf Nutzerwunsch bleiben **Carton is still held**, **Plan held carton**
+  und **Review dry run** jederzeit sichtbar und anklickbar. Die Bestätigung
+  beschreibt den aktuellen Griff nach Sichtprüfung durch den Bediener,
+  auch nach manuellem Wiedereinsetzen an den gespeicherten Griffpunkten.
+  Der lokale Katalog wählt nach `f2c8498a` wieder den abgeschlossenen
+  Zeichenlauf `523c5a55` mit Wiegehub `3378cb1b` als Referenz. Die Planung
+  bindet frische Istwinkel, und die Realfahrt erfordert Motion Review.
+  [Arbeitsprotokoll](../../work/carton-drawing-always-available-20261204.md)
+
+## Kurzer Anschluss an die Zeichen-Vorpose, 04.12.2026
+
+- Der Nutzer akzeptiert eine Verformung in der Größenordnung von 3 mm
+  für den aktuell gehaltenen Pappkarton. Der frische N100-Snapshot
+  bestätigt, dass für die vorhandene 264,576-s-Bahn nur vorne rechts
+  außerhalb des Startkorridors liegt.
+- Ein separater Offline-Kandidat führt vorne rechts in 0,662 s zurück.
+  Die übrigen Arme stehen. Nominell 3,407 mm weniger Greifpunktabstand
+  und 0,711° Orientierungsänderung. Modellprüfung mit vorhandener
+  Kollisionsgeometrie und fünf starren Kartonpose-Hypothesen bestanden.
+  Kartonlast und reale Verformung sind unbestimmt. Reale Korrektur erst
+  mit aktueller Startbindung, Kartonbild und ausdrücklicher Motion Review.
+  [Arbeitsprotokoll](../../work/carton-drawing-alignment-20261204.md)
+- Reale Review `a54de7c6` um 13:06 AWST freigegeben. Der
+  Trajektorienregler meldete das Ziel als erreicht. Die unabhängige
+  Gelenkabfrage bestätigte vorne rechts praktisch die Ausgangsstellung
+  und 11,596 mrad Zielfehler an Handgelenk 1. Die Reverse-Verbindung
+  vorne rechts fehlt seit dem Treiberneustart, obwohl das Dashboard
+  `ros.urp PLAYING` meldet. Der kurze Lauf gilt als fehlgeschlagen.
+  Der korrigierte Runner prüft vor der separaten Review und vor
+  Zielversand die vorhandene External-Control-Verbindung. Der
+  Programmneustart stellte die Verbindung wieder her.
+- Nach dem Neustart den Korrekturstart neu geprüft. Die erste
+  neue Review `3fa8d201` lief um 13:49 AWST ohne Bewegung ab.
+  Review `fad0d778` wurde um 14:19 AWST mit aktuellem Bild
+  freigegeben. Nur vorne rechts fuhr die 0,676-s-Korrektur.
+  Der unabhängige Vierarmabgleich bestätigte die Zeichen-Vorpose
+  mit maximal 0,0844 mrad Abweichung bei 0,5 mrad Starttoleranz.
+  Beide Greifer hielten ihre Einstellungen. Die Zeichenfahrt
+  wurde nicht gestartet.
 
 ## Zeichnen aus der aktuellen gehaltenen Startstellung, 04.12.2026
 
@@ -221,12 +302,11 @@
 
 ## Wiederholung mit weiterhin gehaltenem Karton, 03.12.2026
 
-- **Carton is still held** erscheint nach einem bestätigten Abschluss mit
-  aufrecht gehaltenem Karton. Die Bedienerbestätigung bezieht sich auf
-  genau den letzten verfügbaren Realablauf. Arbeitsgreifer weiter leer
-  bestätigen. Ursprünglicher Griffbeleg, ausgeführte Bahn und Endphase werden
-  anhand der SHA-256-Nachweise gebunden. Spätere Zellbewegungen oder ein
-  fehlgeschlagener Zeichendurchlauf sperren diesen Endpunkt.
+- Die ursprüngliche Fassung vom 03.12. blendete **Carton is still held**
+  erst nach bestätigtem Abschluss ein. Seit 04.12. bleibt die Bestätigung
+  jederzeit verfügbar und bezieht sich auf den aktuellen Griff. Der
+  Planer prüft den ursprünglichen Griffbeleg, die ausgeführte Bahn und
+  die Endphase anhand ihrer SHA-256-Nachweise.
 - Beim tatsächlichen Lauf `8e5c3d65` stimmt der aktuelle Start innerhalb
   0,064 mrad mit der Endphase überein. 26 Phasen ab `approach_y_max` mit
   unveränderten Controllerdaten der drei bewegten Arme offline erneut

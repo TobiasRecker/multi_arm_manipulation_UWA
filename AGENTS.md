@@ -1,5 +1,15 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Werkstücktoleranzen, Nutzerauftrag 04.12.2026
+
+- Werkstückbewegung und metrische Bearbeitung als Rezept binden. Geometrie,
+  beide feste Griffrelationen und Messunsicherheit pro Exemplar erfassen.
+  Kleine Änderungen auf dem geprüften IK-Zweig umsetzen und den tatsächlichen
+  Controllerinterpolanten offline über Zeit und Toleranzbereich prüfen.
+- Knappheit nach richtungsbezogener Gelenkänderung und Reserve priorisieren.
+  Einen neuen Start getrennt mit demselben Werkstück und den Aufgabengrenzen
+  prüfen. [Karton-Offline-Pilot](docs/carton_tolerance_corridor.md)
+
 ## Bewegten Karton synchron greifen, Nutzerentscheidung 04.12.2026
 
 - **Synchronize and grasp held carton** zunächst offline und in ROS-Mock
@@ -12,7 +22,9 @@
   Bei Nachgiebigkeit die äußere Rückführung auf die Gleichgewichtspose
   des MATCH-Reglers beziehen. Feste Perioden nur mit geprüfter Gelenknaht
   und gleichem Griffzustand wiederverwenden. Den bewegten Zustell- und
-  Schließablauf separat prüfen. [Bedienung](docs/carton_sync_grasp.md)
+  Schließablauf separat prüfen. Die Videovariante beginnt mit rund
+  100 mm Abstand, damit die Zustellung im Bild sichtbar ist.
+  [Bedienung](docs/carton_sync_grasp.md)
 
 ## Program Library, Übernahme geprüfter Bahnen, 04.12.2026
 
@@ -99,16 +111,16 @@
   stellt höhere Werte selbst ein. Das gewählte Tempo bindet neue
   Controllerzeiten, Offline-Nachweis und konkrete Motion Review zusammen.
   Die Auftragseinstufung bleibt high und verlangt die Bedienerfreigabe.
-- Nutzerauftrag 03.12.2026: Nach erfolgreich abgeschlossenem **Turn and
-  draw held carton** kann **Carton is still held** den unveränderten Griff
-  für eine Wiederholung bestätigen. Präzisierung 04.12.2026: Die
-  geprüfte Zeichenpose ist Referenz für den direkten Replay. Bei einer
-  anderen Stellung den Anschluss aus frischen N100-Istwinkeln prüfen,
-  sobald beide Halter zur bestätigten Griffrelation passen. Bei
-  widersprüchlicher Griffgeometrie Objektpose und Griffe neu binden. Die Buttons
-  **Plan held carton** und **Review dry run** verwenden diese Phase.
-  Wenn Endzustand und erste Zeichen-Vorpose zusammenfallen, direkt dort
-  einsteigen. Keine automatische Fahrt durch die Bestätigung.
+- Nutzerauftrag 04.12.2026: **Carton is still held**, **Plan held carton**
+  und **Review dry run** bleiben jederzeit sichtbar und anklickbar. Die
+  Bestätigung beschreibt den aktuellen Griff, auch nach manueller Entnahme
+  und passendem Wiedereinsetzen desselben Kartons. Nach Abbruch die jüngste
+  abgeschlossene Zeichen- oder Griffreferenz verwenden. Die geprüfte
+  Zeichen-Vorpose bleibt Referenz für den Direkteinstieg. Bei anderer
+  Stellung den Anschluss aus frischen N100-Istwinkeln prüfen, sobald beide
+  Halter zur bestätigten Griffrelation passen. Bei widersprüchlicher
+  Griffgeometrie Objektpose und Griffe neu binden. Keine automatische Fahrt
+  durch die Bestätigung.
 
 ## iPhone für Kartonaufnahmen, Nutzerentscheidung 02.12.2026
 

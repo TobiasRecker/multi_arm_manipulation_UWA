@@ -338,9 +338,20 @@ function startButton(program, mode, label, style) {
   const button = element("button", `button ${style}`, label);
   button.type = "button";
   button.dataset.mode = mode;
-  button.disabled = !program[`${mode}_available`];
+  button.disabled = !drawingStart(program, mode) && !program[`${mode}_available`];
   button.addEventListener("click", () => start(program, mode));
   return button;
+}
+
+function drawingStart(program, mode) {
+  return program?.kind === "carton_drawing_continuation" && (mode === "plan" || mode === "live");
+}
+
+function drawingConfirmationKey(program) {
+  if (program?.kind === "carton_drawing_continuation") {
+    return `drawing:${program.held_drawing_run ?? program.grasp_run ?? program.id}`;
+  }
+  return program?.held_drawing_run;
 }
 
 const homeArms = ["left_front", "left_rear", "right_front", "right_rear"];
@@ -508,27 +519,34 @@ function actions(program) {
   const corners = program.kind === "carton_corner_contact";
   const synchronizedGrasp = program.kind === "carton_sync_grasp";
   if (drawing || corners) {
-    if (program.held_drawing_run) {
+    if (drawing) {
+      const reference = program.held_drawing_run ?? program.grasp_run;
+      if (reference) section.append(element("p", "", `Drawing reference ${reference.slice(0, 8)}.`));
+      section.append(element("p", "", "Confirm that both right grippers currently hold the carton at the saved grip points. You can confirm again after placing the carton back in the same position and orientation."));
+    } else if (program.held_drawing_run) {
       section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
+    } else if (program.grasp_run) {
+      section.append(element("p", "", `Matched grasp record ${program.grasp_run.slice(0, 8)}. The actual start is checked from the N100.`));
+    }
+    const confirmationKey = drawingConfirmationKey(program);
+    if (confirmationKey) {
       const confirm = element("button", "button secondary", "Carton is still held");
       confirm.type = "button";
       confirm.id = "confirm-held-drawing";
       confirm.addEventListener("click", () => {
-        state.heldDrawingConfirmation = state.heldDrawingConfirmation === program.held_drawing_run
-          ? null : program.held_drawing_run;
+        state.heldDrawingConfirmation = state.heldDrawingConfirmation === confirmationKey ? null : confirmationKey;
+        if (drawing) state.actionError = "";
         updateActions();
       });
       section.append(confirm);
-    } else if (program.grasp_run) {
-      section.append(element("p", "", `Matched grasp record ${program.grasp_run.slice(0, 8)}. The actual start is checked from the N100.`));
     }
-    if (program.plan_available) {
+    if (drawing || program.plan_available) {
       const label = element("label", "home-check");
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.id = "held-carton-confirmed";
       if (corners) checkbox.addEventListener("change", updateActions);
-      label.append(checkbox, document.createTextNode(program.held_drawing_run
+      label.append(checkbox, document.createTextNode(drawing || program.held_drawing_run
         ? " Both left grippers are empty."
         : " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
       section.append(label);
@@ -547,8 +565,6 @@ function actions(program) {
       for (const blocker of new Set([program.plan_blocker, program.live_blocker].filter(Boolean))) {
         section.append(element("p", "feedback", blocker));
       }
-    } else if (program.live_blocker && !program.held_drawing_run) {
-      section.append(element("p", "feedback", program.live_blocker));
     }
   } else if (synchronizedGrasp) {
     if (program.archive_blocker) section.append(element("p", "feedback", program.archive_blocker));
@@ -585,8 +601,8 @@ function actions(program) {
   if (program.demo_available && !synchronizedGrasp) section.append(element("p", "", demoText));
   const buttons = element("div", "run-buttons");
   if (drawing) {
-    if (program.plan_available) buttons.append(startButton(program, "plan", "Plan held carton", "secondary"));
-    if (program.live_available) buttons.append(startButton(program, "live", "Review dry run", "primary"));
+    buttons.append(startButton(program, "plan", "Plan held carton", "secondary"),
+      startButton(program, "live", "Review dry run", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Run recorded drawing demo", "secondary"));
   } else if (corners) {
     buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
@@ -1123,13 +1139,17 @@ function updateActions() {
   }
   const blocked = Boolean(state.pending) || state.run?.state === "running";
   const confirm = document.querySelector("#confirm-held-drawing");
-  const repeatConfirmed = program?.held_drawing_run === state.heldDrawingConfirmation;
+  const repeatConfirmed = drawingConfirmationKey(program) === state.heldDrawingConfirmation;
   if (confirm) {
-    confirm.disabled = blocked;
+    confirm.disabled = program.kind !== "carton_drawing_continuation" && blocked;
     confirm.setAttribute("aria-pressed", String(repeatConfirmed));
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
   for (const button of document.querySelectorAll("[data-mode]")) {
+    if (drawingStart(program, button.dataset.mode)) {
+      button.disabled = false;
+      continue;
+    }
     const confirmationNeeded = program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
     const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode !== "demo" && (
       document.querySelector("#held-carton-confirmed")?.checked !== true ||
@@ -1291,6 +1311,9 @@ async function poll() {
   } catch (error) {
     state.connectionError = `Run status unavailable. Retrying. ${error.message}`;
   }
+  if (state.run?.state !== "running" && run.program === "carton-turn-draw-v1") {
+    state.heldDrawingConfirmation = null;
+  }
   updateActions();
   updateStatus();
   if (state.run?.state === "running") state.timer = setTimeout(poll, 1250);
@@ -1300,7 +1323,15 @@ async function poll() {
 }
 
 async function start(program, mode) {
-  if (state.pending || state.run?.state === "running" || !program[`${mode}_available`]) return;
+  const drawing = drawingStart(program, mode);
+  const busy = state.pending || state.run?.state === "running";
+  if (busy || (!drawing && !program[`${mode}_available`])) {
+    if (drawing) {
+      state.actionError = "Wait for the current program run to finish.";
+      updateActions();
+    }
+    return;
+  }
   state.actionError = "";
   state.pending = mode;
   updateActions();
@@ -1308,16 +1339,16 @@ async function start(program, mode) {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
     const corners = program.kind === "carton_corner_contact";
-    if ((program.kind === "carton_drawing_continuation" || corners) && mode !== "demo") {
-      const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
-      if (!confirmed) throw new Error("Confirm the held carton and empty left grippers above.");
-      payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
-      if (program.held_drawing_run) {
-        if (state.heldDrawingConfirmation !== program.held_drawing_run) {
-          throw new Error("Confirm that the carton is still held above.");
-        }
-        payload.options.held_drawing_run = program.held_drawing_run;
+    if (drawing || (corners && mode !== "demo")) {
+      if ((drawing || program.held_drawing_run) && state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
+        throw new Error(drawing ? "Confirm the current carton grip above." : "Confirm that the carton is still held above.");
       }
+      const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
+      if (!confirmed) {
+        throw new Error(drawing ? "Confirm that both left grippers are empty above." : "Confirm the held carton and empty left grippers above.");
+      }
+      payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
+      if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
       if (corners && mode === "live") {
         if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
           throw new Error("Confirm that the left-rear gripper is closed and empty.");
@@ -1330,6 +1361,7 @@ async function start(program, mode) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
+    if (drawing) state.heldDrawingConfirmation = null;
     state.connectionError = "";
     updateStatus();
     poll();

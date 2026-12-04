@@ -484,13 +484,13 @@ def test_repeat_pose_uses_current_holders_and_rejects_inconsistent_grips():
         measured_repeat_pose(model, state, offsets)
 
 
-def test_repeat_is_available_only_for_the_latest_completed_drawing(tmp_path):
+def test_drawing_can_confirm_an_earlier_completed_reference(tmp_path):
     import sys
     import pytest
 
     sys.path.insert(0, str(REPO / 'tools'))
     from carton_drawing_repeat import COMPLETED, PROGRAM, sha, repeat_evidence
-    from run_carton_drawing_continuation import catalog, current_repeat, validate_request
+    from run_carton_drawing_continuation import catalog, current_repeat, held_drawing_reference, validate_request
 
     def record(n, program):
         directory = tmp_path / f'{n:032x}'
@@ -534,12 +534,39 @@ def test_repeat_is_available_only_for_the_latest_completed_drawing(tmp_path):
     assert repeat_evidence(last)['end'] == end
     assert catalog(tmp_path, live=True)['held_drawing_run'] == last.name
     assert catalog(tmp_path, live=True)['live_available']
+    assert held_drawing_reference(tmp_path) == (last, source, report)
     validate_request(dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run=last.name))
     with pytest.raises(ValueError, match='latest completed drawing'):
         validate_request(dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run='../last'))
     write(hw / 'return_box.json', dict(end=dict(right_front_elbow_joint=0.)))
     with pytest.raises(ValueError, match='drawing files changed'):
         repeat_evidence(last)
-    record(3, 'return-to-home-v1')
-    assert catalog(tmp_path, live=True)['held_drawing_run'] is None
-    assert not catalog(tmp_path, live=True)['live_available']
+    write(hw / 'return_box.json', dict(end=end))
+
+    failed = record(3, PROGRAM)
+    (failed / 'motion-may-have-run').touch()
+    write(failed / 'exit.json', dict(code=1))
+    write(failed / 'progress.json', dict(phase='failed', error='ROS response timed out'))
+    with pytest.raises(ValueError, match='no confirmed held endpoint'):
+        current_repeat(tmp_path)
+    assert held_drawing_reference(tmp_path) == (last, source, report)
+
+    record(4, 'return-to-home-v1')
+    with pytest.raises(ValueError, match='not a completed drawing run'):
+        current_repeat(tmp_path)
+    assert catalog(tmp_path, live=True)['held_drawing_run'] == last.name
+    assert catalog(tmp_path, live=True)['live_available']
+    new_grasp = record(5, 'carton-supported-v1')
+    write(new_grasp / 'n100-contact-workflow.json', report)
+    write(new_grasp / 'progress.json', dict(phase='done', result={}))
+    assert held_drawing_reference(tmp_path) == (None, new_grasp, report)
+
+
+def test_drawing_actions_remain_available_without_a_reference(tmp_path):
+    from run_carton_drawing_continuation import catalog
+
+    entry = catalog(tmp_path, live=True)
+    assert entry['held_drawing_run'] is None
+    assert entry['grasp_run'] is None
+    assert entry['plan_available'] and entry['live_available']
+    assert 'completed Supported carton grasp' in entry['live_blocker']

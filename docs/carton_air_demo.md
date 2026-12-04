@@ -2,11 +2,16 @@
 
 ## Turn and draw held carton
 
-In **UWA Robot Power → Program library** setzt **Turn and draw held carton**
-einen abgeschlossenen **Supported carton grasp** mit Wiegehub fort. Beide rechten
-Arme müssen den Karton seit dem Hub durchgehend halten. Für den Trockenlauf
-müssen beide linken Greifer leer sein. **Plan held carton** liest die vier
-Iststellungen und erzeugt eine Bewegungsvorschau und einen Prüfnachweis.
+Der [Offline-Pilot für Werkstücktoleranzen](carton_tolerance_corridor.md)
+prüft Längen- und Griffvarianten auf derselben Referenzbahn und bindet
+einen lokalen Vierarmstart separat an.
+
+In **UWA Robot Power → Program library** nutzt **Turn and draw held carton**
+einen abgeschlossenen **Supported carton grasp** mit Wiegehub als Referenz.
+Beide rechten Arme halten den Karton in der bestätigten Griffrelation. Für
+den Trockenlauf müssen beide linken Greifer leer sein. **Plan held carton**
+liest die vier Iststellungen und erzeugt eine Bewegungsvorschau und einen
+Prüfnachweis.
 
 Der Anschluss führt in die bekannte Arbeitslage und in die Vorpose vor
 dem ersten Kreis. So entfallen das Anfahren der alten Aufnahmepose und
@@ -46,10 +51,14 @@ Die Kraftmessung endet vor der Fahrt.
 
 ### Wiederholen mit gehaltenem Karton
 
-Nach erfolgreicher Rückdrehung erscheint **Carton is still held**. Damit
-bestätigst du, dass beide rechten Greifer den Karton seit Ende des Laufs
-im selben Griff halten. Bestätige zusätzlich **Both left grippers are
-empty**. **Plan held carton** und **Review dry run** lesen die aktuellen
+**Carton is still held**, **Plan held carton** und **Review dry run** sind
+jederzeit sichtbar und anklickbar. Die Program Library verwendet die jüngste
+abgeschlossene Zeichen- oder Griffreferenz. Fehlt eine Referenz, meldet
+die Planung das beim Start. Bestätige, dass
+beide rechten Greifer den Karton jetzt an den gespeicherten Griffpunkten
+halten. Der Karton kann für einen Test zwischenzeitlich von Hand entnommen
+und in derselben Lage und Orientierung wieder eingesetzt werden.
+Bestätige zusätzlich **Both left grippers are empty**. Die Planung liest die aktuellen
 N100-Gelenke. Liegt der Start im Korridor der geprüften Zeichen-Vorpose,
 kann die Folge dort direkt beginnen. Andernfalls prüft der Planer, ob
 beide Halter mit den gespeicherten Griffen zur selben aktuellen Kartonpose
