@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 import plan_carton_drawing_1to1 as drawing
 from carton_corner_viewer import write_viewer
-from carton_corner_operation_route import improve_corner_prefix, load_qualified_reference
+from carton_corner_operation_route import improve_corner_prefix, load_qualified_reference, preview_groups
 from carton_pen_operations import resolve_pen_operation
 from carton_corner_geometry import (
     CORNERS, HERE, approach_directions, approach_rotation, build_scene, first_surface,
@@ -152,6 +152,9 @@ class CornerPlanner:
         scene, teacher = self.scene, self.teacher
         minimum_gap, maximum_closure, maximum_angle = math.inf, 0., 0.
         contact_bounds = []
+        maximum_feature_deviation = 0.
+        stationary_feature = (feature_line is not None
+                              and np.linalg.norm(feature_line[1] - feature_line[0]) < 1e-10)
         state = dict(start)
         for q in samples:
             state.update(zip(NAMES, q))
@@ -159,7 +162,10 @@ class CornerPlanner:
             if feature_line is not None:
                 feature = self.worker_chain.forward(state)
                 point = feature[:3, :3] @ self.tool_point + feature[:3, 3]
-                if drawing.point_segment_distance(point, *feature_line) > .001:
+                deviation = (np.linalg.norm(point - feature_line[0]) if stationary_feature
+                             else drawing.point_segment_distance(point, *feature_line))
+                maximum_feature_deviation = max(maximum_feature_deviation, float(deviation))
+                if maximum_feature_deviation > .001:
                     raise ValueError(f'{label}: controller feature leaves the straight transfer corridor')
             allowed = False
             if approach is not None and permitted_after is not None:
@@ -183,7 +189,9 @@ class CornerPlanner:
             raise ValueError(f'{label}: held grasp closure exceeds the existing Cartesian bounds')
         return dict(checked_samples=len(samples), minimum_neighbor_gap_m=minimum_gap,
                     closure_error_m=maximum_closure, closure_error_rad=maximum_angle,
-                    possible_contact_bound_mm=1000 * max(contact_bounds) if contact_bounds else None)
+                    possible_contact_bound_mm=1000 * max(contact_bounds) if contact_bounds else None,
+                    **(dict(connector='cartesian_feature_line', feature_line_deviation_m=maximum_feature_deviation)
+                       if feature_line is not None else {}))
 
     def group(self, name, states, *, approach=None, permitted_after=None, search=False, feature_line=None):
         start, end = states[0], states[-1]
@@ -642,15 +650,6 @@ class CornerPlanner:
         return proof, sequence
 
 
-def preview_groups(sequence):
-    for step in sequence:
-        if step['kind'] == 'motion':
-            yield step['group']
-        else:
-            yield from (s['forward'] for s in step['steps'])
-            yield from (s['reverse'] for s in reversed(step['steps']))
-
-
 def preview_model(scene, directory):
     from uwa_cell_tasks.reviewed_carton import preview_model as portable_preview
     path = portable_preview(scene.teacher.problem, directory)
@@ -718,10 +717,24 @@ def main():
             try:
                 return planner.connect_cartesian(label, begin, finish)
             except ValueError:
-                return planner.connect(label, begin, HeldPath([begin]), finish, detour=False)
+                groups = planner.connect(label, begin, HeldPath([begin]), finish, detour=False)
+                for group in groups:
+                    group['qualification']['connector'] = 'joint_line'
+                return groups
 
-        return improve_corner_prefix(planner, proof, sequence, operation, names=NAMES, worker_names=WORKER_NAMES,
-                                     check_stationary=check_stationary, ik_budget=min(args.ik_attempts_per_pose, 112))
+        try:
+            return improve_corner_prefix(
+                planner, proof, sequence, operation, names=NAMES, worker_names=WORKER_NAMES,
+                check_stationary=check_stationary, ik_budget=min(args.ik_attempts_per_pose, 112),
+            )
+        except ValueError as error:
+            if not proof['complete']:
+                raise
+            duration = proof['nominal_duration_s']
+            report = {key: operation[key] for key in ('asset_id', 'operation', 'asset_revision')}
+            report.update(selection='reference_retained', reason=str(error),
+                          selected_duration_s=duration, reference_duration_s=duration)
+            return dict(proof, operation_planning=report), sequence
 
     results = []
     if args.qualified_route:
@@ -731,7 +744,12 @@ def main():
     else:
         for order in orders:
             for mode in modes:
-                results.append(qualify_operation(*planner.route(mode, order, args.ik_attempts_per_pose, progress)))
+                original = planner.route(mode, order, args.ik_attempts_per_pose, progress)
+                # Preserve an already qualified sequence if the extra search
+                # is interrupted before the first usable preview is written.
+                if args.scope == 'all' and original[0]['complete'] and not any(p['complete'] for p, _ in results):
+                    write_results(out, planner, args, recipe, tool, scene, [*results, original], render=True)
+                results.append(qualify_operation(*original))
                 if args.scope == 'all':
                     write_results(out, planner, args, recipe, tool, scene, results, render=True)
             if args.scope == 'first' and any(proof['complete'] for proof, _ in results):

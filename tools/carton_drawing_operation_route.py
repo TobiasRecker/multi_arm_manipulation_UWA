@@ -1,11 +1,12 @@
 """Select a checked held-carton drawing route using the pen operation profile."""
 
+import json
 import time
 
 import numpy as np
 
 import plan_carton_drawing_1to1 as drawing
-from carton_drawing_limits import drawing_envelope, drawing_limits
+from carton_drawing_limits import drawing_envelope
 from carton_interaction_poses import PoseAdjustment, WorkerKinematics, retarget_stationary_phases
 from carton_pen_operations import pen_orientation_variants, resolve_pen_operation
 from compare_carton_interaction import (
@@ -18,8 +19,8 @@ from uwa_cell_tasks.reviewed_carton import check_boundaries
 
 
 TRANSFERS = ('present_z_min', 'present_y_min', 'return_from_y_min', 'return_box')
-EDGE_BUDGET = 14
 GEOMETRY_CHECKS_PER_EDGE = 350
+COMPLETE_ALTERNATIVES = 2
 
 
 class _DrawingCase(CartonCase):
@@ -49,7 +50,7 @@ def _phase_variant(key, records, *, roll_rad=0.):
                         dict(records=records, roll_rad=roll_rad))
 
 
-def _bottom_variants(case, phase_ids, resolved, diagnostics):
+def _bottom_variants(case, phase_ids, resolved, diagnostics, preferred_seed):
     records = [case.phases[pid] for pid in phase_ids]
     original = records[0]['start']
     worker = WorkerKinematics(case.teacher)
@@ -74,20 +75,39 @@ def _bottom_variants(case, phase_ids, resolved, diagnostics):
                     q = worker.solve(target, q)
             except ValueError:
                 continue
-            expanded = drawing.expand_periodic_branches(q, (before + after) / 2., case.worker_bounds)
-            for winding in expanded[:2]:
+            nearby = [winding for anchor in (before, (before + after) / 2.)
+                      for winding in drawing.expand_periodic_branches(q, anchor, case.worker_bounds)[:2]]
+            for winding in nearby:
                 if (np.max(np.abs(winding - start_q)) < 1e-5 or
                         any(np.max(np.abs(winding - saved[2])) < 1e-5 for saved in candidates)):
                     continue
-                score = np.max(np.abs(winding - before)) + np.max(np.abs(winding - after))
+                # The incoming start is fixed. The opposite work block may
+                # use an equivalent joint winding if its whole curve fits.
+                nearby_end = drawing.expand_periodic_branches(after, winding, case.worker_bounds)[0]
+                score = np.max(np.abs(winding - before)) + np.max(np.abs(winding - nearby_end))
                 candidates.append((float(score), roll_rad, winding, local, rotation))
     diagnostics['roll_samples'] = [roll_rad for _, roll_rad in rotations]
     diagnostics['station_candidates'] = len(candidates)
-    variants = [_phase_variant('bottom_reference', records)]
+    ordered = sorted(candidates, key=lambda item: item[0])
+    # Preserve the previous/next elbow family when it can reach this surface.
+    # The weakest local cost alone underestimates the time of a branch change.
+    coherent = [item for item in ordered if np.sign(before[2]) == np.sign(item[2][2]) == np.sign(after[2])]
+    nominal = [item for item in coherent if item[1] == 0.]
+    rolled = [item for item in coherent if item[1] != 0.]
+    if preferred_seed is not None:
+        q = worker.solve(entry, preferred_seed)
+        preferred = (0., 0., q, np.eye(3), entry[:3, :3])
+        ordered = [preferred, *rolled, *nominal, *ordered]
+    else:
+        ordered = [*nominal[:1], *rolled[:1], *coherent, *ordered]
+    variants, attempted = [], []
     failures = diagnostics.setdefault('station_rejections', [])
-    for _, roll, q, local, rotation in sorted(candidates, key=lambda item: item[0])[:6]:
-        if len(variants) >= 4:
-            break
+    for _, roll, q, local, rotation in ordered:
+        if len(variants) >= COMPLETE_ALTERNATIVES or len(attempted) >= 6:
+            return variants
+        if any(np.max(np.abs(q - old)) < 1e-5 for old in attempted):
+            continue
+        attempted.append(q)
         state = dict(original, **dict(zip(case.worker_names, q, strict=True)))
 
         def adjusted_target(pose):
@@ -111,22 +131,27 @@ def _bottom_variants(case, phase_ids, resolved, diagnostics):
         except ValueError as error:
             failures.append(dict(roll_rad=roll, reason=str(error)))
             continue
-        variants.append(_phase_variant(f'bottom_{len(variants)}', qualified, roll_rad=roll))
+        variants.append(_phase_variant(f'bottom_{len(variants) + 1}', qualified, roll_rad=roll))
     return variants
 
 
-def _away_variants(case, phase_ids, bottom_variants):
-    reference = [case.phases[pid] for pid in phase_ids]
-    variants = [_phase_variant('away_reference', reference)]
-    for bottom in bottom_variants:
-        try:
-            entry, replacements = opposite_work_on_nearby_winding(case, bottom.exit)
-        except ValueError:
-            continue
-        if replacements and not any(_same_state(case, entry, variant.entry) for variant in variants):
-            records = [replacements[pid] for pid in phase_ids]
-            variants.append(_phase_variant(f'away_{len(variants)}', records))
-    return variants
+def _seed_position(case, path, phase_id):
+    hardware = path / 'hardware_0p1'
+    proof_path = hardware / 'proof.json'
+    proof = json.loads(proof_path.read_bytes())
+    if (proof.get('success') is not True or proof.get('executable') is not False
+            or proof.get('robot_commands_sent') is not False
+            or proof['model_signature'] != case.teacher.problem.signature
+            or proof['worker_arm'] != drawing.WORKER or proof['pen_length_m'] != drawing.PEN_LENGTH_M
+            or not np.array_equal(proof['measured_carton']['dimensions_nominal_m'], case.dimensions)
+            or any(not np.allclose(proof['grasp_offsets'][arm], case.teacher.offsets[arm], atol=1e-9, rtol=0.)
+                   for arm in drawing.HOLDERS)):
+        raise ValueError('The drawing operation seed reference differs from the bound model or grip')
+    phase_path = hardware / f'{phase_id}.json'
+    if drawing.sha256_file(phase_path) != proof['controller_files'][phase_id]:
+        raise ValueError('Drawing operation seed phase changed since qualification')
+    record = json.loads(phase_path.read_bytes())
+    return case.worker(record['start']), drawing.sha256_file(proof_path)
 
 
 def _same_state(case, left, right):
@@ -141,7 +166,7 @@ def _breakdown(records, resolved):
                 reference_duration_s=duration)
 
 
-def choose_drawing_operation_route(teacher, records, *, reference_only=False):
+def choose_drawing_operation_route(teacher, records, *, reference_only=False, seed_reference=None):
     """Compare complete checked alternatives with the already qualified incumbent."""
     begun = time.monotonic()
     resolved = resolve_pen_operation('draw')
@@ -164,73 +189,62 @@ def choose_drawing_operation_route(teacher, records, *, reference_only=False):
     if tuple(away_ids) != OPPOSITE_WORK:
         diagnostics['reason'] = 'Opposite drawing block differs from the checked reference format'
         return records, diagnostics
-    bottom = _bottom_variants(case, bottom_ids, resolved, diagnostics)
-    away = _away_variants(case, away_ids, bottom)
-    return_bottom = [PhaseVariant(f'return_{variant.key}', variant.exit, variant.exit, 0.) for variant in bottom]
-    start = case.phases[TRANSFERS[0]]['start']
-    end = case.phases[TRANSFERS[-1]]['end']
-    velocities = drawing_limits(teacher.speed_percent)['joint_rad_s']
-    transfers = {}
-
-    def checked(request):
-        pid = TRANSFERS[request.boundary]
-        source = case.phases[pid]
-        if _same_state(case, source['start'], request.start) and _same_state(case, source['end'], request.end):
-            return CheckedConnection(source['duration_s'], source)
+    preferred_seed = None
+    if seed_reference is not None:
+        preferred_seed, digest = _seed_position(case, seed_reference, bottom_ids[0])
+        diagnostics['seed_reference'] = dict(path=str(seed_reference), proof_sha256=digest)
+    print('Qualifying held drawing operation alternatives', flush=True)
+    bottom = _bottom_variants(case, bottom_ids, resolved, diagnostics, preferred_seed)
+    reference = _phase_variant('reference', records)
+    checked_variants, attempts, edge_checks = [reference], [], 0
+    for variant in bottom:
+        attempt = dict(variant=variant.key, roll_rad=variant.payload['roll_rad'])
         try:
-            opposite = TRANSFERS[3 - request.boundary]
-            reverse = next((record for record in transfers.get(opposite, ())
-                            if _same_state(case, request.start, record['end'])
-                            and _same_state(case, request.end, record['start'])), None)
-            if reverse is None:
-                found, _ = find_transfer(case, pid, request.start, request.end,
-                                         PoseAdjustment(), PoseAdjustment(), GEOMETRY_CHECKS_PER_EDGE)
-                record = found[0]
-            else:
-                record = qualified_reversal(case, pid, reverse)
-            if not (_same_state(case, request.start, record['start'])
-                    and _same_state(case, request.end, record['end'])):
-                raise ValueError('Controller transition does not join the selected states')
-            transfers.setdefault(pid, []).append(record)
+            far_entry, far_records = opposite_work_on_nearby_winding(case, variant.exit)
+            edge_checks += 1
+            incoming, in_checks = find_transfer(case, TRANSFERS[0], case.phases[TRANSFERS[0]]['start'],
+                                                variant.entry, PoseAdjustment(), PoseAdjustment(),
+                                                GEOMETRY_CHECKS_PER_EDGE)
+            edge_checks += 1
+            outgoing, out_checks = find_transfer(case, TRANSFERS[1], variant.exit, far_entry,
+                                                PoseAdjustment(), PoseAdjustment(), GEOMETRY_CHECKS_PER_EDGE)
+            edge_checks += 2
+            a, b = incoming[0], outgoing[0]
+            c = qualified_reversal(case, TRANSFERS[2], b)
+            d = qualified_reversal(case, TRANSFERS[3], a)
+            far = [far_records.get(pid, case.phases[pid]) for pid in away_ids]
+            chosen = [*records[:first], a, *variant.payload['records'], b,
+                      *far, c, d, *records[last + 1:]]
+            if phase_ids != [record['id'] for record in chosen]:
+                raise ValueError('Selected drawing operation changes a required phase ID')
+            groups = [dict(record, arms=list(record['trajectories'])) for record in chosen]
+            check_boundaries(dict(start=chosen[0]['start'], groups=groups), reference.entry,
+                             reference.exit, drawing.ROBOT_IDS)
+            full = _phase_variant(variant.key, chosen, roll_rad=variant.payload['roll_rad'])
+            checked_variants.append(full)
+            attempt.update(status='qualified', duration_s=full.duration_s,
+                           transfer_methods=[incoming[1].method, outgoing[1].method],
+                           transfer_checks=[in_checks, out_checks])
         except ValueError as error:
-            return RejectedConnection(str(error))
-        return CheckedConnection(record['duration_s'], record)
+            attempt.update(status='rejected', reason=str(error))
+        attempts.append(attempt)
+        print(f"Drawing option {variant.key}: {attempt.get('duration_s', attempt.get('reason'))}", flush=True)
 
-    def lower_bound(request):
-        travel = max(abs(request.start[j] - request.end[j]) for j in case.names)
-        return max(0., travel / velocities - 1e-6)
+    def boundary(request):
+        if not _same_state(case, request.start, request.end):
+            return RejectedConnection('Candidate changes exact drawing boundaries')
+        return CheckedConnection(0.)
 
-    result = select_operation_route([bottom, away, return_bottom], start=start, end=end,
-                                    check_connection=checked, lower_bound=lower_bound,
-                                    max_edge_checks=EDGE_BUDGET)
-    diagnostics.update(route_status=result.status, edge_checks=result.edge_checks,
+    result = select_operation_route([checked_variants], start=reference.entry, end=reference.exit,
+                                    check_connection=boundary)
+    diagnostics.update(route_status=result.status, edge_checks=edge_checks,
                        geometry_checks_per_edge=GEOMETRY_CHECKS_PER_EDGE,
-                       qualified_station_variants=[len(bottom), len(away)],
-                       wall_s=time.monotonic() - begun,
-                       rejected_edges=[dict(boundary=row.boundary, source=row.source_key, target=row.target_key,
-                                            reason=row.reason) for row in result.rejected_connections])
-    if result.route is None:
-        diagnostics['reason'] = 'No complete checked alternative within the search budget'
+                       qualified_station_variants=len(bottom), attempts=attempts,
+                       wall_s=time.monotonic() - begun)
+    winner = result.route.variants[0]
+    if winner.duration_s >= reference.duration_s - 1e-6:
         return records, diagnostics
-
-    route = result.route
-    btm, far, _ = route.variants
-    a, b, c, d = (connection.payload for connection in route.connections)
-    chosen = [*records[:first], a, *btm.payload['records'], b,
-              *far.payload['records'], c, d, *records[last + 1:]]
-    duration = sum(record['duration_s'] for record in chosen)
-    if duration >= diagnostics['reference_duration_s'] - 1e-6:
-        return records, diagnostics
-    if phase_ids != [record['id'] for record in chosen]:
-        raise ValueError('Selected drawing operation changes a required phase ID')
-    try:
-        groups = [dict(record, arms=list(record['trajectories'])) for record in chosen]
-        check_boundaries(dict(start=chosen[0]['start'], groups=groups), records[0]['start'],
-                         records[-1]['end'], drawing.ROBOT_IDS)
-    except ValueError as error:
-        diagnostics['reason'] = str(error)
-        return records, diagnostics
-    diagnostics.update(selection='qualified_alternative', selected_duration_s=duration,
-                       selected_variant_keys=[variant.key for variant in route.variants],
-                       selected_roll_rad={'z_min': btm.payload['roll_rad'], 'y_min': far.payload['roll_rad']})
-    return chosen, diagnostics
+    diagnostics.update(selection='qualified_alternative', selected_duration_s=winner.duration_s,
+                       selected_variant_keys=[winner.key],
+                       selected_roll_rad={'z_min': winner.payload['roll_rad'], 'y_min': 0.})
+    return winner.payload['records'], diagnostics

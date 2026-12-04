@@ -1,5 +1,7 @@
 """Connect checked carton-corner work blocks using the shared operation router."""
 
+from dataclasses import asdict
+import hashlib
 import json
 import time
 
@@ -14,7 +16,7 @@ PREFIX_ALTERNATIVES = 4
 EDGE_CHECK_BUDGET = 36
 
 
-def _groups(sequence):
+def preview_groups(sequence):
     for item in sequence:
         if item['kind'] == 'motion':
             yield item['group']
@@ -24,7 +26,7 @@ def _groups(sequence):
 
 
 def _duration(sequence):
-    return sum(group['duration_s'] for group in _groups(sequence))
+    return sum(group['duration_s'] for group in preview_groups(sequence))
 
 
 def _close(a, b, names):
@@ -72,8 +74,6 @@ def _distinct_candidates(planner, candidates, before, after):
 
 def improve_corner_prefix(planner, proof, original, operation, *, names, worker_names, check_stationary, ik_budget):
     """Choose a fully checked stationary prefix and reuse the exact verified suffix."""
-    from dataclasses import asdict
-
     report = dict(asset_id=operation['asset_id'], operation=operation['operation'],
                   asset_revision=operation['asset_revision'], selection='reference_retained',
                   reference_duration_s=proof['nominal_duration_s'], selected_duration_s=proof['nominal_duration_s'])
@@ -84,9 +84,9 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
     started = time.monotonic()
     count = min(4, len(proof['corner_ids']))
     blocks, reference_connects, remainder = _prefix_blocks(original, count)
-    start = {joint: planner.scene.start[joint] for joint in names}
-    end = remainder[0]['group']['start'] if count < len(proof['corner_ids']) else start
+    start = dict(planner.scene.start)
     suffix = remainder if count < len(proof['corner_ids']) else ()
+    end = dict(start, **suffix[0]['group']['start']) if suffix else start
     reference_connects.append(() if suffix else remainder)
     stationary = set(names) - set(worker_names)
     if any(not _close(start, row, stationary)
@@ -95,15 +95,15 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
         return dict(proof, operation_planning=report), original
 
     pose = planner.object_pose(start)
-    layers, verified_keys = [], []
+    layers, verified_keys, rejected_candidates = [], [], []
     preceding = start
     before_samples, before_ik = planner.audit_samples, planner.ik_calls
     for index, block in enumerate(blocks):
         cid = block[1]['corner_id']
-        entry, exit = block[0]['group']['start'], block[-1]['group']['end']
+        entry, exit = (dict(start, **item) for item in (block[0]['group']['start'], block[-1]['group']['end']))
         reference = PhaseVariant('reference', entry, exit, _duration(block), block)
         layer = [reference]
-        following = blocks[index+1][0]['group']['start'] if index + 1 < count else end
+        following = dict(start, **blocks[index + 1][0]['group']['start']) if index + 1 < count else end
         candidates = planner.approach_candidates(cid, pose, start, preceding, budget=ik_budget,
                                                   pen_operation=operation)
         for candidate in _distinct_candidates(planner, candidates, preceding, following):
@@ -111,10 +111,11 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
                 continue
             try:
                 branch = tuple(planner.make_probe(cid, candidate))
-            except ValueError:
+            except ValueError as exc:
+                rejected_candidates.append(dict(corner_id=cid, roll_rad=candidate.roll_rad, reason=str(exc)))
                 continue
-            layer.append(PhaseVariant(f'roll-{len(layer)}', branch[0]['group']['start'],
-                                      branch[-1]['group']['end'], _duration(branch), branch))
+            layer.append(PhaseVariant(f'roll-{len(layer)}', dict(start, **branch[0]['group']['start']),
+                                      dict(start, **branch[-1]['group']['end']), _duration(branch), branch))
             if len(layer) > PREFIX_ALTERNATIVES:
                 break
         layers.append(layer)
@@ -147,6 +148,9 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
     report.update(landmark_count=count, candidate_counts=[len(layer) for layer in layers],
                   edge_checks=selection.edge_checks, edge_budget=selection.max_edge_checks,
                   route_status=selection.status, planning_s=elapsed,
+                  reference_start_transfer_s=_duration(reference_connects[0]),
+                  selected_start_transfer_s=_duration(reference_connects[0]),
+                  rejected_candidates=rejected_candidates,
                   rejected_connections=[asdict(failure) for failure in selection.rejected_connections])
     updated = dict(proof, operation_planning=report, planning_s=proof['planning_s'] + elapsed,
                    ik_calls=proof['ik_calls'] + planner.ik_calls - before_ik,
@@ -162,12 +166,18 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
     duration = _duration(selected)
     if duration >= proof['nominal_duration_s'] - 1e-8:
         return updated, original
-    groups = list(_groups(selected))
+    groups = list(preview_groups(selected))
     if (not _close(groups[0]['start'], start, names)
             or not _close(groups[-1]['end'], original[-1]['group']['end'], names)
             or any(not _close(a['end'], b['start'], names) for a, b in zip(groups, groups[1:]))):
         raise ValueError('Operation route does not join the checked four-arm start, phases and end')
+    first_edge = selection.route.connections[0]
     report.update(selection='qualified_alternative', selected_duration_s=duration,
+                  selected_start_transfer_s=first_edge.duration_s,
+                  start_transfer_connector_types=[
+                      group['group']['qualification'].get('connector', 'checked_reference')
+                      for group in first_edge.payload
+                  ],
                   selected=[variant.key for variant in selection.route.variants],
                   selected_roll_rad=[variant.payload[1].get('tool_roll_rad') for variant in selection.route.variants])
     return dict(updated, nominal_duration_s=duration,
@@ -176,8 +186,6 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
 
 def load_qualified_reference(path, expected_sha256, planner, order, joint_names):
     """Read a content-bound virtual reference for the offline A/B replay."""
-    import hashlib
-
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise ValueError('The qualified corner replay does not match its supplied SHA-256')

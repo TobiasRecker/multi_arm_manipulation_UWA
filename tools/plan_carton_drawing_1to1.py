@@ -1704,10 +1704,27 @@ def plan_and_qualify(args):
     rejected_references = []
     if keep_holding:
         from carton_drawing_operation_route import choose_drawing_operation_route
+        from published_motion import DRAWING_PROOF_SHA256, preferred_drawing_reference
 
         reference_only = getattr(args, 'reference_only', False)
+        operation_seed = getattr(args, 'operation_seed_reference', None)
         references = getattr(args, 'reuse_from', ())
-        candidates = [(False, repeat_from / 'drawing')] if repeat_from else itertools.product((False, True), references)
+        published = preferred_drawing_reference()
+        preferred = published[0] if published else None
+        incumbent = repeat_from / 'drawing' if repeat_from else None
+        repeats_published = False
+        if incumbent:
+            original = json.loads((incumbent / 'hardware_0p1/proof.json').read_bytes())
+            origin = original.get('continuation', {})
+            repeats_published = (published is not None and origin.get('kind') in ('reused', 'retimed')
+                                 and origin.get('published_reference_sha256') == DRAWING_PROOF_SHA256)
+            can_improve = published is not None and (
+                original.get('speed_percent') != published[1]['speed_percent']
+                or published[1]['total_duration_s'] < original['total_duration_s']
+            )
+            candidates = [(False, preferred), (False, incumbent)] if can_improve else [(False, incumbent)]
+        else:
+            candidates = itertools.product((False, True), references)
         for adapt_grip, reference in candidates:
             method = 'geometry with the current grip' if adapt_grip else 'unchanged controller paths'
             print(f'Checking {method} in {reference}', flush=True)
@@ -1715,14 +1732,23 @@ def plan_and_qualify(args):
                 records, continuation = try_drawing_reference(
                     reference, teacher, model, adapt_grip=adapt_grip, direct_start=repeat_from is not None,
                 )
+                if incumbent and reference == preferred and any(
+                        abs(records[-1]['end'][joint] - teacher.start[joint]) > 1e-8 for joint in model.names):
+                    raise ValueError('The preferred route does not return to the confirmed repeat state.')
             except (ValueError, KeyError, OSError) as error:
-                if repeat_from:
+                if incumbent and reference == incumbent:
                     raise ValueError(f'The held endpoint could not be requalified: {error}') from error
                 rejected_references.append(dict(reference=str(reference), reason=str(error)))
                 print(f'Reference rejected: {error}', flush=True)
                 continue
             reference_records = records
-            records, operation = choose_drawing_operation_route(teacher, records, reference_only=reference_only)
+            reuse_published = not adapt_grip and (reference == preferred or repeats_published)
+            records, operation = choose_drawing_operation_route(
+                teacher, records, seed_reference=operation_seed,
+                reference_only=reference_only or reuse_published,
+            )
+            if reuse_published:
+                continuation = dict(continuation, published_reference_sha256=DRAWING_PROOF_SHA256)
             if operation['selection'] == 'qualified_alternative':
                 retained = sum(old is new and 'reference_sha256' in old
                                for old, new in zip(reference_records, records, strict=True))
@@ -1891,7 +1917,7 @@ def plan_and_qualify(args):
     operation = None
     if keep_holding:
         hw_records, operation = choose_drawing_operation_route(
-            teacher, hw_records, reference_only=reference_only,
+            teacher, hw_records, reference_only=reference_only, seed_reference=operation_seed,
         )
 
     max_closure_m = 0.0
@@ -2062,6 +2088,8 @@ def main():
     parser.add_argument('--reuse-from', type=Path, action='append', default=[])
     parser.add_argument('--reference-only', action='store_true',
                         help='Keep the qualified held-carton reference sequence for an offline comparison')
+    parser.add_argument('--operation-seed-reference', type=Path,
+                        help='Qualified compatible offline drawing package supplying a branch seed')
     args = parser.parse_args()
     plan_and_qualify(args)
 

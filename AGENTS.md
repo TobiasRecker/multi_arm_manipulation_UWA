@@ -1,5 +1,13 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Program Library, Übernahme geprüfter Bahnen, 04.12.2026
+
+- Die vollständig geprüfte feste 264,576-s-Kartonbahn bei passendem
+  gebundenem Griff und Start als Referenz verwenden. Bei Folgeprüfungen
+  die aktuell gesetzten Aufgabengrenzen und Motion Review anwenden.
+  **Wood frame assembly** enthält den adaptiven Modellplan mit zwei
+  neu geprüften Phasen. [Übernahme](../../work/program-library-motion-promotion-20261204.md)
+
 ## Freiheitsgrade aus Werkzeug und Operation, Nutzerauftrag 04.12.2026
 
 - Bei Aufgaben aus einem Prompt das Werkzeug samt Kontaktmerkmal in der

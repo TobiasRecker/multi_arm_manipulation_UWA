@@ -31,8 +31,11 @@ from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availabi
 from run_carton_drawing_continuation import (
     PROGRAM as DRAWING_PROGRAM, catalog as drawing_catalog, validate_request as drawing_request,
 )
+from run_carton_sync_grasp import PROGRAM as SYNC_PROGRAM, catalog as sync_catalog
 from run_return_home import PROGRAM as HOME_PROGRAM, catalog as home_catalog, validate_request as home_request
 from object_scan_library import Scans, catalog as scan_catalog
+from published_motion import (DRAWING_PREVIEW, PREVIEWS as MODEL_PREVIEWS, WOOD_PLAN_URL, WOOD_PREVIEW,
+                              WOOD_PROGRAM, checked_wood_plan, preferred_drawing_reference)
 
 WORKSPACE = ROOT.parents[1]
 PROGRAM_ID = "carton-supported-v1"
@@ -45,6 +48,9 @@ RUN_ARTIFACTS = {
     "corner_benchmark": (CORNER_PROGRAM, "corners/benchmark.json", "application/json"),
     "corner_result": (CORNER_PROGRAM, "execution/result.json", "application/json"),
     "corner_trace": (CORNER_PROGRAM, "execution/contact-trace.jsonl", "text/plain; charset=utf-8"),
+    "sync_preview": (SYNC_PROGRAM, "sync/viewer.html", "text/html; charset=utf-8"),
+    "sync_proof": (SYNC_PROGRAM, "sync/proof.json", "application/json"),
+    "sync_mock": (SYNC_PROGRAM, "sync/mock-result.json", "application/json"),
 }
 PREVIEWS = {"oak_preview", "right_front_preview", "right_rear_preview", "camera_preview",
             "usb_preview", "cross_view_preview", "pen_preview"}
@@ -244,7 +250,19 @@ class Runs:
                        preview=dict(video='/assets/carton-air-trial.mp4', poster='/assets/carton-air-trial-poster.jpg',
                                     caption='Earlier simulation · Carton turning and drawing'))
         corners = corner_catalog(self.directory, self.live_config is not None)
-        return dict(programs=[calibration, multi_camera, program, drawing, corners, pen, home, scan],
+        if (published := preferred_drawing_reference()) and MODEL_PREVIEWS[DRAWING_PREVIEW].is_file():
+            drawing['model_preview'] = DRAWING_PREVIEW
+            drawing['model_duration_s'] = published[1]['total_duration_s']
+        wood = checked_wood_plan()
+        models = []
+        if wood and MODEL_PREVIEWS[WOOD_PREVIEW].is_file():
+            models.append(dict(id=WOOD_PROGRAM, kind='offline_model', title='Wood frame assembly',
+                               description='Compare the fixed and adaptive IK paths for carrying the crossbar and driving the front upper screw.',
+                               object='Crossbar and posts', arms=['Right front', 'Right rear', 'Left rear'],
+                               stages=[], demo_available=False, live_available=False,
+                               model_preview=WOOD_PREVIEW, model_plan=WOOD_PLAN_URL,
+                               model_duration_s=wood[1]['duration_s']))
+        return dict(programs=[calibration, multi_camera, program, drawing, corners, sync_catalog(), *models, pen, home, scan],
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),
@@ -314,7 +332,7 @@ class Runs:
         allowed = {PROGRAM_ID: {"demo", "drawing_demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
                    MULTI_CAMERA_PROGRAM: {'setup', 'gui'}, PEN_PROGRAM: {'inspect', 'plan', 'live'},
                    HOME_PROGRAM: {'demo', 'plan', 'live'}, DRAWING_PROGRAM: {'demo', 'plan', 'live'},
-                   CORNER_PROGRAM: {'demo', 'plan', 'live'}}
+                   CORNER_PROGRAM: {'demo', 'plan', 'live'}, SYNC_PROGRAM: {'demo', 'mock'}}
         if not isinstance(program, str) or not isinstance(mode, str) or program not in allowed or mode not in allowed[program]:
             raise ValueError("Choose a program and execution mode from the library.")
         if program == HOME_PROGRAM and mode != 'demo':
@@ -331,6 +349,8 @@ class Runs:
             corner_request(options, mode)
         elif options is not None:
             raise ValueError("This program mode takes no scene options.")
+        if program == SYNC_PROGRAM and (blocker := sync_catalog()["archive_blocker"]):
+            raise ValueError(blocker)
         with (self.directory / ".run.lock").open("a") as lease:
             try:
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -366,6 +386,9 @@ class Runs:
             elif program == PEN_PROGRAM:
                 command = [sys.executable, str(ROOT / 'tools/run_pen_program.py'),
                            '--mode', mode, '--output', str(output)]
+            elif program == SYNC_PROGRAM:
+                command = [sys.executable, str(ROOT / 'tools/run_carton_sync_grasp.py'),
+                           '--mode', mode, '--output', str(output)]
             elif program == MULTI_CAMERA_PROGRAM:
                 command = [sys.executable, str(ROOT / 'tools/run_multi_camera_program.py'),
                            '--mode', mode, '--output', str(output)]
@@ -399,7 +422,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        policy = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                  "frame-ancestors 'none'; base-uri 'none'" if self.path in MODEL_PREVIEWS else
+                  "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", policy)
         if extra_headers:
             for name, value in extra_headers.items():
                 self.send_header(name, value)
@@ -466,6 +492,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(404, {"error": "Agent job not found."})
         elif self.path.startswith('/api/scans/'):
             self.scan_get()
+        elif self.path in MODEL_PREVIEWS and MODEL_PREVIEWS[self.path].is_file():
+            self.serve_static(MODEL_PREVIEWS[self.path], 'text/html; charset=utf-8')
+        elif self.path == WOOD_PLAN_URL:
+            wood = checked_wood_plan()
+            if wood:
+                self.response(200, wood[0], 'application/json',
+                              extra_headers={'Content-Disposition': 'attachment; filename="wood-frame-plan.json"'})
+            else:
+                self.json(404, {'error': 'Checked wood frame plan not found.'})
         elif self.path.startswith("/api/runs/"):
             identifier, separator, key = self.path.removeprefix("/api/runs/").partition("/artifacts/")
             if separator and key in RUN_ARTIFACTS:

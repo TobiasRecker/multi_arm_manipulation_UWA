@@ -16,6 +16,12 @@ Such- und Rückzugswege über freie Bewegung und koordinierte Präsentationen.
 Der Posevergleich verwendet dieselben Ecken und Limits für die archivierten
 Präsentationen bis 180° und die Suche mit variierten Posen.
 
+Für die ersten vier Ecken mit virtuellem Stift vergleicht **Plan corners**
+zusätzlich mehrere Roll- und Gelenkvarianten über die Folge. Es versucht eine
+gerade kartesische Verbindung, wenn der Karton für den Abschnitt stillsteht.
+Mit in die Bewertung geht der Anschluss an die nachgewiesene Gegenseite ein.
+Vollständiger Rückweg, Start- und Endhaltung gehören zur Qualifikation.
+
 ## Offline wiederholen
 
 ```bash

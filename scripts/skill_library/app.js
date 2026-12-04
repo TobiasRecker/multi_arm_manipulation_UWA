@@ -218,6 +218,8 @@ function programBadgeLabel(program) {
   if (program.kind === "return_to_home") return "Cell return";
   if (program.kind === "carton_drawing_continuation") return "Carton continuation";
   if (program.kind === "carton_corner_contact") return "Corner contact";
+  if (program.kind === "carton_sync_grasp") return "Synchronized grasp";
+  if (program.kind === "offline_model") return "Checked offline model";
   return /air trial/i.test(program.title || "") ? "Cooperative trial" : "Two-arm grasp";
 }
 
@@ -240,7 +242,7 @@ function programCardStatus(program) {
 }
 
 function groupedPrograms(programs) {
-  const manipulationOrder = ["carton-supported-v1", "carton-turn-draw-v1", "pen-left-rear-v1", "return-to-home-v1"];
+  const manipulationOrder = ["carton-supported-v1", "carton-turn-draw-v1", "carton-sync-grasp-v1", "pen-left-rear-v1", "return-to-home-v1"];
   const calibrationOrder = [cameraProgramId, "multi-camera-calibration-capture-v1", "object-scan-v1"];
   const rank = (order, id) => {
     const index = order.indexOf(id);
@@ -482,13 +484,29 @@ function homeOptions() {
 
 function actions(program) {
   const section = element("section", "panel actions");
-  section.append(element("h2", "", "Run program"));
+  const offlineModel = program.kind === "offline_model";
+  section.append(element("h2", "", offlineModel ? "Offline model" : "Run program"));
+  if (program.model_preview) {
+    const buttons = element("div", "run-buttons");
+    const preview = link(program.model_preview, "button secondary", "Compare model paths");
+    preview.target = "_blank";
+    preview.rel = "noopener";
+    buttons.append(preview);
+    if (program.model_plan) buttons.append(link(program.model_plan, "button secondary", "Download checked model plan"));
+    section.append(buttons);
+    if (Number.isFinite(program.model_duration_s)) {
+      const source = offlineModel ? "Checked model" : "Preferred drawing reference at 0.1 rad/s";
+      section.append(element("p", "", `${source} · ${program.model_duration_s.toFixed(1)} s`));
+    }
+  }
+  if (offlineModel) return section;
   const cameraOnly = program.kind === "camera_calibration";
   const multiCamera = program.kind === "multi_camera_capture";
   const pen = program.kind === "pen_grasp";
   const home = program.kind === "return_to_home";
   const drawing = program.kind === "carton_drawing_continuation";
   const corners = program.kind === "carton_corner_contact";
+  const synchronizedGrasp = program.kind === "carton_sync_grasp";
   if (drawing || corners) {
     if (program.held_drawing_run) {
       section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
@@ -532,6 +550,9 @@ function actions(program) {
     } else if (program.live_blocker && !program.held_drawing_run) {
       section.append(element("p", "feedback", program.live_blocker));
     }
+  } else if (synchronizedGrasp) {
+    if (program.archive_blocker) section.append(element("p", "feedback", program.archive_blocker));
+    else section.append(element("p", "", "Both actions use the archived carton grasp. Run mock also exercises the local controllers with simulated force."));
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -561,7 +582,7 @@ function actions(program) {
     section.append(element("p", "feedback", program.live_blocker));
   }
   const demoText = "The offline demo uses saved inputs. It plans motion without connecting to the cell.";
-  if (program.demo_available) section.append(element("p", "", demoText));
+  if (program.demo_available && !synchronizedGrasp) section.append(element("p", "", demoText));
   const buttons = element("div", "run-buttons");
   if (drawing) {
     if (program.plan_available) buttons.append(startButton(program, "plan", "Plan held carton", "secondary"));
@@ -571,6 +592,9 @@ function actions(program) {
     buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
       startButton(program, "live", "Review first corner", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
+  } else if (synchronizedGrasp) {
+    buttons.append(startButton(program, "demo", "Plan and preview", "primary"),
+      startButton(program, "mock", "Run mock", "secondary"));
   } else if (home) {
     buttons.append(startButton(program, "plan", "Plan only", "secondary"),
       startButton(program, "live", "Start program", "primary"));
@@ -630,7 +654,7 @@ function runBadge(run) {
   const label = waiting ? "REVIEW REQUIRED" : incomplete ? "NO COMPLETE PATH" :
     ({ running: "RUNNING", succeeded: "COMPLETE", failed: "FAILED" }[run.state] || "UNKNOWN");
   const mode = { live: "CELL", demo: "OFFLINE DEMO", drawing_demo: "OFFLINE DRAWING", calibrate: "OAK4 CALIBRATION",
-    setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY" }[run.mode];
+    setup: "CAPTURE SETUP", gui: "CAPTURE GUI", inspect: "CAMERA INSPECTION", plan: "PLANNING ONLY", mock: "LOCAL MOCK" }[run.mode];
   return element("strong", `status ${incomplete ? "failed" : run.state}`, `${mode} · ${label}`);
 }
 
@@ -678,6 +702,16 @@ function summarizeResult(result, mode) {
       }[result.outcome] || result.outcome.replaceAll("_", " ").toUpperCase()]);
     }
   }
+  if (typeof result.sync_qualified === "boolean") {
+    rows.push(["Coordinated path", result.sync_qualified ? "OFFLINE QUALIFIED" : "INCOMPLETE"]);
+    if (Number.isFinite(result.min_neighbor_gap_mm)) {
+      rows.push(["Smallest neighbour gap", `${result.min_neighbor_gap_mm.toFixed(1)} mm`]);
+    }
+  }
+  if (typeof result.sync_mock_passed === "boolean") {
+    rows.push(["Mock control", result.sync_mock_passed ? "PASSED" : "FAILED"]);
+  }
+  if (result.sync_preview_note) rows.push(["Motion preview", result.sync_preview_note]);
   const planning = result.operation_planning;
   if (planning) {
     const selection = {
@@ -755,6 +789,9 @@ function artifactLinks(run) {
     ["corner_benchmark", "Open presentation comparison"],
     ["corner_result", "Open corner contact measurements"],
     ["corner_trace", "Open raw force trace"],
+    ["sync_preview", "Open synchronized grasp preview"],
+    ["sync_proof", "Open synchronization qualification report"],
+    ["sync_mock", "Open mock measurements"],
     ["camera_preview", "Camera calibration preview"],
     ["oak_preview", "OAK4 pose preview"],
     ["usb_preview", "OAK Pro native view (inverted mount)"],

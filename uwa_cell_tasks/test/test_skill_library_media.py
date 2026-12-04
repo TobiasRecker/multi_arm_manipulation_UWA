@@ -15,16 +15,29 @@ library = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(library)
 
 
-def test_catalog_programs_have_valid_preview_media(tmp_path):
+def test_catalog_programs_have_valid_preview_media(tmp_path, monkeypatch):
+    preview_file = tmp_path / 'wood-frame.html'
+    preview_file.write_text('<title>Wood frame</title>')
+    monkeypatch.setitem(library.MODEL_PREVIEWS, library.WOOD_PREVIEW, preview_file)
+    monkeypatch.setattr(library, 'checked_wood_plan', lambda: (b'{}', {'duration_s': 49.09}))
     runs = library.Runs(tmp_path)
     programs = runs.catalog()["programs"]
-    assert len(programs) == 8
+    assert len(programs) == 10
     corners = next(p for p in programs if p["id"] == library.CORNER_PROGRAM)
+    synchronized = next(p for p in programs if p["id"] == library.SYNC_PROGRAM)
+    wood = next(p for p in programs if p["id"] == library.WOOD_PROGRAM)
+    assert wood['model_preview'] == library.WOOD_PREVIEW
+    assert wood['model_plan'] == library.WOOD_PLAN_URL
+    assert not wood['live_available'] and not wood['demo_available']
+    with pytest.raises(ValueError, match='execution mode'):
+        runs.start(wood['id'], 'live')
     assert corners["kind"] == "carton_corner_contact"
     assert not corners["live_available"] and corners["live_blocker"]
+    assert synchronized["kind"] == "carton_sync_grasp"
+    assert not synchronized["live_available"]
     for program in programs:
-        if program is corners:
-            continue  # The corner viewer is generated with the individual run.
+        if program in (corners, synchronized, wood):
+            continue
         preview = program.get("preview")
         assert preview and preview.get("video") and preview.get("poster"), program["id"]
         assert preview["video"] in library.STATIC
@@ -63,6 +76,34 @@ def test_corner_library_requires_live_confirmation_and_routes_to_its_runner(tmp_
     assert "--live-config" not in command
     assert run["program"] == library.CORNER_PROGRAM
     assert library.read_json(Path(command[command.index("--request") + 1])) == repeat_options
+
+
+@pytest.mark.parametrize("mode", ("demo", "mock"))
+def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, monkeypatch, mode):
+    import run_carton_sync_grasp as synchronization
+
+    archive = tmp_path / "archive"
+    proof = archive / "hardware_0p1/proof.json"
+    monkeypatch.setattr(synchronization, "REFERENCE", archive)
+    runs = library.Runs(tmp_path / "runs", live_config=tmp_path / "n100.json")
+    with pytest.raises(ValueError, match="execution mode"):
+        runs.start(library.SYNC_PROGRAM, "live")
+    with pytest.raises(ValueError, match="archived held-carton reference"):
+        runs.start(library.SYNC_PROGRAM, mode)
+    proof.parent.mkdir(parents=True)
+    proof.write_text("{}", encoding="utf-8")
+    assert synchronization.catalog()[f"{mode}_available"]
+
+    popen = Mock(return_value=Mock(pid=123))
+    monkeypatch.setattr(library.subprocess, "Popen", popen)
+    monkeypatch.setattr(library, "Thread", Mock())
+    monkeypatch.setattr(library, "process_stamp", lambda _: "process")
+    run = runs.start(library.SYNC_PROGRAM, mode)
+    command = popen.call_args.args[0]
+    assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
+    assert command[command.index("--mode") + 1] == mode
+    assert "--live-config" not in command and "--request" not in command
+    assert run["program"] == library.SYNC_PROGRAM
 
 
 def test_corner_proof_requires_the_declared_run_artifact(tmp_path):

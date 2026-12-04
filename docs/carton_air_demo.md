@@ -17,6 +17,14 @@ Wenn auch das keinen vollständigen Nachweis ergibt, prüft er eine neue
 Drei-Flächen-Bahn. Jede Variante muss den Anschluss und die gesamte Folge
 mit den aktuellen Stillstandspositionen der anderen Arme bestehen.
 
+Das [Operationsprofil des Stifts](tool_operation_freedoms.md) erlaubt
+zusätzlich geprüfte Rollvarianten bei gleicher Zeichenbahn. Der Planer
+vergleicht die Varianten gemeinsam mit den Präsentations- und
+Rückfahrten. Start, Endhaltung, Zeichenspur und Tempo werden für den
+Zeitvergleich gebunden. Eine vollständig geprüfte, schnellere Folge
+kann die gespeicherte Referenz ersetzen. Der Laufbericht zeigt die
+Auswahl und beide Sollzeiten.
+
 **Review dry run** bereitet die gleiche Folge für Motion Review auf dem N100
 vor. In der Freigabe erscheinen das aktuelle OAK4-Bild, der getragene Karton
 und die virtuelle Stiftspitze. Die tatsächliche Bahn beginnt erst nach

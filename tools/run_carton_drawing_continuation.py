@@ -115,9 +115,12 @@ def catalog(runs, live):
 
 
 def references(runs):
+    from published_motion import preferred_drawing_reference
+
     recent = sorted(runs.glob('*/drawing/hardware_0p1/proof.json'),
                     key=lambda p: p.stat().st_mtime, reverse=True)[:3]
-    return [*(p.parents[1] for p in recent), RECORDED_REFERENCE, REFERENCE]
+    published = preferred_drawing_reference()
+    return [*([published[0]] if published else []), *(p.parents[1] for p in recent), RECORDED_REFERENCE, REFERENCE]
 
 
 def drawing_status(out):

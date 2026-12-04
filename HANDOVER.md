@@ -1,5 +1,40 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Geprüfte Program-Library-Referenzen, 04.12.2026
+
+- Der Zeicheneintrag verwendet das hashgebundene 264,576-s-Paket zuerst,
+  soweit Griff, Start und aktueller Zellnachweis passen. In der bestätigten
+  Wiederholung vom archivierten Stand wurden alle 26 Phasen neu geprüft
+  und im Dispatch gebunden. Der parallele Operationsplaner bleibt für
+  abweichende Starts und Griffe verfügbar.
+- **Wood frame assembly** ist als Offline-Modell mit Vergleichsansicht
+  und geprüfter 26-Phasen-Folge im Katalog. Tragphase und axialer Vorschub
+  vorne oben verwenden die adaptiven Stützstellen. Beide Einträge in
+  Chrome mit neu gestarteter eigener lokaler Testinstanz geprüft.
+  Die bereits geöffnete GUI-Instanz benötigt den vorhandenen Bedienknopf
+  **Restart UWA Robot Power**. [Arbeitsprotokoll](../../work/program-library-motion-promotion-20261204.md)
+
+## Operationsprofile in Zeichen- und Eckprogramm, 04.12.2026
+
+- Beide Programme verwenden das versionierte Stiftprofil für erlaubte
+  Längsachsendrehungen. Die App zeigt die Operation, Sollzeiten und
+  Routenauswahl. Geometrie, Grip, Start, Ende und Tempo sind für die
+  Variantenvergleiche gebunden.
+- **Touch eight corners of held carton** vergleicht die ersten vier
+  Ecken gemeinsam bis zum geprüften Anschluss der Gegenseite.
+  590,731 statt 631,113 s für acht Ecken. Start zur ersten Vorposition
+  in 23,244 statt 58,546 s mit geradem, 226,5 mm langem Spitzenweg.
+  Gleicher Ellenbogenzweig bis Ecke 3. Der Übergang zur vierten Ecke
+  verwendet im gewählten Modellablauf den anderen Zweig.
+- **Turn and draw held carton** vergleicht Zeichenblöcke mit passenden
+  Übergängen und Rückfahrten. Der neu geprüfte Lauf mit einem
+  archivierten Gelenk-Startwert für die Unterseite benötigt 264,576
+  statt 412,909 s, mit 130,421 mm minimalem Nachbarabstand. Die
+  ebenfalls geprüfte 90°-Rollvariante der Unterseite benötigt 324,369 s.
+  Die Standardsuche bestätigte 264,576 s aus derselben Ausgangslage
+  ohne zusätzlichen Suchstart und prüfte auch −45° bei gleicher Sollzeit.
+  [Arbeitsprotokoll, Vorschauen und Prüfnachweise](../../work/carton-tool-operation-integration-20261204.md)
+
 ## HTML-Modellvorschauen für Karton und Holzrahmen, 04.12.2026
 
 - `tools/export_interaction_previews.py` schreibt zwei eigenständige
@@ -27,9 +62,9 @@
   die 26 gespeicherten Phasen samt Werkstück- und Greiferanschlüssen bei
   49,096 s. Das Ergebnis bindet die Hashes der Offline-Ausgangsdaten.
   [Nachweis](../../setup/tasks/tool-operation-freedoms-20261204/replay.json)
-- Die neuen Bausteine sind für neue Aufgabenadapter verfügbar. Die
-  bestehenden Programme verwenden weiterhin ihre bisher gebundene
-  Bahnwahl. Bohrer und Keilmarker sind dokumentierte Anwendungsbeispiele
+- Die neuen Bausteine sind für weitere Aufgabenadapter verfügbar.
+  Die ersten beiden konkreten Integrationen sind oben dokumentiert.
+  Bohrer und Keilmarker sind dokumentierte Anwendungsbeispiele
   für weitere Werkzeugprofile. [Schnittstellen](docs/tool_operation_freedoms.md)
 
 ## Acht Ecken des gehaltenen Kartons, 03.12.2026
