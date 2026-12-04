@@ -16,7 +16,6 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from scipy.interpolate import BPoly, CubicHermiteSpline
 from scipy.optimize import minimize_scalar
 from scipy.spatial.transform import Rotation
 import yaml
@@ -24,17 +23,20 @@ import yaml
 # The Library runs tools from the checkout between ROS overlay builds.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'uwa_cell_motion'))
 
-from match_cooperative_handling.rigid_object import pose_error, rigid
+from match_cooperative_handling.rigid_object import pose_error
 from match_ur_hardware.profiles import load_profiles
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_gazebo.configuration import render_description
 from uwa_cell_motion.common import default_layout_path, joint_names, load_layout
 from uwa_cell_motion.object_following import grasp_target, mean_pose, pose_twist, predict_pose
 
+from carton_sync_tracking import (
+    ARMS, HOLDERS, WORKER, HOLDER_CLOSURE_OFFSET_GAIN, LIMITS, PILOT_WORKER_POSE_GAIN,
+    Reference, cartesian_targets, equilibrium_command, limited, pilot_command_limits, pilot_controller_parameters,
+    pose_message,
+)
+
 REPO = Path(__file__).resolve().parents[1]
-WORKER = 'left_rear'
-HOLDERS = ('right_front', 'right_rear')
-ARMS = (WORKER, *HOLDERS)
 DOMAIN = '96'
 RATE_HZ = 100
 DELAY_S = .06
@@ -44,10 +46,7 @@ WRENCH_NAME = 'mock_carton_fts'
 WRENCH_N = 5.
 ADMITTANCE_M_N = .0006
 JTC, WRENCH, ZERO, POSITIVE = 'holder_trajectory', 'synthetic_wrench', 'follower_zero', 'follower_compliant'
-LIMITS = dict(max_linear_velocity=.03, max_angular_velocity=.10, max_joint_velocity=.1,
-              max_joint_acceleration=.2, max_joint_jerk=.5)
-
-
+HOLDER_CONTROL = {arm: arm + '_cartesian' for arm in HOLDERS}
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -66,53 +65,6 @@ def reference_path(path):
     if actual != proof.get('mock_reference_sha256'):
         raise ValueError('Mock reference digest differs from the offline proof')
     return reference, actual
-
-
-def array(value, shape, label):
-    result = np.asarray(value, float)
-    if result.shape != shape or not np.isfinite(result).all():
-        raise ValueError(f'{label} must be finite with shape {shape}')
-    return result
-
-
-class Reference:
-    def __init__(self, raw):
-        self.times = np.asarray(raw['times_s'], float)
-        if (self.times.ndim != 1 or len(self.times) < 3 or not np.isfinite(self.times).all()
-                or self.times[0] != 0. or np.any(np.diff(self.times) <= 0.)):
-            raise ValueError('Mock trajectory requires increasing times from zero')
-        if self.times[-1] > 840.:
-            raise ValueError('Mock reference exceeds the two-replay Library time budget')
-        count = len(self.times)
-        self.initial = {arm: array(raw['initial_joints_rad'][arm], (6,), arm) for arm in ARMS}
-        self.positions = {
-            arm: array(raw['right_joints_rad'][arm], (count, 6), arm + ' positions') for arm in HOLDERS}
-        self.velocities = {
-            arm: array(raw['right_velocity_rad_s'][arm], (count, 6), arm + ' velocities') for arm in HOLDERS}
-        self.accelerations = {
-            arm: array(raw['right_acceleration_rad_s2'][arm], (count, 6), arm + ' accelerations')
-            for arm in HOLDERS}
-        self.interpolation = BPoly.from_derivatives(self.times, np.stack([
-            np.concatenate([values[arm] for arm in HOLDERS], axis=1)
-            for values in (self.positions, self.velocities, self.accelerations)], axis=1))
-        self.velocity = self.interpolation.derivative()
-        self.offsets = {arm: rigid(raw['object_from_tcp'][arm]) for arm in ARMS}
-        self.from_tcp = {arm: np.linalg.inv(self.offsets[arm]) for arm in HOLDERS}
-        self.bases = {arm: rigid(raw['world_from_base'][arm]) for arm in ARMS}
-        self.worker_base = np.linalg.inv(self.bases[WORKER])
-        self.axis = array(raw['left_approach_axis_tcp'], (3,), 'tool-axis')
-        if not np.isclose(np.linalg.norm(self.axis), 1.):
-            raise ValueError('The approach axis needs unit norm')
-        distances = array(raw['left_offset_m'], (count,), 'axial offsets')
-        rates = array(raw['left_offset_rate_m_s'], (count,), 'axial rates')
-        self.distance = CubicHermiteSpline(self.times, distances, rates)
-        if any(not np.allclose(self.positions[arm][0], self.initial[arm], atol=1e-9, rtol=0)
-               for arm in HOLDERS):
-            raise ValueError('Holder trajectories do not begin at the mock initialization')
-
-    def holder_state(self, phase):
-        positions = self.interpolation(np.clip(phase, 0., self.times[-1]))
-        return dict(zip((name for arm in HOLDERS for name in joint_names(arm)), positions))
 
 
 def fixture(chains):
@@ -168,7 +120,7 @@ def interface(parent, category, name, initial=None):
         ET.SubElement(node, 'param', name='initial_value').text = str(initial)
 
 
-def mock_description(model, reference):
+def mock_description(model, reference, *, cartesian_holders=False):
     system = ET.SubElement(model, 'ros2_control', name='isolated_mock', type='system')
     hardware = ET.SubElement(system, 'hardware')
     ET.SubElement(hardware, 'plugin').text = 'mock_components/GenericSystem'
@@ -177,7 +129,7 @@ def mock_description(model, reference):
     for arm in ARMS:
         for name, value in zip(joint_names(arm), reference.initial[arm]):
             joint = ET.SubElement(system, 'joint', name=name)
-            interface(joint, 'command', 'velocity' if arm == WORKER else 'position')
+            interface(joint, 'command', 'velocity' if arm == WORKER or cartesian_holders else 'position')
             interface(joint, 'state', 'position', value)
             interface(joint, 'state', 'velocity', 0.)
     sensor = ET.SubElement(system, 'sensor', name=WRENCH_NAME)
@@ -186,7 +138,7 @@ def mock_description(model, reference):
     return ET.tostring(model, encoding='unicode')
 
 
-def controller_configuration(namespace, path):
+def controller_configuration(namespace, path, *, cartesian_holders=False, command_limits=LIMITS):
     manager = dict(update_rate=RATE_HZ, use_sim_time=False,
                    enforce_command_limits=False, lock_memory=False)
     data = {namespace + '/controller_manager': {'ros__parameters': manager}}
@@ -197,24 +149,28 @@ def controller_configuration(namespace, path):
 
     controller('joint_state_broadcaster', 'joint_state_broadcaster/JointStateBroadcaster',
                use_local_topics=True)
-    controller(JTC, 'joint_trajectory_controller/JointTrajectoryController',
-               joints=[name for arm in HOLDERS for name in joint_names(arm)],
-               command_interfaces=['position'], state_interfaces=['position', 'velocity'],
-               constraints={'stopped_velocity_tolerance': .2, 'goal_time': 0.})
+    if not cartesian_holders:
+        controller(JTC, 'joint_trajectory_controller/JointTrajectoryController',
+                   joints=[name for arm in HOLDERS for name in joint_names(arm)],
+                   command_interfaces=['position'], state_interfaces=['position', 'velocity'],
+                   constraints={'stopped_velocity_tolerance': .2, 'goal_time': 0.})
     controller(WRENCH, 'forward_command_controller/MultiInterfaceForwardCommandController',
                joint=WRENCH_NAME, interface_names=list(WRENCH_AXES))
-    for name, gain in ((ZERO, 0.), (POSITIVE, ADMITTANCE_M_N)):
-        base = WORKER + '_base_link'
+    profiles = ([(arm, name, 0.) for arm, name in {**HOLDER_CONTROL, WORKER: POSITIVE}.items()]
+                if cartesian_holders else [(WORKER, ZERO, 0.), (WORKER, POSITIVE, ADMITTANCE_M_N)])
+    for arm, name, gain in profiles:
+        base = arm + '_base_link'
+        worker = arm == WORKER
+        parameters = pilot_controller_parameters(arm, command_limits) if cartesian_holders else dict(
+            inverse_mode='jparse', use_ft_sensor=worker, require_wrench=worker, ft_sensor_name=WRENCH_NAME,
+            wrench_in_tcp_frame=False, wrench_bias_duration=.4, wrench_filter_alpha=.08,
+            admittance=[gain] * 3 + [0.] * 3, wrench_twist_gain=[0.] * 6,
+            immediate_zero_on_zero_command=False, reset_equilibrium_on_zero_command=False, **LIMITS)
         controller(name, 'mur_control/IntegratedCartesianAdmittanceController',
-                   robot_name=namespace.strip('/'), arm=WORKER, prefix=WORKER + '_',
-                   base_link=base, tip_link=WORKER + '_tool0', debug_base_frame=base, command_frame=base,
+                   robot_name=namespace.strip('/'), arm=arm, prefix=arm + '_',
+                   base_link=base, tip_link=arm + '_tool0', debug_base_frame=base, command_frame=base,
                    equilibrium_frame=name + '_eq', target_frame=name + '_target',
-                   inverse_mode='jparse', joints=joint_names(WORKER), command_joints=joint_names(WORKER),
-                   use_ft_sensor=True, require_wrench=True, ft_sensor_name=WRENCH_NAME,
-                   wrench_in_tcp_frame=False, wrench_bias_duration=.4, wrench_filter_alpha=.08,
-                   admittance=[gain] * 3 + [0.] * 3, wrench_twist_gain=[0.] * 6,
-                   immediate_zero_on_zero_command=False, reset_equilibrium_on_zero_command=False,
-                   **LIMITS)
+                   joints=joint_names(arm), command_joints=joint_names(arm), **parameters)
     path.write_text(yaml.safe_dump(data))
 
 
@@ -224,24 +180,12 @@ def metrics(values):
                 p95=float(np.percentile(np.abs(values), 95)), max=float(np.max(np.abs(values))))
 
 
-def limited(vector, norm):
-    return vector * min(1., norm / max(np.linalg.norm(vector), 1e-12))
-
-
-def pose_message(msg):
-    value = msg.pose
-    result = np.eye(4)
-    result[:3, 3] = (value.position.x, value.position.y, value.position.z)
-    q = value.orientation
-    result[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
-    return result
-
-
 def stamp_seconds(stamp):
     return stamp.sec + stamp.nanosec * 1e-9
 
 
-def run_experiment(directory, reference, chains, description, report, *, compensated):
+def run_experiment(directory, reference, chains, description, report, *, compensated, cartesian_holders=False,
+                   command_limits=LIMITS):
     # Keep ROS imports below the isolation settings in main().
     import rclpy
     from rclpy.action import ActionClient
@@ -259,7 +203,7 @@ def run_experiment(directory, reference, chains, description, report, *, compens
     method = 'compensated' if compensated else 'time_only'
     report['environment'].setdefault('namespaces', {})[method] = namespace
     arguments = directory / 'mock-controllers.yaml'
-    controller_configuration(namespace, arguments)
+    controller_configuration(namespace, arguments, cartesian_holders=cartesian_holders, command_limits=command_limits)
     states = deque(maxlen=80)
     equilibria, targets, forces = {}, {}, {}
     rclpy.init(args=[])
@@ -279,7 +223,10 @@ def run_experiment(directory, reference, chains, description, report, *, compens
     node.create_subscription(JointState, 'joint_state_broadcaster/joint_states', on_state, qos_profile_sensor_data)
     wrench_input = node.create_publisher(Float64MultiArray, WRENCH + '/commands', 10)
     controls = {}
-    for controller in (ZERO, POSITIVE):
+    arms_by_controller = {ZERO: WORKER, POSITIVE: WORKER}
+    if cartesian_holders:
+        arms_by_controller.update({controller: arm for arm, controller in HOLDER_CONTROL.items()})
+    for controller in arms_by_controller:
         controls[controller] = node.create_publisher(TwistStamped, controller + '/equilibrium_twist_cmd', 10)
         node.create_subscription(PoseStamped, controller + '/equilibrium_pose',
                                  lambda msg, key=controller: equilibria.update({key: pose_message(msg)}), 10)
@@ -320,7 +267,7 @@ def run_experiment(directory, reference, chains, description, report, *, compens
     def command(controller, twist):
         msg = TwistStamped()
         msg.header.stamp = node.get_clock().now().to_msg()
-        msg.header.frame_id = WORKER + '_base_link'
+        msg.header.frame_id = arms_by_controller[controller] + '_base_link'
         msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = map(float, twist[:3])
         msg.twist.angular.x, msg.twist.angular.y, msg.twist.angular.z = map(float, twist[3:])
         controls[controller].publish(msg)
@@ -361,6 +308,48 @@ def run_experiment(directory, reference, chains, description, report, *, compens
 
     def object_poses(state):
         return [reference.bases[arm] @ forward(arm, state) @ reference.from_tcp[arm] for arm in HOLDERS]
+
+    def cartesian_replay():
+        """Three Cartesian owners share a phase while the worker follows measured holders."""
+        start = node.get_clock().now().nanoseconds * 1e-9 + .5
+        length = float(reference.times[-1])
+        deadline = time.monotonic() + length + 4.
+        previous = None
+        errors, spreads, orientations, gaps = [], [], [], []
+        joint_samples = []
+
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=.01)
+            if len(states) < 2 or states[-1] is previous:
+                continue
+            latest = previous = states[-1]
+            elapsed = latest[0] - start
+            phase = float(np.clip(elapsed, 0., length))
+            earlier = states[-2]
+            if latest[0] <= earlier[0]:
+                continue
+            targets, pair, target = cartesian_targets(reference, chains, phase, earlier, latest)
+            for arm, controller in {**HOLDER_CONTROL, WORKER: POSITIVE}.items():
+                command(controller, equilibrium_command(equilibria[controller], *targets[arm], command_limits))
+            if elapsed >= 0.:
+                joint_samples.append((elapsed, {name: latest[1][name] for name in all_names}))
+            if 0. <= elapsed <= length:
+                measured = reference.bases[WORKER] @ forward(WORKER, latest[1])
+                error, _ = pose_error(measured, target)
+                spread, angle = pose_error(*pair)
+                errors.append(error)
+                spreads.append(spread)
+                orientations.append(angle)
+                gaps.append(float(reference.distance(phase)) + float(
+                    (target[:3, 3] - measured[:3, 3]) @ (target[:3, :3] @ reference.axis)))
+            if elapsed > length + .25:
+                if len(errors) < 2:
+                    raise RuntimeError('Incomplete three-Cartesian-owner mock replay')
+                return dict(duration_s=length, samples=len(errors), tcp_position_error_m=metrics(errors),
+                            minimum_projected_tcp_offset_m=min(gaps),
+                            holder_object_position_spread_m=metrics(spreads),
+                            holder_object_orientation_spread_rad=metrics(orientations)), joint_samples
+        raise RuntimeError('Three-Cartesian-owner mock did not reach the trajectory end')
 
     def replay():
         action = ActionClient(node, FollowJointTrajectory, JTC + '/follow_joint_trajectory')
@@ -506,18 +495,26 @@ def run_experiment(directory, reference, chains, description, report, *, compens
                                              ListHardwareComponents.Request()).component
                 if len(components) != 1 or components[0].plugin_name != 'mock_components/GenericSystem':
                     raise RuntimeError('Run exclusively with a dedicated GenericSystem manager')
-                all_controllers = ('joint_state_broadcaster', WRENCH, JTC, ZERO, POSITIVE)
+                holders = tuple(HOLDER_CONTROL.values()) if cartesian_holders else (JTC,)
+                initial_follower = POSITIVE if cartesian_holders else ZERO
+                all_controllers = (('joint_state_broadcaster', *holders, POSITIVE) if cartesian_holders else
+                                   ('joint_state_broadcaster', WRENCH, *holders, ZERO, POSITIVE))
                 for name in all_controllers:
                     manager_service(LoadController, 'load_controller', LoadController.Request(name=name))
                     manager_service(ConfigureController, 'configure_controller', ConfigureController.Request(name=name))
-                switch(all_controllers[:-1])
-                spin_until(lambda: len(states) > 12 and ZERO in equilibria and wrench_input.get_subscription_count() > 0,
+                switch(all_controllers if cartesian_holders else all_controllers[:-1])
+                spin_until(lambda: len(states) > 12 and initial_follower in equilibria,
                            5., 'initializing mock sensors and joints')
                 expected_entry, _ = grasp_target(mean_pose(object_poses(states[-1][1])), reference.offsets[WORKER],
                                                   reference.axis, float(reference.distance(0.)), 0., np.zeros(6))
                 entry_error = pose_error(expected_entry, reference.bases[WORKER] @ forward(WORKER, states[-1][1]))
                 if entry_error[0] > .002 or entry_error[1] > .03:
                     raise RuntimeError(f'Mock reference does not begin at the reviewed stand-off: {entry_error}')
+                if cartesian_holders:
+                    spin_until(lambda: all(controller in equilibria for controller in holders),
+                               5., 'initializing both Cartesian holders')
+                    return cartesian_replay()
+                spin_until(lambda: wrench_input.get_subscription_count() > 0, 5., 'connecting synthetic wrench')
                 if compensated:
                     zero = compliance(ZERO, 0.)
                 switch((POSITIVE,), (ZERO,))
@@ -547,13 +544,83 @@ def run_experiment(directory, reference, chains, description, report, *, compens
         rclpy.shutdown()
 
 
+def compare_mock_replays(directory, reference, chains, description, report):
+    for method, compensated in (('replay', True), ('time_only_baseline', False)):
+        isolated = directory / method
+        isolated.mkdir()
+        report[method] = run_experiment(isolated, reference, chains, description, report, compensated=compensated)
+    baseline = report['time_only_baseline']
+    replay = report['replay']
+    report['comparison'] = dict(
+        tcp_position_rmse_improvement_m=baseline['tcp_position_error_m']['rmse'] - replay['tcp_position_error_m']['rmse'],
+        tcp_orientation_rmse_improvement_rad=baseline['tcp_orientation_error_rad']['rmse'] - replay['tcp_orientation_error_rad']['rmse'],
+        mock_tracking_corridor_m=.005, mock_tracking_corridor_rad=np.deg2rad(2.))
+    if (report['comparison']['tcp_position_rmse_improvement_m'] <= 0.
+            or replay['tcp_position_error_m']['max'] > report['comparison']['mock_tracking_corridor_m']
+            or replay['tcp_orientation_error_rad']['max'] > report['comparison']['mock_tracking_corridor_rad']):
+        raise RuntimeError('Mock synchronization did not improve the baseline within the tracking corridor')
+    report['success'] = True
+
+
+def check_pilot_geometry(directory, proof_path, proof, reference, joint_samples):
+    """Check recorded Mock joints offline with both holder-based carton poses and their mean."""
+    from carton_sync_geometry import HeldCarton, JAW, JOINTS
+
+    controller = proof_path.with_name('controller.json')
+    if sha256(controller) != proof['controller_sha256']:
+        raise ValueError('Pilot controller data differ from the offline proof')
+    plan = json.loads(controller.read_text())
+    start = next(point for point in plan['points'] if point['stage'] == 'start_periodic_motion')
+    state = dict(zip(plan['joint_names'], start['positions'], strict=True))
+    if (set(state) != set(JOINTS) or start['finger_positions'][JAW] != 0.
+            or any(not np.allclose([state[name] for name in joint_names(arm)], reference.initial[arm],
+                                   atol=1e-9, rtol=0.) for arm in ARMS)):
+        raise ValueError('Mock must start with the checked pilot joints and open follower gripper')
+    archived_proof = Path(proof['reference_path'])
+    if sha256(archived_proof) != proof['reference_sha256']:
+        raise ValueError('Archived held-carton reference differs from the offline proof')
+    scene = HeldCarton(directory, archived_proof.parent.parent,
+                       source=proof['bound_held_run']['run_dir'])
+    if scene.problem.signature != proof['model_signature'] or scene.carton_binding != proof['carton_geometry']:
+        raise ValueError('Cell or carton geometry differs from the offline proof')
+    state.update(start['finger_positions'])
+    scene.jaws = {name: angle for name, angle in start['finger_positions'].items() if name != JAW}
+    scene.neighbor_gap_m = float('inf')
+    samples = [(0., {}), *joint_samples]
+    for elapsed, joints in samples:
+        state.update(joints)
+        pair = [scene.problem.chains[arm].forward(state) @ reference.from_tcp[arm] for arm in HOLDERS]
+        try:
+            scene.check(mean_pose(pair), state)
+            if not all(scene.physical_check(pose, state, 0.) for pose in pair):
+                raise ValueError('Moving carton collision for a holder-based pose')
+        except ValueError as error:
+            raise ValueError(f'Pilot Mock geometry at {elapsed:.3f} s: {error}') from error
+    return dict(checked_samples=len(samples), minimum_neighbor_gap_m=scene.neighbor_gap_m,
+                carton_pose_estimates=['right_front', 'right_rear', 'mean'],
+                scope='Sampled Mock joints and rigid carton geometry with the follower open, without a deformation model.')
+
+
+def pilot_tracking_advisories(replay):
+    """Keep the earlier comparison targets visible for the contact-free carton pilot."""
+    targets = dict(holder_object_position_spread_m=.0001, holder_object_orientation_spread_rad=.001,
+                   tcp_position_error_m=.005)
+    return [dict(metric=metric, measured=replay[metric]['max'], comparison_target=target)
+            for metric, target in targets.items() if replay[metric]['max'] > target]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument('--plan', type=Path)
     inputs.add_argument('--self-test', action='store_true', help='Run an artificial synchronization reference')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cartesian-holders', action='store_true',
+                        help='Use the same Cartesian controller owner on all three arms for the contact-free pilot')
     args = parser.parse_args()
+    if args.cartesian_holders and (args.plan is None or
+            json.loads(args.plan.with_name('proof.json').read_text()).get('profile') != 'pilot'):
+        parser.error('--cartesian-holders requires an offline contact-free pilot plan')
     args.output = args.output.resolve()
     if args.plan and args.output in {args.plan.resolve(), *(args.plan.parent.resolve() / name for name in
             ('mock_reference.json', 'proof.json', 'controller.json'))}:
@@ -599,23 +666,34 @@ def main():
             text = ET.tostring(model, encoding='unicode')
             chains = {arm: Chain(text, arm + '_base_link', arm + '_tool0') for arm in ARMS}
             reference = fixture(chains) if args.self_test else Reference(raw)
-            description = mock_description(model, reference)
-            for method, compensated in (('replay', True), ('time_only_baseline', False)):
-                isolated = directory / method
-                isolated.mkdir()
-                report[method] = run_experiment(isolated, reference, chains, description, report,
-                                                compensated=compensated)
-            baseline = report['time_only_baseline']
-            replay = report['replay']
-            report['comparison'] = dict(
-                tcp_position_rmse_improvement_m=baseline['tcp_position_error_m']['rmse'] - replay['tcp_position_error_m']['rmse'],
-                tcp_orientation_rmse_improvement_rad=baseline['tcp_orientation_error_rad']['rmse'] - replay['tcp_orientation_error_rad']['rmse'],
-                mock_tracking_corridor_m=.005, mock_tracking_corridor_rad=np.deg2rad(2.))
-            if (report['comparison']['tcp_position_rmse_improvement_m'] <= 0.
-                    or replay['tcp_position_error_m']['max'] > report['comparison']['mock_tracking_corridor_m']
-                    or replay['tcp_orientation_error_rad']['max'] > report['comparison']['mock_tracking_corridor_rad']):
-                raise RuntimeError('Mock synchronization did not improve the baseline within the tracking corridor')
-            report['success'] = True
+            description = mock_description(model, reference, cartesian_holders=args.cartesian_holders)
+            if args.cartesian_holders:
+                proof_path = path.with_name('proof.json')
+                proof = json.loads(proof_path.read_text())
+                command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'])
+                report['environment']['holder_controllers'] = 'mur_control/IntegratedCartesianAdmittanceController'
+                report['environment']['left_command_limits'] = command_limits
+                report['environment']['left_pose_error_gain'] = PILOT_WORKER_POSE_GAIN
+                report['environment']['holder_closure_offset_gain'] = HOLDER_CLOSURE_OFFSET_GAIN
+                report['environment']['controller_profiles'] = {
+                    arm: pilot_controller_parameters(arm, command_limits) for arm in ARMS}
+                report['limitations'] = [
+                    'Kinematic replay of the contact-free profile, with force compliance disabled.',
+                    'Two Cartesian holders share the timed reference and correct their relative pose. Left rear follows their measured tool poses.',
+                    'Only the periodic section and the return to upright are replayed in Mock. Entry is covered by the offline plan.',
+                    'Tracking comparisons are advisory for the open, contact-free 100 mm Avocado carton pilot, per operator assessment.',
+                ]
+                if not np.allclose(reference.distance(reference.times), .1, atol=1e-9, rtol=0.):
+                    raise ValueError('Cartesian pilot replay requires the 100 mm contact-free reference')
+                replay, joint_samples = run_experiment(directory, reference, chains, description, report,
+                                                       compensated=True, cartesian_holders=True,
+                                                       command_limits=command_limits)
+                report['replay'] = replay
+                report['tracking_advisories'] = pilot_tracking_advisories(replay)
+                report['geometry'] = check_pilot_geometry(directory, proof_path, proof, reference, joint_samples)
+                report['success'] = True
+            else:
+                compare_mock_replays(directory, reference, chains, description, report)
         except (Exception, KeyboardInterrupt) as error:
             report['error'] = str(error) or 'ROS Mock interrupted'
     args.output.parent.mkdir(parents=True, exist_ok=True)

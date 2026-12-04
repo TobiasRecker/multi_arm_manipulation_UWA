@@ -14,6 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 ROOT = Path(__file__).resolve().parents[1]
 TRUST = ('Unsure · review every path', 'Familiar · auto-approve low risk', 'Confident · auto-approve low and medium risk')
 CORNER_TASK = 'carton_corner_contact'
+SYNC_TASK = 'carton_sync_pilot'
 OPERATOR_SPEED_NOTES = {
     'carton_drawing_continuation': 'Drawing settings · High-risk dry runs require explicit Motion Review.',
     CORNER_TASK: 'Corner settings · Probe feed up to 5 mm/s · Explicit Motion Review required.',
@@ -224,7 +225,7 @@ class ReviewPanel(QtWidgets.QWidget):
             allowed = enabled and pending
             if kind == 'approve':
                 allowed = allowed and self.export and self.status.get('area_released')
-                if self.item and self.item.get('stage') == 'contact':
+                if self.item and (self.item.get('stage') == 'contact' or self.item.get('task') == SYNC_TASK):
                     allowed = allowed and not self.photo.isNull()
             button.setEnabled(bool(allowed))
 
@@ -506,10 +507,10 @@ class ReviewPanel(QtWidgets.QWidget):
             self.schedule.setText('  →  '.join(lines))
             self.schedule.show()
         image = data['preview'].get('image')
-        if self.item['stage'] == 'contact':
+        if self.item['stage'] == 'contact' or self.item['task'] == SYNC_TASK:
             original = self.item.get('capture_sha256', '')
             if not image or len(original) != 64 or image.get('original_sha256') != original:
-                raise ValueError('Contact photograph does not match the requested capture')
+                raise ValueError('Review photograph does not match the requested capture')
         if image:
             raw = base64.b64decode(image['data_base64'], validate=True)
             if image.get('display_sha256') and hashlib.sha256(raw).hexdigest() != image['display_sha256']:
@@ -519,7 +520,7 @@ class ReviewPanel(QtWidgets.QWidget):
             if image.get('mime_type') not in formats or not pixmap.loadFromData(raw, formats[image['mime_type']]):
                 raise ValueError('Image could not be decoded')
             self.photo = pixmap
-            caption = 'Inspect contact photograph'
+            caption = 'Inspect held carton' if self.item['task'] == SYNC_TASK else 'Inspect contact photograph'
             if image.get('captured_at'):
                 caption += '\n' + image['captured_at']
             self.picture.setText(caption)
@@ -533,16 +534,19 @@ class ReviewPanel(QtWidgets.QWidget):
         if self.photo.isNull():
             return
         viewer = QtWidgets.QDialog(self)
-        viewer.setWindowTitle('Contact photograph · ' + self.key[1][:12])
+        sync = self.item.get('task') == SYNC_TASK
+        viewer.setWindowTitle(('Held carton photograph · ' if sync else 'Contact photograph · ') + self.key[1][:12])
         self.photo_dialog = viewer
         layout = QtWidgets.QVBoxLayout(viewer)
         instructions = {
             'pen_holder_grasp': ' · Check the open left-rear pads around the pen adapter, the holder rim and vertical lift clearance.',
             'return_to_home': ' · Verify the support, grip group and release space against the current image.',
             CORNER_TASK: ' · Check the held carton, selected corner and closed empty left-rear gripper against the checked path.',
+            SYNC_TASK: ' · Check the two right grips and the empty, open left-rear gripper against the checked path.',
         }
         instruction = instructions.get(self.item.get('task'), ' · Check support and both open grippers around the carton walls.')
-        layout.addWidget(plain(f'Contact review · {self.photo.width()} × {self.photo.height()} pixels' + instruction))
+        title = '100 mm pilot review' if sync else 'Contact review'
+        layout.addWidget(plain(f'{title} · {self.photo.width()} × {self.photo.height()} pixels' + instruction))
         scene = QtWidgets.QGraphicsScene(viewer)
         item = scene.addPixmap(self.photo)
         canvas = QtWidgets.QGraphicsView(scene, viewer)

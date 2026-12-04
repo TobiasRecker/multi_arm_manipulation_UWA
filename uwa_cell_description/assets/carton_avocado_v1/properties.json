@@ -13,6 +13,13 @@
     "allowed_areas": ["left_table", "right_table", "across_table_gap"],
     "approved_on": "2026-12-02"
   },
+  "relative_compliance": {
+    "yields_first": "object",
+    "scope": "This open carton under loads from the right UR arms holding it at both ends.",
+    "admittance": "The carton can absorb small differences between the holders' positions. This assessment covers the contact-free pilot.",
+    "assessment": "operator_assessment",
+    "assessed_on": "2026-12-04"
+  },
   "return_to_home": {
     "model_signature": "3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd",
     "arms": ["right_front", "right_rear"],

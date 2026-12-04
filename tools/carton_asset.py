@@ -33,7 +33,7 @@ def catalog_entry():
         description="Open cardboard carton used in the supported-grasp and Return to Home programs.",
         preview=FILE_URL + "preview.png",
         physical_dimensions=dimensions,
-        properties={key: properties[key] for key in ("mass", "placement")},
+        properties={key: properties[key] for key in ("mass", "placement", "relative_compliance") if key in properties},
         files=[dict(label=label, url=FILE_URL + name) for name, label in [
             ("carton.glb", "3D model (GLB)"), ("carton.step", "CAD (STEP)"),
             ("properties.json", "Asset properties (JSON)"),

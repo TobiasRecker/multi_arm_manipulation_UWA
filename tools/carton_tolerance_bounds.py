@@ -265,7 +265,8 @@ class KinematicBounds:
         rotation = _max_vector_norm(rotation_rows - point_at(rotation_rows)) + rotation_remainder
         return float(translation), float(2 * np.arcsin(min(1., rotation / np.sqrt(8.))))
 
-    def check(self, candidate, reference, length_interval, grip_interval, dt, phase, mark=None):
+    def check(self, candidate, reference, length_interval, grip_interval, dt, phase, mark=None,
+              *, reference_translation=None):
         """Return upper bounds, any unresolved constraints, and carton pose bounds.
 
         For the admitted family the worker follows the nominal controller, and
@@ -322,6 +323,8 @@ class KinematicBounds:
         primary = self.chains[first]
         ref_first = np.broadcast_to(reference, candidate.shape)[..., primary.indices]
         nominal = primary.linear_pose(ref_first, self.nominal_offsets[first])
+        if reference_translation is not None:
+            nominal = (nominal[0] + reference_translation, *nominal[1:])
         carton_position, carton_rotation = _pose_distance(poses[first], nominal)
         record('carton_position_m', carton_position, self.fixed_position, first)
         record('carton_rotation_rad', carton_rotation, self.fixed_angle, first)
@@ -340,9 +343,13 @@ class KinematicBounds:
 
             mark = drawing_mark(phase, self.reference_dimensions)
         face, stroke = mark
+        if face is not None and reference_translation is not None:
+            raise ValueError('A translated drawing phase needs a separately adapted tool path')
         nominal_pose = np.eye(4)
         ref_offset = self.nominal_offsets[first][:3, 3]
         nominal_center, nominal_rotation, _, _ = primary.evaluate(point_at(ref_first), ref_offset)
+        if reference_translation is not None:
+            nominal_center += point_at(reference_translation)
         nominal_pose[:3, 3] = nominal_center
         nominal_pose[:3, :3] = nominal_rotation @ self.nominal_offsets[first][:3, :3]
         nominal_motion = _max_vector_norm(nominal[0] - nominal_center) + nominal[2]

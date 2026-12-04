@@ -20,7 +20,7 @@ For the video variant, the follower advances from 100 through 65 and
 30 to 0 mm while the carton turns. The complete longer path has its
 own offline qualification.
 
-## Prepare the contact-free real pilot
+## Review the contact-free 100 mm pilot
 
 In the N100-enabled Library, click **Carton is still held** and confirm
 that both left grippers are empty and **Left rear** is open. The held
@@ -32,10 +32,40 @@ pose is outside the follower's reach for the full cycle, the plan can
 include a checked transfer of the carton by both right arms.
 
 The preparation saves the four-arm snapshot, the qualified model replay
-and a current OAK4 photo. The review package is for inspection. Real
-dispatch requires the real task executor, a common three-arm stop and
-recovery behavior verified on N100, and separate operator Motion Review.
-The preparation issues no motion or gripper targets.
+and a current OAK4 photo. Use **Review 100 mm pilot** after the same grip
+and gripper confirmations to generate a fresh path, rehearse its exact
+Cartesian reference in Mock and submit the path and photograph to
+**Motion Review**. The operator approves the frozen start, pathway and
+photograph there. Treat the task as high risk. The preview includes the
+checked ingress and all three rotation phases.
+
+N100 runs the checked ingress on the normal pausable joint controllers.
+At the 100 mm entry, all three participating arms switch at rest to the
+pilot's Cartesian profile. The two holders share the timed reference.
+Left rear follows the carton estimate from their measured poses. The
+contact-free pilot uses zero force admittance and keeps all grippers in
+their current positions. On completion, the carton is held upright and
+the controller owners return to the normal joint controllers. A common
+stop during Cartesian following ends that attempt. Resume leaves the
+existing hold in place. A further motion needs a new reviewed start.
+
+In the 100 mm pilot's three-controller Mock replay, the difference between
+the two holder-based carton pose estimates and the left TCP tracking error
+are reported against the earlier comparison targets. Exceeding those
+targets produces an advisory for this contact-free task. The replay checks
+recorded joints offline against the cell and the rigid carton geometry at
+each holder-based pose and their mean. These samples cover the motion from
+the 100 mm stand-off through the upright stop. The nominal offline proof
+also covers the preceding transfer and entry.
+
+The holder pose difference describes what the two tool poses imply when
+each is combined with its fixed grip transform. The operator expects the
+open carton to give under small relative errors. The Mock has no physical
+load or deformation model. The nominal path still uses 0.1 mm and 1 mrad
+to verify the numerical consistency of the planned rigid grip. A tracking
+deviation that could affect contact, grasp or clearance in another task
+needs an assessment for that task, with an operator question when the
+consequence is unclear.
 
 ## Reproduce locally
 
@@ -74,9 +104,9 @@ self-contained preview. The mock mode also writes `mock-result.json`.
   proof also covers the preceding entry from the archived lift.
 - The carton and finger geometry support a modeled contact result. The
   Mock results measure tracking and controller response to synthetic
-  force. Physical pad contact, load sharing and real operation require
-  separate evidence. The active N100 protection's Cartesian hold and
-  JTC resume behavior must be resolved for synchronized real operation.
+  force. Physical pad contact and load sharing require separate evidence.
+  The contact-free pilot's stop behavior was checked with the installed
+  protection binary and isolated N100 Mock controllers.
   [N100 operating behavior](minimal_hardware_protection.md#behaviour)
 
 For another object, reuse the common object reference and the relative

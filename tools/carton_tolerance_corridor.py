@@ -209,7 +209,7 @@ class CorridorCheck:
         return dict(self._report(box, 'proven', start, counts, [], min_reserve, fixed_command_budget),
                     pad_tangential_zone=zone)
 
-    def verify_phase(self, pid, box, budget):
+    def verify_phase(self, pid, box, budget, *, world_translation=None):
         start = time.perf_counter()
         counts = Counter()
         min_reserve = None
@@ -219,6 +219,8 @@ class CorridorCheck:
         geometry_cache = {}
         nominal = controller_controls(phase.times, phase.nominal_values)
         mark = drawing_mark(pid, self.family.phases[pid].retarget.dimensions(0.))
+        translation_spline = (BPoly.from_derivatives(phase.times, world_translation)
+                              if world_translation is not None else None)
         for target, _, curves in cells:
             for index, (left, right, c_ref, c_trial) in enumerate(
                     zip(phase.times[:-1], phase.times[1:], nominal, curves, strict=True)):
@@ -230,8 +232,13 @@ class CorridorCheck:
                         return self._report(box, 'unproven', start, counts, [witness], min_reserve)
                     counts['intervals'] += 1
                     dt = t1 - t0
+                    translation_controls = None
+                    if translation_spline is not None:
+                        endpoints = np.stack([translation_spline([t0, t1], nu=order)
+                                              for order in range(3)], axis=1)
+                        translation_controls = controller_controls([t0, t1], endpoints)[0]
                     limits = self.kinematics.check(trial, reference, span.length, span.grip,
-                                                   dt, pid, mark=mark)
+                                                   dt, pid, mark=mark, reference_translation=translation_controls)
                     issues = list(limits['issues'])
                     uncertainty_constraints = ('carton_position_m', 'grip_closure_m',
                                                'virtual_marker_penetration_m', 'virtual_mark_error_m')
@@ -241,7 +248,7 @@ class CorridorCheck:
                         issues.append(dict(kind='fixed_command_kinematic_reserve', reserve_m=command_reserve,
                                            required_m=self.required_error_budget_m))
                     if not issues:
-                        if index not in geometry_cache:
+                        if translation_spline is None and index not in geometry_cache:
                             cover = np.asarray([data[index] for _, _, data in cells])
                             shift, rotation = self.kinematics.reference_carton_excursion(c_ref)
                             # Applies only after the tested parameter cell has
@@ -250,8 +257,8 @@ class CorridorCheck:
                                       rotation + self.kinematics.fixed_angle)
                             geometry_cache[index] = self._evaluate_geometry(phase, cover, box, counts,
                                                                              reference=c_ref, motion=motion)
-                        distances = geometry_cache[index]
-                        if not distances['proven']:
+                        distances = geometry_cache.get(index)
+                        if distances is None or not distances['proven']:
                             distances = self._evaluate_geometry(phase, trial, span, counts,
                                                                 motion=limits['carton_midpoint_excursion'])
                         if distances['proven']:

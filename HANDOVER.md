@@ -1,5 +1,54 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Lokale Kartonbahnkorrektur bei +4,4 mm Länge, 04.12.2026
+
+- Der Offline-Vergleich fand Modellkollisionen in `present_y_min` und
+  `return_from_y_min`. Die lokale Verschiebung um −2,2 mm entlang der
+  mitrotierenden Karton-X-Achse beseitigt beide Konflikte bei festen
+  Griffen. Der rechte hintere Arm folgt im Kern der nominalen Gelenkbahn.
+- Zwei kontinuierliche Phasenprüfungen bestanden. Der vollständige
+  26-Phasen-FCL-Vergleich über 9.177 Zustände bestand bei 264,576 s
+  Sollzeit. Je Ersatzpolynom rund 16 ms, Erkennung und Nachweis der lokalen
+  Korrektur 17,12 s, vollständige Einzelprüfung 13,47 s.
+  [Arbeitsprotokoll](../../work/carton-local-repair-20261204.md)
+
+## Kontaktfreien Synchronisationspiloten vorbereiten, 04.12.2026
+
+- **Prepare 100 mm pilot** übernimmt **Carton is still held** und
+  die Referenzwahl aus dem Zeichenprogramm. Die Bestätigung für die
+  leeren linken Greifer umfasst die offene Stellung links hinten.
+  Der vorbereitende Lauf sammelt Istwinkel und ein OAK4-Bild und prüft
+  die Bahn ohne Fahr- oder Greiferziele.
+- Entwurf für den gemessenen Start aus der abgeschlossenen Zeichenfahrt
+  `640b0457`. Nach Rückzug links und gemeinsamem Umsetzen der Halter
+  eine volle Periode bei 100 mm. 198,11 s in der gesamten Modellfolge,
+  15,94 s pro Periode, 82,35 mm minimaler Nachbararmabstand.
+  Die zwei N100-Abfragen um das Bild herum stimmen bis 0,086 mrad überein.
+  Gemeinsamer Stopp und neuer Start dreier MATCH-Regler sind auf N100 im
+  isolierten Mock bestätigt. Nach Resume blieben die drei Mock-Arme im
+  CollisionHold. Der Drei-Regler-Mock meldet die Abweichungen für den
+  kontaktfreien Fall als Hinweise. Der neue Lauf ergab 1,04 mm Differenz
+  der geschätzten Kartonmittelpunkte und 5,94 mm maximale TCP-Abweichung.
+  4.809 Zustände mit je drei starren Kartonposen bestanden die Offline-
+  Geometrieprüfung bei 82,88 mm kleinstem Nachbararmabstand. Der Mock
+  deckt die Phasen ab dem 100-mm-Einstieg ab. Der nachfolgend vorbereitete
+  Executor und **Review 100 mm pilot** binden JTC-Einfahrt, drei Cartesian-
+  Regler sowie die aktuelle Aufnahme an eine ausdrückliche Motion Review.
+  Das Paket mit exakten N100-Zeitstempeln bestand Modell-, Tempo- und
+  Review-Prüfung auf N100. Separater N100-Mock bestätigte den Reglerwechsel
+  hin und zurück und keinen Wiederanlauf nach Resume. Für das reale
+  Ticket steht die Bestätigung des aktuellen Griffs und der linken Greifer aus.
+  [Ausführung und Review](../../work/carton-sync-live-executor-20261204.md)
+  [Stopp- und Bahnnachweise](../../work/carton-sync-stop-commissioning-20261204.md)
+  [Arbeitsprotokoll und Entwurf](../../work/carton-sync-real-pilot-20261204.md)
+- **Asset Library → Relative compliance** erfasst Avocado-Karton und
+  Holzbalken als qualitative Bedienereinschätzungen. Das Profil des
+  praktisch steifen Balkens sieht Admittanz beim gemeinsamen Halten vor.
+  29 Library-Tests und die Anzeige beider Profile im isolierten Browser
+  bestanden. Die laufende Oberfläche übernimmt den Stand beim nächsten
+  regulären Library-Start.
+  [Nutzerentscheidung und Prüfung](../../work/carton-sync-deviation-policy-20261204.md)
+
 ## Avocado-Karton in der Cell Registry, 04.12.2026
 
 - **Compatible** für die statische Darstellung mit Rohmaßen und die
@@ -33,6 +82,17 @@
   bestand. Bei +4,4 mm Länge fand der FCL-Einzelweg in `present_y_min`
   eine Kollision des rechten hinteren Oberarms mit dem Karton.
   [Nachweis](../../setup/tasks/carton-tolerance-corridor-20261204/measurement-reserve/report.json)
+- `compare_carton_tolerance.py --individual` verwendet den gemeinsamen
+  Offline-Baustein für lokale Translation und speichert den exakt gebundenen
+  Variantenbeleg. Bei +4,4 mm fand er zwei Kollisionsabschnitte des rechten
+  hinteren Oberarms. Die −2,2-mm-Translation entlang Karton-X bestand dort
+  kontinuierlich und die vollständige Folge bestand die FCL-Gegenprobe.
+  ROSmini mit sechs Gegenproben-Workern. 33,03 s Erstprüfung ab Referenz,
+  darunter 18,47 s für Suche und lokale Prüfung und 13,41 s FCL. Drei
+  Wiederholungen mit identischem synthetischem Start 89–103 ms. Separater
+  Anschluss aus versetztem Modellstart 1,98 s einschließlich Wiederverwendung.
+  [Bedienung](docs/carton_tolerance_corridor.md#einzelprüfung-mit-lokaler-korrektur-und-wiederverwendung) ·
+  [Arbeitsprotokoll](../../work/carton-program-proof-reuse-20261204.md)
 
 ## Synchronize and grasp held carton, 04.12.2026
 

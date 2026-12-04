@@ -16,6 +16,14 @@ Stift und Robotiq 2F-85 haben zusätzlich
 [Werkzeug- und Operationsprofile](tool_operation_freedoms.md) mit den
 möglichen Dreh- und Translationsachsen.
 
+**Relative compliance** hält eine qualitative Bedienereinschätzung fest,
+welcher Teil unter den erwarteten Lasten leichter nachgibt. Beim offenen
+Avocado-Karton gibt der Karton nach. Beim Holzbalken gilt das UR-System als
+vergleichsweise nachgiebig. Für mehrere Haltearme sieht das Balkenprofil
+Admittanz vor, damit sie relative Positionsfehler durch Nachgeben
+ausgleichen können. Das Profil ist bereits mit dem zugehörigen Scan
+verknüpft. Ein Modell-Entwurf kann separat aus dem Scan veröffentlicht werden.
+
 ## Holzbalken aufnehmen
 
 1. Lege den Balken auf den Tisch und beschreibe seine Lage und ein eindeutiges

@@ -79,14 +79,14 @@ def test_corner_library_requires_live_confirmation_and_routes_to_its_runner(tmp_
 
 
 @pytest.mark.parametrize("mode", ("demo", "mock", "video"))
-def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, monkeypatch, mode):
+def test_synchronization_runner_uses_archive(tmp_path, monkeypatch, mode):
     import run_carton_sync_grasp as synchronization
 
     archive = tmp_path / "archive"
     proof = archive / "hardware_0p1/proof.json"
     monkeypatch.setattr(synchronization, "REFERENCE", archive)
     runs = library.Runs(tmp_path / "runs", live_config=tmp_path / "n100.json")
-    with pytest.raises(ValueError, match="execution mode"):
+    with pytest.raises(ValueError, match="open and empty"):
         runs.start(library.SYNC_PROGRAM, "live")
     with pytest.raises(ValueError, match="archived held-carton reference"):
         runs.start(library.SYNC_PROGRAM, mode)
@@ -106,7 +106,8 @@ def test_synchronization_runner_uses_archive_and_cannot_launch_live(tmp_path, mo
     assert run["program"] == library.SYNC_PROGRAM
 
 
-def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ("plan", "live"))
+def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path, monkeypatch, mode):
     import run_carton_sync_grasp as synchronization
 
     archive = tmp_path / "archive"
@@ -117,22 +118,22 @@ def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path
     options = dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run="2" * 32)
     runs = library.Runs(tmp_path / "runs", live_config=tmp_path / "n100.json")
     with pytest.raises(ValueError, match="open and empty"):
-        runs.start(library.SYNC_PROGRAM, "plan", options)
+        runs.start(library.SYNC_PROGRAM, mode, options)
     with pytest.raises(ValueError, match="current carton grip"):
-        runs.start(library.SYNC_PROGRAM, "plan", dict(options, left_rear_open=True, held_carton_confirmed=False))
+        runs.start(library.SYNC_PROGRAM, mode, dict(options, left_rear_open=True, held_carton_confirmed=False))
     with pytest.raises(ValueError, match="N100-enabled"):
         library.Runs(tmp_path / "offline").start(
-            library.SYNC_PROGRAM, "plan", dict(options, left_rear_open=True))
+            library.SYNC_PROGRAM, mode, dict(options, left_rear_open=True))
 
     popen = Mock(return_value=Mock(pid=123))
     monkeypatch.setattr(library.subprocess, "Popen", popen)
     monkeypatch.setattr(library, "Thread", Mock())
     monkeypatch.setattr(library, "process_stamp", lambda _: "process")
     request = dict(options, left_rear_open=True)
-    runs.start(library.SYNC_PROGRAM, "plan", request)
+    runs.start(library.SYNC_PROGRAM, mode, request)
     command = popen.call_args.args[0]
     assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
-    assert command[command.index("--mode") + 1] == "plan"
+    assert command[command.index("--mode") + 1] == mode
     assert library.read_json(Path(command[command.index("--request") + 1])) == request
 
 

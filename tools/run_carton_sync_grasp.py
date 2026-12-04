@@ -12,7 +12,7 @@ from run_return_home import observe, sha, write
 
 PROGRAM = "carton-sync-grasp-v1"
 KIND = "carton_sync_grasp"
-MODES = ("demo", "mock", "video", "plan")
+MODES = ("demo", "mock", "video", "plan", "live")
 DEFAULT_RUNS = WORKSPACE / "setup/tasks/uwa_program_library"
 REFERENCE = WORKSPACE / "setup/tasks/carton-drawing-repeat-20261203/offline-repeat"
 REFERENCE_BLOCKER = "The archived held-carton reference is unavailable."
@@ -42,7 +42,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         mock_available=available,
         video_available=available,
         plan_available=live,
-        live_available=False,
+        live_available=live and available,
         plan_blocker=plan_blocker,
         grasp_run=source.name if source else None,
         held_drawing_run=repeat.name if repeat else None,
@@ -56,6 +56,8 @@ def catalog(runs=DEFAULT_RUNS, live=False):
                  description="Measure moving-frame tracking and the Left rear response to simulated force in isolated ROS control."),
             dict(id="pilot_review", title="Prepare the 100 mm real pilot",
                  description="Bind the confirmed grip, fresh arm positions and a carton photo to a contact-free rotation."),
+            dict(id="pilot_motion", title="Run the reviewed 100 mm pilot",
+                 description="Follow the checked entry, hold the 100 mm stand-off through one rotation and finish upright."),
         ],
     )
 
@@ -88,7 +90,7 @@ def pilot_inputs(progress, result, runs, request):
     if "held_drawing_run" in request and (repeat is None or repeat.name != request["held_drawing_run"]):
         raise ValueError("The drawing reference changed. Refresh the Library and confirm the current grip again.")
     progress.update("snapshot", "Reading the current four-arm start for the confirmed carton grip.", result=result)
-    snapshot, _ = observe(progress.output)
+    snapshot, status = observe(progress.output)
     snapshot_path = progress.output / "n100-snapshot.json"
     write(snapshot_path, snapshot)
     result["grasp_run"] = source.name
@@ -96,7 +98,7 @@ def pilot_inputs(progress, result, runs, request):
     if repeat:
         args.extend(("--repeat-from", repeat))
         result["held_drawing_run"] = repeat.name
-    return source, snapshot_path, args
+    return source, snapshot_path, args, status
 
 
 def pilot_review(progress, result, source, snapshot, proof_path):
@@ -134,10 +136,11 @@ def pilot_review(progress, result, source, snapshot, proof_path):
         photo_sha256=sha(photo), original_photo_sha256=sha(capture["photo"]),
         photo_metadata_sha256=sha(capture["metadata"]),
         motion_review_submitted=False, robot_commands_sent=False, executable=False,
-        remaining="Qualify coordinated stop and recovery of the real three-arm controller session.",
+        remaining="Use Review 100 mm pilot to bind a fresh photograph and start to the qualified execution.",
     )
     write(out / "pilot-review.json", review)
     result["artifacts"]["sync_review"] = "pilot-review.json"
+    return capture
 
 
 def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
@@ -148,9 +151,14 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     planner = offline_tool(
         "plan_carton_sync_grasp.py", "--reference", REFERENCE, "--output", package,
     )
-    if mode == "plan":
-        source, snapshot, args = pilot_inputs(progress, result, runs, request)
+    real_start = mode in {"plan", "live"}
+    if real_start:
+        source, snapshot, args, status = pilot_inputs(progress, result, runs, request)
         planner.extend(args)
+        if mode == "live":
+            if not status["area_released"]:
+                raise ValueError("Release the current work area in UWA Robot Power before requesting Motion Review.")
+            planner.extend(("--speed-percent", status["settings"]["speed_percent"]))
         message = "Checking entry and one contact-free cycle from the measured start."
     elif mode == "video":
         planner.extend(("--profile", "video"))
@@ -175,7 +183,7 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     offsets = proof.get("approach_offsets_m")
     if mode == "video" and (not offsets or offsets[0] != 0.1):
         raise ValueError("The synchronization proof must confirm the 100 mm video approach.")
-    if mode == "plan" and (offsets != [0.1] or proof.get("profile") != "pilot"
+    if real_start and (offsets != [0.1] or proof.get("profile") != "pilot"
                            or proof["bound_held_run"].get("snapshot_sha256") != sha(snapshot)):
         raise ValueError("The pilot proof must bind the measured start and fixed 100 mm stand-off.")
     result["sync_qualified"] = True
@@ -193,8 +201,8 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     artifacts["sync_preview"] = "sync/viewer.html"
     if mode == "plan":
         pilot_review(progress, result, source, snapshot, proof_path)
-        return "The contact-free pilot package is ready for inspection. Real dispatch is unavailable."
-    if mode != "mock":
+        return "The contact-free pilot package is ready for inspection."
+    if mode not in {"mock", "live"}:
         return "The complete offline path passed. Open the motion preview and qualification report."
 
     progress.update("mock", "Rehearsing the synchronized motion in isolated mock control.", result=result)
@@ -202,6 +210,8 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     mock_command = offline_tool(
         "run_carton_sync_mock.py", "--plan", package / "controller.json", "--output", mock_path,
     )
+    if mode == "live":
+        mock_command.append("--cartesian-holders")
     mock_error = None
     try:
         logged_command(mock_command, out / "sync-mock.log", 1800)
@@ -215,6 +225,12 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     if mock_error or mock.get("success") is not True:
         raise ValueError(mock.get("error") or mock_error or "The mock synchronization check did not pass.")
     result["sync_mock_passed"] = True
+    if mode == "live":
+        from stage_carton_sync_pilot import stage_and_run
+
+        capture = pilot_review(progress, result, source, snapshot, proof_path)
+        result["sync_execution"] = stage_and_run(progress, result, snapshot, status, capture, mock_path)
+        return "The 100 mm pilot completed. The two right arms still hold the upright carton."
     try:
         render(package, progress, mock=mock_path)
     except (OSError, RuntimeError, ValueError):

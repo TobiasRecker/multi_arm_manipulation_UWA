@@ -1,5 +1,19 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Nachgiebigkeit und Nachführabweichungen, Nutzerentscheidung 04.12.2026
+
+- In der Asset Library qualitativ erfassen, ob unter der üblichen Last
+  eher das Werkstück oder das UR-System nachgibt. Beim offenen Avocado-Karton
+  gibt zuerst der Karton nach. Der Holzbalken gilt für die vorgesehenen
+  UR-Lasten als praktisch steif und braucht beim gemeinsamen Halten
+  Admittanz für relative Positionsfehler. Quelle ist die Bedienereinschätzung.
+- Bei einer Überschreitung die Folgen für Aufgabe und Hardware beurteilen.
+  Optische Abweichungen melden und den Lauf fortsetzen. Bei unklaren Folgen
+  mit konkreter Abweichung und Aufgabenkontext beim Bediener nachfragen.
+  Für diesen kontaktfreien 100-mm-Piloten bleiben rund 1,11 mm Differenz der
+  Kartonposenschätzungen und rund 5,72 mm TCP-Nachführfehler Hinweise.
+  Geometrische Konflikte nach dem bestehenden Verfahren auswerten.
+
 ## Werkstücktoleranzen, Nutzerauftrag 04.12.2026
 
 - Werkstückbewegung und metrische Bearbeitung als Rezept binden. Geometrie,
@@ -9,6 +23,14 @@
 - Knappheit nach richtungsbezogener Gelenkänderung und Reserve priorisieren.
   Einen neuen Start getrennt mit demselben Werkstück und den Aufgabengrenzen
   prüfen. [Karton-Offline-Pilot](docs/carton_tolerance_corridor.md)
+- Bei einem blockierten Tragabschnitt zuerst eine lokale Werkstücktranslation
+  bei festen Griffen prüfen. Die Korrektur an die bestehende Bahn anbinden
+  und die metrische Bearbeitung erhalten. Vor der Aufnahme vermessene
+  Griffvarianten bleiben ein zusätzlicher Freiheitsgrad für größere Abweichungen.
+- Offline-Nachweise an den geprüften Programm-, Zell- und Griffstand binden.
+  Den konkreten Vierarmstart separat prüfen. Korrekturfenster können bei
+  geänderter Geometrie die Suche vorgeben. Die neue Bahn braucht ihren eigenen
+  Nachweis. Die Prüfzeit für die Erstauslegung und den Wiederholungsfall trennen.
 
 ## Bewegten Karton synchron greifen, Nutzerentscheidung 04.12.2026
 
@@ -27,6 +49,11 @@
   Der kontaktfreie Realpilot übernimmt **Carton is still held** und die
   Referenzwahl des Zeichenprogramms, plant mit aktuellen vier Istgelenkständen
   und hält links hinten den leeren Greifer bei 100 mm offen.
+  **Review 100 mm pilot** bindet Bahn, Mock-Nachweis und aktuelles OAK4-Bild
+  an die ausdrückliche Motion Review. Im kartesischen Teil endet der Versuch
+  beim gemeinsamen Software-Stopp. Ein neuer Versuch braucht eine neue
+  geprüfte Startlage. Der Pilot verwendet ein eigenes N100-Reglerprofil
+  bei 0,1 rad/s und leichtem Karton ohne Kontakt der linken Arbeitsbacken.
   [Bedienung](docs/carton_sync_grasp.md)
 
 ## Program Library, Übernahme geprüfter Bahnen, 04.12.2026

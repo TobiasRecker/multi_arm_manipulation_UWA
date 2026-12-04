@@ -1,0 +1,14 @@
+{
+  "scan_id": "e6fa878e0efe44d0aefbc0e4186ca121",
+  "name": "Timber beam",
+  "aliases": ["Wood beam", "Holzbalken"],
+  "properties": {
+    "relative_compliance": {
+      "yields_first": "robot_system",
+      "scope": "This timber beam under the loads the UR arms can apply during shared handling.",
+      "admittance": "Use admittance on the holding arms to accommodate relative pose errors when multiple arms hold the beam.",
+      "assessment": "operator_assessment",
+      "assessed_on": "2026-12-04"
+    }
+  }
+}

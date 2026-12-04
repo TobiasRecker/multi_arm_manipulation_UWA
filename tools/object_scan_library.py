@@ -18,6 +18,7 @@ from tool_operations_catalog import catalog_entries as tool_catalog_entries
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT.parents[1]
+BEAM_HANDLING = ROOT / 'config/digitization/wood_beam_handling.json'
 PROGRAM = 'object-scan-v1'
 IDENTIFIER = re.compile(r'[a-f0-9]{32}')
 CAMERAS = ('oak4', 'oak_pro', 'wrist_left_front', 'wrist_left_rear',
@@ -205,9 +206,22 @@ class Scans:
         return [self.presentation(data) for data in sessions]
 
     def assets(self):
-        assets = [data['asset'] for data in self._sessions() if data['asset'] is not None]
+        beam = read(BEAM_HANDLING)
+        beam_scan = beam['scan_id']
+        sessions = {data['id']: data['asset'] for data in self._sessions()}
+        published = {identifier: asset for identifier, asset in sessions.items() if asset is not None}
+        handling_profiles = []
+        if beam_scan in published:
+            asset = published[beam_scan]
+            published[beam_scan] = {**asset, 'aliases': beam['aliases'],
+                                    'properties': {**asset.get('properties', {}), **beam['properties']}}
+        else:
+            handling_profiles.append(dict(id=beam_scan, name=beam['name'], aliases=beam['aliases'],
+                                          properties=beam['properties'], status='handling_profile',
+                                          source_scan=beam_scan if beam_scan in sessions else None))
         return [catalog_entry(), *tool_catalog_entries(),
-                *sorted(assets, key=lambda asset: asset['updated_at'], reverse=True)]
+                *handling_profiles,
+                *sorted(published.values(), key=lambda asset: asset['updated_at'], reverse=True)]
 
     @staticmethod
     def presentation(data):

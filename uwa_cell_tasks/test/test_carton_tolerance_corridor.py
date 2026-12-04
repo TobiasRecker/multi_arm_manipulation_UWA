@@ -8,13 +8,40 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.interpolate import BPoly
+from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 
+from carton_local_repair import world_translation
 from carton_tolerance_bounds import bound_controls, point_at, split_controls
 from carton_tolerance_corridor import CorridorCheck, ParameterBox, controller_controls, interpolate, seam_error
 from carton_tolerance_retarget import CartonToleranceRetarget
+from offline_motion_proof_cache import OfflineMotionProofCache
 from plan_carton_drawing_1to1 import HOLDERS, ROBOT_IDS, joint_names
+
+
+def test_offline_proof_binds_controller_and_exact_variant_separately_from_hints(tmp_path):
+    cache = OfflineMotionProofCache(tmp_path)
+    family = {'reference_sha256': 'abc', 'model_signature': 'cell-v1'}
+    scope = dict(family, length_m=.0044, tangential_grip_m=0.)
+    changed = dict(scope, length_m=.0043)
+    report = dict(executable=False, robot_commands_sent=False,
+                  individual_audit=dict(geometry_passed=True, original_timing_passed=True))
+    controller = b'{"phases": []}\n'
+    hints = [{'id': 'present_y_min', 'frame': 'carton'}]
+
+    cache.save_hints(family, hints)
+    assert cache.load_hints(family) == hints
+    assert cache.load(scope) is None
+
+    receipt = cache.save(scope, report, {'joint': 0.}, controller)
+    assert cache.load(scope) == (receipt, controller)
+    assert cache.load(changed) is None
+    assert cache.load(dict(scope, model_signature='cell-v2')) is None
+
+    (tmp_path / 'controllers' / f'{receipt["controller_sha256"]}.json').write_bytes(b'{}')
+    assert cache.load(scope) is None
+    assert cache.load_hints(family) == hints
 
 
 def test_bilinear_restriction_contains_all_measurement_uncertainty():
@@ -48,6 +75,27 @@ def test_controller_bounds_cover_motion_between_knots():
         assert np.all(abs(curve(check_times, nu=1)) <= speed)
         assert np.all(abs(curve(check_times, nu=2)) <= acceleration)
         np.testing.assert_allclose(point_at(restricted), curve((begin + end) / 2))
+
+
+def test_carton_frame_translation_rotates_and_joins_at_rest():
+    times = np.arange(11, dtype=float)
+    rotation = Rotation.from_euler('z', .4 * times).as_matrix()
+    poses = np.broadcast_to(np.eye(4), (len(times), 4, 4)).copy()
+    poses[:, :3, :3] = rotation
+    twist = np.zeros((len(times), 6))
+    twist[:, -1] = .4
+    phase = SimpleNamespace(times=times, nominal_object_poses=poses, twist=twist,
+                            twist_rate=np.zeros_like(twist))
+    direction = np.array([-.0022, 0., 0.])
+    window = (1., 3., 7., 9.)
+    pullback = world_translation(phase, window, direction, 'carton')
+    fixed_world = world_translation(phase, window, direction, 'world')
+    for shift in (pullback, fixed_world):
+        np.testing.assert_array_equal(shift[[0, 1, 9, 10]], 0.)
+    np.testing.assert_allclose(pullback[3:8, 0], rotation[3:8] @ direction)
+    np.testing.assert_allclose(pullback[3:8, 1], np.cross(twist[3:8, 3:], pullback[3:8, 0]))
+    np.testing.assert_allclose(pullback[3:8, 2], -.4**2 * pullback[3:8, 0])
+    np.testing.assert_array_equal(fixed_world[3:8, 1:], 0.)
 
 
 def test_phase_seam_checks_velocity_and_acceleration():

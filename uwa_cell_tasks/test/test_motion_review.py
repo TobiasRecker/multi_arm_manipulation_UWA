@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from uwa_cell_tasks.motion_review import ReviewStore, START_PERCENT, TASK, caps
+from uwa_cell_tasks.motion_review import ReviewStore, START_PERCENT, SYNC_TASK, TASK, caps
 from uwa_cell_tasks.carton_review import entry_photo, motion_timing
 
 
@@ -80,6 +80,25 @@ def test_area_or_speed_change_invalidates_a_review(tmp_path):
     with pytest.raises(ValueError):
         store.claim(pending)
     assert caps(START_PERCENT) == pytest.approx((.1, .25/3))
+
+
+def test_carton_sync_pilot_requires_operator_and_bound_photo(tmp_path):
+    store = ReviewStore(tmp_path)
+    store.area('new', True)
+    store.settings(task=SYNC_TASK, trust=100)
+    photo = 'f' * 64
+    meta = dict(packet(risk='high'), task=SYNC_TASK, components=['exact-path-and-photo'], capture_sha256=photo)
+    image = dict(image=dict(original_sha256=photo))
+    with pytest.raises(ValueError, match='high-risk'):
+        store.submit('pilot/reduced-risk', dict(meta, risk='medium'), image)
+    with pytest.raises(ValueError, match='photograph'):
+        store.submit('pilot/wrong-image', meta, dict(image=dict(original_sha256='0' * 64)))
+    identifier = store.submit('pilot', meta, image)
+    assert not store.claim(identifier)
+    store.decide(identifier, store.export(identifier)['sha256'], 'approve')
+    assert store.claim(identifier)
+    store.begin_component(identifier, 'exact-path-and-photo')
+    assert store.finish(identifier, True) == 'done'
 
 
 def test_calibration_motion_needs_its_own_explicit_decision(tmp_path):

@@ -156,22 +156,44 @@ class _PreparedPhase:
         self.twist_rate = ((jacobian @ first_values[:, 2, :, None])[:, :, 0]
                            + model.bias_acceleration(evaluation, first_values[:, 1]))
 
-    def values(self, delta_length_m, delta_grip_y_m):
+    def values(self, delta_length_m, delta_grip_y_m, *, world_translation=None):
+        """Retarget the held carton, optionally translating it along a smooth shared path.
+
+        The translation contains position, velocity and acceleration in world
+        axes at the original controller knots. Phase boundaries are at rest.
+        """
         offsets = self.retarget.grasp_offsets(delta_length_m, delta_grip_y_m)
         values = self.nominal_values.copy()
-        if delta_length_m == 0 and delta_grip_y_m == 0:
+        if world_translation is None and delta_length_m == 0 and delta_grip_y_m == 0:
             return values
+        object_poses = self.nominal_object_poses
+        first_pose = self.first_pose
+        twist_world, twist_rate_world = self.twist, self.twist_rate
+        if world_translation is not None:
+            if self.stationary:
+                raise ValueError('Apply the local translation to a holder transfer phase')
+            translation = np.asarray(world_translation, dtype=float)
+            if (translation.shape != (len(self.times), 3, 3) or not np.isfinite(translation).all()
+                    or np.any(translation[[0, -1]] != 0.0)):
+                raise ValueError('Expected finite world translation with zero boundary position, rate and acceleration')
+            object_poses = object_poses.copy()
+            first_pose = first_pose.copy()
+            twist_world, twist_rate_world = twist_world.copy(), twist_rate_world.copy()
+            object_poses[:, :3, 3] += translation[:, 0]
+            first_pose[:, :3, 3] += translation[:, 0]
+            twist_world[:, :3] += translation[:, 1]
+            twist_rate_world[:, :3] += translation[:, 2]
         # Centered X-only shape variation leaves the three Y/Z feature frames
         # fixed. Existing metric tool paths and parked-arm commands still apply.
-        angular = self.twist[:, 3:]
-        angular_rate = self.twist_rate[:, 3:]
+        angular = twist_world[:, 3:]
+        angular_rate = twist_rate_world[:, 3:]
         for arm in HOLDERS:
             columns = self.retarget.columns[arm]
-            target = self.nominal_object_poses @ offsets[arm]
-            lever = target[:, :3, 3] - self.first_pose[:, :3, 3]
+            target = object_poses @ offsets[arm]
+            lever = target[:, :3, 3] - first_pose[:, :3, 3]
             shift_rate = np.cross(angular, lever)
-            twist = np.column_stack((self.twist[:, :3] + shift_rate, angular))
-            linear_rate = self.twist_rate[:, :3] + np.cross(angular_rate, lever) + np.cross(angular, shift_rate)
+            twist = np.column_stack((twist_world[:, :3] + shift_rate, angular))
+            linear_rate = twist_rate_world[:, :3] + np.cross(angular_rate, lever) + np.cross(angular, shift_rate)
             twist_rate = np.column_stack((linear_rate, angular_rate))
             model = self.retarget.kinematics[arm]
             try:

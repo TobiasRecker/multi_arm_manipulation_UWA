@@ -203,7 +203,7 @@ def periodic_points(scene, start, grasp, amplitude_deg, profile):
     return progress, values, seams
 
 
-def scale_trajectory(scene, times, values, limits):
+def scale_trajectory(scene, times, values, limits, *, transport_times=False):
     """Apply a single common time law and prove bounds on the output quintics."""
     frames = {arm: [dict(frame=arm + '_tool0', offset_m=[0., 0., 0.]),
                     dict(frame=arm + '_robotiq_85_base_link', offset_m=[0., 0., .145])]
@@ -250,6 +250,8 @@ def scale_trajectory(scene, times, values, limits):
         limiting = JOINTS[columns[joint]] + '_velocity'
     for _ in range(4):
         scaled_times = times * scale
+        if transport_times:
+            scaled_times = np.rint(scaled_times * 1e9) / 1e9
         scaled = values.copy()
         scaled[:, 1] /= scale
         scaled[:, 2] /= scale**2
@@ -396,11 +398,11 @@ def write_outputs(output, scene, times, values, transfer_s, entry_s, period_s, p
                 model_urdf=model, model_urdf_sha256=model_sha, stages=stages)
 
 
-def time_connector(scene, rows, limits, label):
+def time_connector(scene, rows, limits, label, *, transport_times=False):
     base_times, entry_values, _, _ = controller_spline(
         rows, np.linspace(0., 1., len(rows)),
         (limits['joint_rad_s'], limits['acceleration_rad_s2'], limits['left_jerk_rad_s3']), label)
-    _, times, values, limiting = scale_trajectory(scene, base_times, entry_values, limits)
+    _, times, values, limiting = scale_trajectory(scene, base_times, entry_values, limits, transport_times=transport_times)
     return times, values, limiting
 
 
@@ -421,7 +423,7 @@ def pilot_centers(scene, profile, limits):
         for row in route:
             state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
             rows.append([state[j] for j in JOINTS])
-        park_connector = time_connector(scene, rows, limits, 'park_open_worker')
+        park_connector = time_connector(scene, rows, limits, 'park_open_worker', transport_times=True)
     for fraction in (1., .75, .5):
         candidate = copy(scene)
         displacement = fraction * (scene.lift_center[:3, 3] - scene.center[:3, 3])
@@ -434,7 +436,7 @@ def pilot_centers(scene, profile, limits):
                 q = scene.teacher.solve(target, q)
                 scene.check(target, q)
                 rows.append([q[j] for j in JOINTS])
-            times, values, limit = time_connector(scene, rows, limits, 'reposition_held_carton')
+            times, values, limit = time_connector(scene, rows, limits, 'reposition_held_carton', transport_times=True)
             if park_connector is not None:
                 park_times, park_values, _ = park_connector
                 if np.max(np.abs(park_values[-1] - values[0])) > 1e-6:
@@ -454,7 +456,8 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
     for row in route:
         state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
         rows.append([state[j] for j in JOINTS])
-    entry_times, entry, entry_limit = time_connector(scene, rows, limits, 'enter_standoff')
+    entry_times, entry, entry_limit = time_connector(scene, rows, limits, 'enter_standoff',
+                                                     transport_times=not profile.contact)
     transfer_s = 0.
     if connector is not None:
         transfer_times, transfer, _ = connector

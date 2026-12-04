@@ -55,6 +55,7 @@ RUN_ARTIFACTS = {
     "sync_mock": (SYNC_PROGRAM, "sync/mock-result.json", "application/json"),
     "sync_photo": (SYNC_PROGRAM, "pilot-photo.jpg", "image/jpeg"),
     "sync_review": (SYNC_PROGRAM, "pilot-review.json", "application/json"),
+    "sync_execution": (SYNC_PROGRAM, "execution/result.json", "application/json"),
 }
 PREVIEWS = {"oak_preview", "right_front_preview", "right_rear_preview", "camera_preview",
             "usb_preview", "cross_view_preview", "pen_preview"}
@@ -352,7 +353,7 @@ class Runs:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
             corner_request(options, mode)
-        elif program == SYNC_PROGRAM and mode == 'plan':
+        elif program == SYNC_PROGRAM and mode in {'plan', 'live'}:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
             validate_pilot_request(options)

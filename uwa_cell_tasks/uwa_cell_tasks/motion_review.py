@@ -13,7 +13,8 @@ import uuid
 TASK = "carton_supported_grasp"
 DRAWING_TASK = "carton_drawing_continuation"
 CORNER_TASK = "carton_corner_contact"
-SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
+SYNC_TASK = "carton_sync_pilot"
+SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, SYNC_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
 TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_speed_percent"}
 TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact"}
 START_PERCENT = 100 / 3
@@ -197,17 +198,19 @@ class ReviewStore:
             raise ValueError("Unsupported task, stage or risk")
         if meta["task"] == CORNER_TASK and (meta["stage"] != "contact" or meta["risk"] != "high"):
             raise ValueError("Corner contact requires explicit high-risk contact review")
+        if meta["task"] == SYNC_TASK and (meta["stage"] != "motion" or meta["risk"] != "high"):
+            raise ValueError("The 100 mm carton pilot requires explicit high-risk motion review")
         if not meta["reason"].strip() or not meta["components"]:
             raise ValueError("A reason and a bound action are required")
         if meta["stage"] == "contact" and (not preview.get("image")
                 or (meta["risk"] == "low" and meta["task"] != "return_to_home")):
             raise ValueError("Contact requires current visual evidence and an eligible risk rating")
-        if meta["task"] == CORNER_TASK:
+        if meta["task"] in (CORNER_TASK, SYNC_TASK):
             capture = meta.get("capture_sha256")
-            image = preview["image"]
+            image = preview.get("image")
             if (not isinstance(image, dict) or not isinstance(capture, str)
                     or not re.fullmatch(r"[a-f0-9]{64}", capture) or image.get("original_sha256") != capture):
-                raise ValueError("Corner contact photograph does not match the requested capture")
+                raise ValueError("The task photograph does not match the requested capture")
         content = encoded(preview)
         sha = digest(encoded([operation, meta, digest(content.encode())]).encode())
         with self.write() as db:

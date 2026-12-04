@@ -163,7 +163,7 @@ function scanUrl(id) {
 }
 
 export function assetUrl(asset) {
-  return asset.status === "registered" ? `#assets/${encodeURIComponent(asset.id)}` : scanUrl(asset.scan_id || asset.id);
+  return asset.status === "draft" ? scanUrl(asset.scan_id || asset.id) : `#assets/${encodeURIComponent(asset.id)}`;
 }
 
 function newScanForm(view) {
@@ -585,6 +585,16 @@ function assetProperties(asset) {
   if (data.placement?.allowed_areas?.length) {
     rows.push(["Allowed placement areas", data.placement.allowed_areas.map(area => areas[area] || area).join(" · ")]);
   }
+  const compliance = data.relative_compliance;
+  if (compliance) {
+    const response = {
+      object: "The object deforms more readily than the robot system.",
+      robot_system: "The robot system gives way more readily than the object.",
+    }[compliance.yields_first];
+    if (response) rows.push(["Relative compliance", [response, compliance.scope,
+      compliance.assessment === "operator_assessment" ? "Qualitative operator assessment." : ""].filter(Boolean).join(" ")]);
+    if (compliance.admittance) rows.push(["Shared handling", compliance.admittance]);
+  }
   if (dimensions) {
     const mm = value => Math.round(value * 1000);
     const range = values => values.map(mm).join("–");
@@ -636,9 +646,10 @@ function assetCard(asset, standalone = false) {
   const card = el("article", "panel scan-panel asset-card");
   const body = el("div", "asset-copy");
   if (asset.status === "draft") body.append(el("strong", "status", "ASSET DRAFT"));
+  if (asset.status === "handling_profile") body.append(el("strong", "status", "HANDLING PROFILE"));
   if (!standalone) {
     const title = el("h2");
-    title.append(asset.status === "registered" ? link(assetUrl(asset), "text-link", asset.name) : asset.name);
+    title.append(asset.status === "draft" ? asset.name : link(assetUrl(asset), "text-link", asset.name));
     body.append(title);
   }
   if (asset.description) body.append(el("p", "", asset.description));
@@ -688,7 +699,8 @@ function assetCard(asset, standalone = false) {
     }
   }
   if (files.childElementCount) body.append(files);
-  if (asset.status !== "registered") body.append(link(assetUrl(asset), "text-link", "Open source scan"));
+  const source = asset.source_scan || (asset.status === "draft" ? asset.scan_id || asset.id : null);
+  if (source) body.append(link(scanUrl(source), "text-link", "Open source scan"));
   card.append(body);
   return card;
 }
@@ -698,7 +710,7 @@ function renderAssets(view, assets) {
   const start = link(programUrl, "button primary", "Open Object scan");
   const intro = heading("Asset library", "", ["#library", "Program library"], [start]);
   if (view.route.id) {
-    const asset = assets.find(item => item.status === "registered" && item.id === view.route.id);
+    const asset = assets.find(item => item.id === view.route.id);
     if (!asset) throw new Error("Asset not found.");
     view.root.replaceChildren(heading(asset.name, "", ["#assets", "Asset library"]), assetCard(asset, true));
     return;

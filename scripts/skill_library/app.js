@@ -348,7 +348,7 @@ function drawingStart(program, mode) {
 }
 
 function confirmedCartonStart(program, mode) {
-  return drawingStart(program, mode) || (program?.kind === "carton_sync_grasp" && mode === "plan");
+  return drawingStart(program, mode) || (program?.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode));
 }
 
 function drawingConfirmationKey(program) {
@@ -576,7 +576,7 @@ function actions(program) {
       }
     }
     if (synchronizedGrasp) {
-      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the confirmed grip and the current arm positions. Preparation collects a carton photo and sends no motion."));
+      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the confirmed grip and current arm positions. Review 100 mm pilot sends the checked path and a current photo to Motion Review for approval."));
       for (const blocker of new Set([program.plan_blocker, program.archive_blocker].filter(Boolean))) {
         section.append(element("p", "feedback", blocker));
       }
@@ -621,7 +621,8 @@ function actions(program) {
       startButton(program, "live", "Review first corner", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
-    buttons.append(startButton(program, "plan", "Prepare 100 mm pilot", "primary"),
+    if (program.live_available) buttons.append(startButton(program, "live", "Review 100 mm pilot", "primary"));
+    buttons.append(startButton(program, "plan", "Prepare 100 mm pilot", "secondary"),
       startButton(program, "demo", "Plan and preview", "secondary"),
       startButton(program, "video", "Plan 100 mm preview", "secondary"),
       startButton(program, "mock", "Run mock", "secondary"));
@@ -830,6 +831,7 @@ function artifactLinks(run) {
     ["corner_result", "Open corner contact measurements"],
     ["corner_trace", "Open raw force trace"],
     ["sync_preview", "Open synchronized grasp preview"],
+    ["sync_execution", "Open pilot execution report"],
     ["sync_proof", "Open synchronization qualification report"],
     ["sync_mock", "Open mock measurements"],
     ["sync_photo", "Open current carton photo"],
@@ -1341,7 +1343,7 @@ async function poll() {
 
 async function start(program, mode) {
   const heldStart = confirmedCartonStart(program, mode);
-  const synchronizedPilot = program.kind === "carton_sync_grasp" && mode === "plan";
+  const synchronizedPilot = program.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode);
   const busy = state.pending || state.run?.state === "running";
   if (busy || (!heldStart && !program[`${mode}_available`])) {
     if (heldStart) {

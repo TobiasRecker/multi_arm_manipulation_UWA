@@ -1,8 +1,8 @@
 # Werkstücktoleranzen für Turn and draw held carton
 
 Der Offline-Pilot verwendet die 26 Controllerphasen der 264,576-s-Referenz
-für den gehaltenen Avocado-Karton. Der Werkstückmittelpunkt folgt derselben
-Positions- und Orientierungskurve. Die Zeichnung bleibt metrisch auf den
+für den gehaltenen Avocado-Karton. Im Toleranzkorridor folgt der Werkstückmittelpunkt
+derselben Positions- und Orientierungskurve. Die Zeichnung bleibt metrisch auf den
 ursprünglichen Arbeitsflächen verankert, etwa der Kreis mit 25 mm Radius.
 Für jede Variante gelten dieselben Controllerzeiten und Aufgabengrenzen.
 [Zeichenprogramm](carton_air_demo.md#turn-and-draw-held-carton)
@@ -82,14 +82,6 @@ Der Planer prüft den simulierten Griffschluss und berechnet einen separat
 geprüften Anschluss an den Einstieg. Der geparkte linke vordere Arm muss zur
 Referenz passen. Für eine Realfahrt gilt die reguläre Motion Review.
 
-Für einen einzelnen Modellkarton außerhalb des nachgewiesenen Bereichs
-steht die bestehende Offline-Einzelprüfung zur Verfügung.
-
-```bash
-python3 "$cell/tools/compare_carton_tolerance.py" --individual \
-  --length-mm 2 --grip-y-mm 0 --output setup/tasks/carton-tolerance-individual-example
-```
-
 ## Geltungsbereich
 
 Die Geometrieprüfung übernimmt die archivierten Ausnahmen für die
@@ -100,3 +92,59 @@ brauchen eine eigene physische Prüfung. Für eine reale Instanz sind eine
 aktuelle Griffbindung und Vermessung mit bekannter Unsicherheit erforderlich.
 Die vorhandene OAK4-Posebestimmung setzt die Kartonmaße als Eingabe voraus.
 [Kartonlokalisierung](carton_geometry_localization.md)
+
+## Einzelprüfung mit lokaler Korrektur und Wiederverwendung
+
+`--individual` prüft einen einzelnen exakten Modellkarton. Es verwendet die
+festen Griffe der Variante und sucht in den Tragphasen nach Kollisionsabschnitten.
+Dort vergleicht es zwei örtlich begrenzte Verschiebungen.
+Die Verschiebung ist entweder in Weltkoordinaten konstant oder dreht sich
+mit dem Karton. Beide werden glatt ein- und ausgeblendet. In den Zeichenphasen
+folgen die Halter und der Arbeitsarm derselben Bahn wie vor der Korrektur.
+
+```bash
+python3 "$cell/tools/compare_carton_tolerance.py" --individual \
+  --length-mm 4.4 --grip-y-mm 0 --anchor-arm right_rear \
+  --output setup/tasks/carton-tolerance-individual-example
+```
+
+Bei +4,4 mm Länge und nominellem tangentialem Griffversatz bestand die
+Verschiebung um 2,2 mm entlang der mitrotierenden Karton-X-Achse. Sie greift
+in `present_y_min` und `return_from_y_min` ein. Im kritischen Abschnitt fährt
+der rechte hintere Halter seine nominale Gelenkbahn. Die gegenüberliegende
+Griffpose wandert kinematisch um bis zu 4,4 mm relativ zur Referenz.
+
+Der Erstlauf prüft die geänderten Phasen kontinuierlich im Modell und
+alle 26 Phasen mit der vorhandenen FCL-Einzelprüfung. `report.json` enthält
+Kollisionspaar, Korrekturfenster und Prüfzeiten. `individual-model.json`
+enthält die vollständige Offline-Steuerfolge. Der Nachweis wird lokal
+unter `setup/tasks/carton-tolerance-proof-cache` gespeichert. Der geprüfte
++4,4-mm-Fall ist dort hinterlegt. `--cache-dir` kann einen eigenen Speicher
+vorgeben.
+
+Für eine Wiederholung denselben Aufruf mit neuem Ausgabeordner verwenden.
+Der Nachweis bindet Referenz, Zellmodell, Prüfer, Zeitgrenzen, Maße und
+Griffparameter. Bei Übereinstimmung meldet der Bericht `cache: reused`.
+Bei veränderten Maßen oder Griffparametern können die gespeicherten
+Korrekturfenster die Suche beschleunigen. Die örtliche Korrektur und der
+vollständige FCL-Lauf werden für die neue Variante geprüft. Ein Start aus
+`--start-snapshot PFAD` wird getrennt gebunden. Weicht er ab, wird der
+Anschluss zur geprüften Bahn separat geplant und geprüft.
+
+Auf ROSmini brauchte der erstmalige +4,4-mm-Modelllauf 33,03 s,
+davon 18,47 s für Suche und lokale Korrekturprüfung und 13,41 s für
+die 26-phasige Gegenprobe mit sechs FCL-Workern. Drei Wiederholungen mit
+identischem Vierarmstart dauerten 89–103 ms. Ein synthetisch um 4 mm
+versetzter Start mit zusätzlichem Arbeitsarmversatz brauchte 1,98 s
+einschließlich separat geprüftem Anschluss. Die Messung beginnt bei
+vorliegender Referenzbahn. Der +4,4-mm-Beleg gilt für die exakte
+Modellvariante. Für einen Messbereich mit Unsicherheit gilt die
+Korridorprüfung. [Erstprüfung](../../../setup/tasks/carton-program-proof-reuse-20261204/initial/report.json) ·
+[Wiederholung](../../../setup/tasks/carton-program-proof-reuse-20261204/repeat-2/report.json) ·
+[Anschluss](../../../setup/tasks/carton-program-proof-reuse-20261204/repeat-shifted/report.json)
+
+Beim selben +4,3-mm-Modell brauchten Suche und lokale Prüfung mit den
+beiden +4,4-mm-Korrekturfenstern 16,49 s und mit leerem Speicher 18,16 s.
+Für den Gesamtlauf wurden 30,90 s beziehungsweise 33,26 s gemessen. Beide
+Varianten bestanden die vollständige Prüfung. [Mit Korrekturfenstern](../../../setup/tasks/carton-program-proof-reuse-20261204/changed-4p3/report.json) ·
+[Ohne Korrekturfenster](../../../setup/tasks/carton-program-proof-reuse-20261204/changed-4p3-cold/report.json)

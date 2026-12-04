@@ -1,0 +1,149 @@
+"""Bind the full checked 100 mm pilot to the observed start and its review preview."""
+
+import hashlib
+import json
+import math
+
+import numpy as np
+
+from carton_sync_tracking import ARMS, HOLDERS, Reference, WORKER, pilot_command_limits, pilot_controller_parameters
+from uwa_cell_motion.common import ROBOT_IDS, joint_names
+from uwa_cell_tasks.motion_review import caps
+from uwa_cell_tasks.reviewed_carton import check_boundaries
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+PERIODIC = ('start_periodic_motion', 'track_at_100_mm', 'stop_upright_open')
+STAGES = ('enter_standoff', *PERIODIC)
+ALL_JOINTS = [name for arm in ROBOT_IDS for name in joint_names(arm)]
+WORKER_JAW = f'{WORKER}_robotiq_85_left_knuckle_joint'
+
+
+def timed_groups(controller):
+    joints = controller['joint_names']
+    if joints != ALL_JOINTS:
+        raise ValueError('The pilot must bind all 24 arm joints in calibrated model order.')
+    names = {arm: joint_names(arm) for arm in ARMS}
+    indices = {arm: [joints.index(name) for name in names[arm]] for arm in ARMS}
+    points = controller['points']
+    times = np.asarray([point['time_s'] for point in points])
+    if not np.isfinite(times).all() or times[0] != 0. or np.any(np.diff(times) <= 0.):
+        raise ValueError('Invalid pilot timestamps.')
+    stages = [stage['id'] for stage in controller['stages']]
+    if tuple(stages) not in (STAGES, ('reposition_held_carton', *STAGES)):
+        raise ValueError('Unexpected pilot phase sequence.')
+    parked = [joints.index(name) for name in joint_names('left_front')]
+    fingers = points[0]['finger_positions']
+    if (fingers[WORKER_JAW] != 0. or any(point['grasp_closed'] or point['finger_positions'] != fingers for point in points)
+            or any(abs(point['positions'][index] - points[0]['positions'][index]) > 1e-10 or
+                   abs(point['velocities'][index]) > 1e-10 or abs(point['accelerations'][index]) > 1e-10
+                   for point in points for index in parked)):
+        raise ValueError('The idle arm and all grippers must keep their reviewed positions.')
+    groups = []
+    last = 0
+    for stage in controller['stages']:
+        start, end = (int(np.argmin(abs(times - stage[key]))) for key in ('start_s', 'end_s'))
+        if (start != last or end <= start or
+                not math.isclose(times[start], stage['start_s'], rel_tol=0., abs_tol=1e-8) or
+                not math.isclose(times[end], stage['end_s'], rel_tol=0., abs_tol=1e-8)):
+            raise ValueError('A reviewed stage does not align with its trajectory knots.')
+        last = end
+        phase_times = times[start:end + 1] - times[start]
+        if stage['id'] not in PERIODIC:
+            # Use the same exact nanosecond coordinates as the outgoing JTC message.
+            phase_times = (np.rint(times[start:end + 1] * 1e9) - round(times[start] * 1e9)) / 1e9
+        duration = float(phase_times[-1])
+        group = dict(phase=stage['id'], start=dict(zip(joints, points[start]['positions'], strict=True)),
+                     arms=list(ARMS), trajectories={}, duration_s=duration)
+        for arm, columns in indices.items():
+            track = [dict(time=float(elapsed), **{
+                key: [point[key][index] for index in columns] for key in ('positions', 'velocities', 'accelerations')
+            }) for elapsed, point in zip(phase_times, points[start:end + 1], strict=True)]
+            group['trajectories'][arm] = dict(joint_names=names[arm], points=track, duration_s=duration)
+        groups.append(group)
+    if last != len(points) - 1:
+        raise ValueError('The approved sequence must cover the full path.')
+    start = dict(zip(joints, points[0]['positions'], strict=True))
+    end = dict(zip(joints, points[-1]['positions'], strict=True))
+    check_boundaries(dict(start=start, groups=groups), start, end, ARMS)
+    return groups, start, end
+
+
+def preview_carton(controller, reference, proof):
+    dimensions = np.asarray(proof['carton_geometry']['outer_dimensions_m'])
+    thickness = proof['carton_geometry']['wall_thickness_m']
+    # RViz uses a lightweight depiction. The offline proof checks the detailed carton meshes.
+    boxes = []
+    for axis, side in ((0, -1), (0, 1), (1, -1), (1, 1), (2, -1)):
+        low, high = -dimensions / 2., dimensions / 2.
+        if side < 0:
+            high[axis] = low[axis] + thickness
+        else:
+            low[axis] = high[axis] - thickness
+        boxes.append(dict(lo=low.tolist(), hi=high.tolist()))
+    return dict(T_world_object=controller['points'][0]['carton_pose'], shell_boxes=boxes,
+                attachment=dict(arm=HOLDERS[0], T_tool0_carton=reference.from_tcp[HOLDERS[0]].tolist()))
+
+
+def build(package, snapshot_path, speed_percent, mock_path):
+    proof_path = package / 'proof.json'
+    snapshot, proof = load(snapshot_path), load(proof_path)
+    if (proof.get('success') is not True or proof.get('executable') is not False or
+            proof.get('robot_commands_sent') is not False or proof.get('profile') != 'pilot' or
+            proof.get('approach_offsets_m') != [0.1] or proof.get('modeled_closed_contact_samples') != 0 or
+            proof['bound_held_run'].get('snapshot_sha256') != sha(snapshot_path) or
+            snapshot['protection_backend'] != 'minimal' or snapshot['commands_sent'] != [] or
+            proof['speed_percent'] != speed_percent):
+        raise ValueError('The proof must bind this start, speed and contact-free Avocado carton pilot.')
+    paths = {label: package / name for label, name in (
+        ('controller', 'controller.json'), ('mock_reference', 'mock_reference.json'), ('model_urdf', 'robot.urdf'))}
+    for label, path in paths.items():
+        if sha(path) != proof[label + '_sha256']:
+            raise ValueError(f'The qualified {label} changed.')
+    mock = load(mock_path)
+    if (mock.get('success') is not True or mock['mock_reference_sha256'] != proof['mock_reference_sha256'] or
+            mock['model_urdf_sha256'] != proof['model_urdf_sha256'] or
+            mock['environment']['hardware_started'] is not False or
+            mock['geometry']['minimum_neighbor_gap_m'] <= .04):
+        raise ValueError('A passed geometric replay of this exact three-controller Mock is required.')
+    limits = pilot_command_limits(*caps(speed_percent))
+    profiles = {arm: pilot_controller_parameters(arm, limits) for arm in ARMS}
+    if mock['environment'].get('controller_profiles') != profiles:
+        raise ValueError('The planned pilot speed differs from the qualified Cartesian controller profile.')
+    data = load(paths['controller'])
+    raw = load(paths['mock_reference'])
+    reference = Reference(raw)
+    groups, start, end = timed_groups(data)
+    observed = {name: angle for arm in ROBOT_IDS for name, angle in zip(
+        joint_names(arm), snapshot['arms'][arm]['samples'][-1]['actual_q'], strict=True)}
+    if not np.allclose(list(start.values()), [observed[name] for name in start], rtol=0., atol=1e-9):
+        raise ValueError('The approved connector must start at the observed joints of all four arms.')
+    split = len(groups) - len(PERIODIC)
+    start_cartesian = groups[split]['start']
+    connector_end = groups[split - 1]['trajectories']
+    if any(not np.allclose([start_cartesian[name] for name in joint_names(arm)], reference.initial[arm],
+                           rtol=0., atol=1e-9) or any(abs(value) > 1e-8 for key in ('velocities', 'accelerations')
+                           for value in connector_end[arm]['points'][-1][key]) for arm in ARMS):
+        raise ValueError('The connector must hand off at rest to the exact MATCH reference start.')
+    if (not np.allclose(reference.distance(reference.times), .1, rtol=0., atol=1e-9) or
+            not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.) or
+            not math.isclose(sum(group['duration_s'] for group in groups[split:]), reference.times[-1], abs_tol=1e-8)):
+        raise ValueError('The periodic reference must retain its checked timing and fixed 100 mm offset.')
+    preview = dict(start={**start, **data['points'][0]['finger_positions']}, robot_description=paths['model_urdf'].read_text(),
+                   groups=groups, duration_s=proof['duration_s'], carton=preview_carton(data, reference, proof))
+    return dict(version=1, kind='carton_sync_pilot', model_identity=snapshot['model_identity'],
+                protection_signature=snapshot['model_signature'],
+                speed_percent=speed_percent, command_limits=limits, start=start, end=end, phases=groups,
+                cartesian_phase_index=split, preview=preview, duration_s=proof['duration_s'],
+                reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
+                proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],
+                mock_review=dict(tcp_error_m=mock['replay']['tcp_position_error_m']['max'],
+                                 holder_spread_m=mock['replay']['holder_object_position_spread_m']['max'],
+                                 neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m']))

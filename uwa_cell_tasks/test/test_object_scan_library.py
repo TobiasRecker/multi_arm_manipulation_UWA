@@ -13,7 +13,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
-from object_scan_library import Scans, lease, read, write
+from object_scan_library import BEAM_HANDLING, Scans, lease, read, write
 import object_scan_perception as perception
 
 
@@ -162,6 +162,8 @@ def test_registered_carton_and_tools_are_listed_without_a_scan(tmp_path):
     assert carton['properties']['placement']['max_drop_m'] == .03
     assert 'across_table_gap' in carton['properties']['placement']['allowed_areas']
     assert carton['properties']['mass']['assessment'] == 'inconclusive'
+    assert carton['properties']['relative_compliance']['yields_first'] == 'object'
+    assert carton['properties']['relative_compliance']['assessment'] == 'operator_assessment'
     assert carton['physical_dimensions']['length_m'] == .44
     for identifier, operation in (('pen_grasp_v1', 'draw'), ('robotiq_2f85_v1', 'acquire_grasp')):
         tool = assets[identifier]
@@ -172,6 +174,26 @@ def test_registered_carton_and_tools_are_listed_without_a_scan(tmp_path):
     pen = assets['pen_grasp_v1']['operation_profiles'][0]
     assert any(freedom['range'] == 'periodic' for freedom in pen['freedoms'])
     assert any(freedom['range'] is None for freedom in pen['freedoms'])
+
+
+def test_beam_handling_profile_survives_asset_publication(tmp_path):
+    scans = Scans(tmp_path / 'object-scans', tmp_path)
+    identifier = read(BEAM_HANDLING)['scan_id']
+    info = dict(id=identifier, asset=None)
+    session = scans.directory / identifier / 'session.json'
+    session.parent.mkdir(parents=True)
+    write(session, info)
+    profile = next(asset for asset in scans.assets() if asset['id'] == identifier)
+    assert profile['source_scan'] == identifier and profile['status'] == 'handling_profile'
+    assert profile['properties']['relative_compliance']['yields_first'] == 'robot_system'
+
+    info['asset'] = dict(id=identifier, name='Timber beam scan', status='draft', updated_at='2026-12-04',
+                         manipulation_approved=False)
+    write(session, info)
+    assets = [asset for asset in scans.assets() if asset['id'] == identifier]
+    assert len(assets) == 1 and assets[0]['status'] == 'draft'
+    assert assets[0]['properties'] == profile['properties']
+    assert assets[0]['manipulation_approved'] is False
 
 
 def test_running_work_prevents_mutation_and_orphan_is_recoverable(tmp_path):

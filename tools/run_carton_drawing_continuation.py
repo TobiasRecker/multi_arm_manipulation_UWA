@@ -35,7 +35,7 @@ def validate_request(options):
 def latest_cell_run(runs):
     """A newer possible carton movement invalidates the old starting evidence."""
     latest = None
-    conditional_motion = {PROGRAM, 'carton-corners-v1'}
+    conditional_motion = {PROGRAM, 'carton-corners-v1', 'carton-sync-grasp-v1'}
     cell_programs = {'carton-supported-v1', 'return-to-home-v1',
                      'multi-camera-calibration-capture-v1', *conditional_motion}
     for path in runs.glob('*/run.json'):

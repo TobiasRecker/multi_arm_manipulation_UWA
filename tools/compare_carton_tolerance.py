@@ -121,14 +121,18 @@ def make_audit_teacher(case, retarget, reference, directory, length, grip, worke
     return teacher
 
 
-def audit_case(case, retarget, family, reference, directory, length, grip, workers, *, interpolated):
+def audit_case(case, retarget, family, reference, directory, length, grip, workers, *, interpolated,
+               controller_values=None):
     start = time.perf_counter()
     directory.mkdir(parents=True, exist_ok=True)
     teacher = make_audit_teacher(case, retarget, reference, directory, length, grip, workers)
     results = []
     records_with_tasks = []
     for pid, phase in family.phases.items():
-        values = family.values(pid, length, grip) if interpolated else phase.values(length, grip)
+        if controller_values is not None and pid in controller_values:
+            values = controller_values[pid]
+        else:
+            values = family.values(pid, length, grip) if interpolated else phase.values(length, grip)
         record = phase.phase_from_values(values)
         peaks = derivative_peaks(phase.times, values)
         limits = dict(zip((1, 2, 3), (case.limits['joint_rad_s'], case.limits['acceleration_rad_s2'],
@@ -295,26 +299,17 @@ def run_benchmark(args, reference, output):
 
 
 def run_individual(args, reference, output):
+    from carton_variant_program import DEFAULT_CACHE, prepare_variant
+
     if args.length_mm is None or args.grip_y_mm is None:
         raise ValueError('Specify both carton parameters for an individual offline check')
-    length, grip = args.length_mm / 1000, args.grip_y_mm / 1000
-    if not all(abs(value) <= limit for value, limit in zip((length, grip), PARAMETER_LIMITS_M, strict=True)):
-        raise ValueError('Individual carton model is outside the pilot geometry limits')
-    case = check_case(reference, args.weigh_proof)
-    retarget = CartonToleranceRetarget(case.teacher.problem, case.proof)
-    family = ControllerFamily(retarget, case.phases, *PARAMETER_LIMITS_M)
-    variant = diagnostic(case, family, length, grip)
-    if 'error' in variant:
-        raise ValueError(variant['error'])
-    audit = audit_case(case, retarget, family, reference, output / 'audit', length, grip,
-                       args.audit_workers, interpolated=False)
-    report = dict(schema_version=1, executable=False, robot_commands_sent=False,
-                  reference_proof_sha256=case.reference_sha256, individual_variant=variant, individual_audit=audit)
-    drawing.write_json(output / 'report.json', report)
-    if audit['geometry_passed'] and audit['original_timing_passed']:
-        phases = [family.phases[pid].phase_from_values(values)
-                  for pid, values in candidate_arrays(family, length, grip)]
-        drawing.write_json(output / 'individual-model.json', dict(report, phases=phases))
+    if any(error not in (None, 0.) for error in (args.length_error_mm, args.grip_y_error_mm)):
+        raise ValueError('Use a verified tolerance corridor for nonzero measurement error bounds')
+    return prepare_variant(reference, output, args.length_mm / 1000, args.grip_y_mm / 1000,
+                           cache_dir=args.cache_dir or DEFAULT_CACHE, weigh_proof=args.weigh_proof,
+                           start_snapshot=args.start_snapshot, anchor_arm=args.anchor_arm,
+                           audit_workers=args.audit_workers)
+
 
 def instantiate(args, reference, output):
     begun = time.perf_counter()
@@ -398,6 +393,9 @@ def main():
     mode.add_argument('--instantiate', type=Path, metavar='REPORT', help='Apply a verified offline corridor')
     mode.add_argument('--individual', action='store_true', help='Check one exact model variant with the existing audit')
     parser.add_argument('--start-snapshot', type=Path, help='Local four-arm joint snapshot for an offline connector')
+    parser.add_argument('--cache-dir', type=Path, help='Store for checked individual programs and repair hints')
+    parser.add_argument('--anchor-arm', choices=drawing.HOLDERS, default='right_rear',
+                        help='Holder whose nominal path seeds a local repair')
     parser.add_argument('--length-mm', type=float, help='Length difference from nominal')
     parser.add_argument('--length-error-mm', type=float, help='Absolute bound on the length measurement error')
     parser.add_argument('--grip-y-mm', type=float, help='Measured tangential right-front grip shift')
@@ -415,8 +413,10 @@ def main():
                 interval is None or not -limit * 1000 <= interval[0] <= interval[1] <= limit * 1000
                 for interval, limit in zip(requested, PARAMETER_LIMITS_M, strict=True)):
             parser.error('Specify both ordered corridor ranges within the pilot parameter limits for a benchmark')
-    if args.start_snapshot and not args.instantiate:
-        parser.error('--start-snapshot requires --instantiate')
+    if args.start_snapshot and not (args.instantiate or args.individual):
+        parser.error('--start-snapshot requires --instantiate or --individual')
+    if args.cache_dir and not args.individual:
+        parser.error('--cache-dir requires --individual')
     if not np.isfinite(args.measurement_budget_mm) or args.measurement_budget_mm < 0:
         parser.error('Measurement budget must be finite and nonnegative')
     if args.audit_workers < 1 or args.max_depth < 0 or args.max_checks < 1:
