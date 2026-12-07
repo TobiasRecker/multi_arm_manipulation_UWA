@@ -30,12 +30,7 @@ def execute(node, trigger, spin_until_complete, namespace, *, apply, emit,
         arm: node.create_client(trigger, f'{namespace}/{arm}/dashboard_client/shutdown')
         for arm in ROBOT_IDS
     }
-    arm_map = arms
-    if arm_map is None and INVENTORY.is_file():
-        try:
-            arm_map = load_arms(INVENTORY)
-        except Exception:
-            arm_map = None
+    arm_map = arms or {}
     success = True
     for arm, client in clients.items():
         if apply:
@@ -78,12 +73,13 @@ def main(argv=None):
         from std_srvs.srv import Trigger
 
         namespace = yaml.safe_load(INVENTORY.read_text())['ros_namespace'].rstrip('/')
+        arms = load_arms(INVENTORY)
         apply = args.mode == 'shutdown'
         with (operation_lock() if apply else nullcontext()), rclpy.init():
             node = rclpy.create_node('uwa_controller_shutdown')
             try:
                 ok = execute(node, Trigger, rclpy.spin_until_future_complete, namespace,
-                             apply=apply, emit=emit)
+                             apply=apply, emit=emit, arms=arms)
             finally:
                 node.destroy_node()
     except Exception as error:

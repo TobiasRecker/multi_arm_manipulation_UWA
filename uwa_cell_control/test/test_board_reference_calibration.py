@@ -7,8 +7,9 @@ import cv2
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+import yaml
 
-from uwa_cell_gazebo.configuration import load_layout
+from uwa_cell_gazebo.configuration import load_layout, nominal_layout_path
 from uwa_cell_description.calibration_profile import rigid
 from uwa_cell_control import board_reference_calibration as reference
 
@@ -17,7 +18,12 @@ DEFINITION = REPO/'uwa_cell_description/config/hardware_charuco_pro_v1.yaml'
 
 
 def test_prepared_layout_roundtrip_preserves_robot_optics_and_does_not_use_oak(tmp_path):
-    original=load_layout()
+    pre_pro=tmp_path/'pre_pro_layout.yaml'
+    pre_pro.write_text(yaml.safe_dump({
+        'base_layout':str(nominal_layout_path()),
+        'calibration_profile':str((REPO/'uwa_cell_description/config/calibration/hardware_20261118_base_fixed_v1/profile.json').resolve()),
+    }))
+    original=load_layout(pre_pro)
     path=reference.prepare(original,DEFINITION,tmp_path/'prepared')
     prepared=load_layout(path)
     assert prepared['charuco']['dictionary']=='DICT_5X5_250'

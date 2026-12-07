@@ -17,13 +17,12 @@ def problem(tmp_path_factory):
 def historical_problem(tmp_path_factory):
     """The immutable 20261113 suite describes 90 cm, not today's real cell."""
     import yaml
-    from uwa_cell_description.configuration import nominal_layout_path, default_layout_path
+    from uwa_cell_description.configuration import nominal_layout_path
     root=tmp_path_factory.mktemp('historical-benchmark')
     layout=yaml.safe_load(nominal_layout_path().read_text())
     layout['tables']['left']['xyz'][0]=-.45
     layout['tables']['right']['xyz'][0]=.45
-    reference=default_layout_path()
-    layout['calibration_profile']=str((reference.parent / yaml.safe_load(reference.read_text())['calibration_profile']).resolve())
+    layout['calibration_profile']=str((nominal_layout_path().parent / 'calibration/hardware_20261112_v3/profile.json').resolve())
     path=root/'layout-90cm.yaml';path.write_text(yaml.safe_dump(layout))
     return Problem(root/'model',config(Path(__file__).parents[1]/'config/motion.yaml'),path)
 

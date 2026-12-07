@@ -247,9 +247,11 @@ DESCRIPTION='''<robot name="hd_test"><link name="right_rear_base_link"/>
 
 def test_hd_observation_keeps_monitoring_and_selects_valid_sharp_frame(tmp_path):
     calls=[]
+    layout=load_layout()
+    expected_corners=(layout['charuco']['squares_x']-1)*(layout['charuco']['squares_y']-1)
     r=capture_observation(BurstCamera(),None,Observer(),SimpleNamespace(description=DESCRIPTION),
-        load_layout(),'right_rear',tmp_path,'sample_000','fit',capture_guard=lambda:calls.append(1))
-    assert r['accepted'] and r['corners']==24 and r['capture_source']==SOURCE
+        layout,'right_rear',tmp_path,'sample_000','fit',capture_guard=lambda:calls.append(1))
+    assert r['accepted'] and r['corners']==expected_corners and r['capture_source']==SOURCE
     assert r['native_burst']['transport']=='native_v4l2_mjpeg'
     assert len(calls)>=3 and r['freshness']['decoded_payload_changes']==3
     assert not r['freshness']['sensor_exposure_timestamp_available']

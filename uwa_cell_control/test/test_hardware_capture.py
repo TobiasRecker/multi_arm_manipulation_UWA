@@ -40,9 +40,11 @@ DESCRIPTION='''<robot name="capture_test"><link name="right_rear_base_link"/>
 
 
 def test_stationary_capture_saves_raw_pixels_corners_and_explicit_timing_limit(tmp_path):
+    layout=load_layout()
+    expected_corners=(layout['charuco']['squares_x']-1)*(layout['charuco']['squares_y']-1)
     record=capture_observation(Camera(),None,Observer(),SimpleNamespace(description=DESCRIPTION),
-        load_layout(),'right_rear',tmp_path,'sample_000','fit')
-    assert record['accepted'] and record['corners']==24
+        layout,'right_rear',tmp_path,'sample_000','fit')
+    assert record['accepted'] and record['corners']==expected_corners
     assert record['freshness']['decoded_payload_changes']>=2
     assert not record['freshness']['sensor_exposure_timestamp_available']
     assert 'T_camera_board' not in record and 'camera_matrix' not in record
@@ -67,9 +69,11 @@ def test_repeated_pixels_motion_and_autofocus_do_not_create_accepted_measurement
 
 def test_minimal_capture_retains_image_quality_without_joint_stillness_gate(tmp_path,monkeypatch):
     monkeypatch.setenv('UWA_PROTECTION_BACKEND','minimal')
+    layout=load_layout()
+    expected_corners=(layout['charuco']['squares_x']-1)*(layout['charuco']['squares_y']-1)
     record=capture_observation(Camera(),None,Observer(True),SimpleNamespace(description=DESCRIPTION),
-        load_layout(),'right_rear',tmp_path,'minimal','fit')
-    assert record['accepted'] and record['corners']==24
+        layout,'right_rear',tmp_path,'minimal','fit')
+    assert record['accepted'] and record['corners']==expected_corners
     assert record['freshness']['stationary_joint_tolerance_rad'] is None
     assert 'no stationary monitor' in record['freshness']['association']
     with pytest.raises(ValueError,match='did not update'):

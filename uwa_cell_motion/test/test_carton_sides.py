@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0,str(Path(__file__).parents[1]))
+from uwa_cell_description.configuration import nominal_layout_path
 from uwa_cell_motion.carton_sides import nearest_free_assignment,side_targets
 from uwa_cell_motion.carton_paths import CartonProblem
 from uwa_cell_motion.common import config
@@ -33,7 +34,7 @@ def test_too_few_sites_rejected():
 
 
 def test_four_unique_side_midpoints_and_wall_normal_closing(tmp_path):
-    p=CartonProblem(tmp_path,config(Path(__file__).parents[1]/'config/motion.yaml'))
+    p=CartonProblem(tmp_path,config(Path(__file__).parents[1]/'config/motion.yaml'),nominal_layout_path())
     targets=side_targets(p);dims=np.array(p.carton['manifest']['dimensions_m'])
     assert len({t['side_index'] for t in targets.values()})==4
     assert all(t['preference_rank']<=2 for t in targets.values())

@@ -25,11 +25,14 @@ def test_hardware_cli_accepts_each_cell_arm_without_invoking_hardware(monkeypatc
 
 def test_board_corners_are_detected_without_nominal_intrinsics_and_wrong_board_is_not_accepted():
     config=load_layout()['charuco']
+    expected_corners=(config['squares_x']-1)*(config['squares_y']-1)
+    marker_start=config['boards']['right']['marker_start']
+    marker_count=config['squares_x']*config['squares_y']//2
     picture=cv2.cvtColor(board_image(config,'right'),cv2.COLOR_GRAY2BGR)
     observation=observe(picture,config,'right')
-    assert observation['corners']==24
-    assert set(observation['marker_ids'])==set(range(50,67))
-    assert len(observation['object_points'])==24
+    assert observation['corners']==expected_corners
+    assert set(observation['marker_ids'])==set(range(marker_start,marker_start+marker_count))
+    assert len(observation['object_points'])==expected_corners
     assert observe(picture,config,'left')['corners']==0
 
 
@@ -70,7 +73,7 @@ def test_changed_focus_duplicate_frames_and_bad_validation_do_not_produce_intrin
     with pytest.raises(ValueError,match='Repeated'):calibrate_intrinsics(changed,focus=404,image_size=[640,480])
     changed=deepcopy(records)
     for r in changed:
-        if r['role']=='validation':r['image_points']=(np.array(r['image_points'])+np.random.default_rng(24).normal(0,4,(24,2))).tolist()
+        if r['role']=='validation':r['image_points']=(np.array(r['image_points'])+np.random.default_rng(24).normal(0,4,(len(r['image_points']),2))).tolist()
     with pytest.raises(ValueError,match='validation'):calibrate_intrinsics(changed,focus=404,image_size=[640,480])
 
 

@@ -1,5 +1,11 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Fixture-Test-Aktualisierung & Shutdown-Test-Isolation, 07.12.2026
+
+- Die 15 vorbestehenden Fixture-Testfehler in `uwa_cell_control/test`, `uwa_cell_motion/test` und `uwa_cell_tasks/test` wurden auf PRO-ChArUco (`10×7` / `54` Ecken), explizite Nominal-/Benchmark-Profile (`nominal_layout_path()`, `hardware_20261112_v3`) und `right_charuco_plate`-Auflageausnahmen aktualisiert.
+- In `scripts/shutdown_ur_controllers.py` wurde das implizite Laden von `INVENTORY` aus `execute()` entfernt (nur `main()` übergibt `arms`), nachdem `test_shutdown_ur_controllers.py` darüber versehentlich per Dashboard-TCP ein `shutdown` an `left_rear` (`192.168.8.169:29999`) ausgelöst hatte; `test_shutdown_ur_controllers.py` blockiert nun unerwartete Netzwerkzugriffe und prüft den TCP-Fallback rein per Mock.
+- Verifizierte Komplettläufe nach allen Edits: `uwa_cell_control/test` (**342 passed**), `uwa_cell_motion/test` ohne `benchmark_body_prefilter.py` (**196 passed**), `uwa_cell_tasks/test` (**669 passed**), alle `0 failed`. [Arbeitsprotokoll](../../work/fixture-tests-update-20261207.md)
+
 ## N100 Minimal-Runtime `minimal.f3OttJVo` & GUI-Neustart, 07.12.2026
 
 - Neue N100-Minimal-Runtime `/home/rosmatch/uwa-ur-runtime/minimal-candidates/minimal.f3OttJVo` mit allen Safety-Theater-Bereinigungen (inkl. Stale-Collision-Latch-Bereinigung in `uwa_cell_protection` und direktem `power.sh`/Treiberneustart) gestaged, 8 Overlay-Pakete gebaut (verwaiste `launch`-Installationszeile in `uwa_cell_motion/CMakeLists.txt` entfernt) und **7/7** `ctest`-Tests auf dem N100 bestanden.

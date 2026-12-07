@@ -6,6 +6,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0,str(Path(__file__).parents[1]))
+from uwa_cell_description.configuration import nominal_layout_path
 from uwa_cell_motion.carton_paths import (CartonProblem,cartesian_entry,corner_targets,evaluate,
                                         joint_segment,pose_goal,quintic,upright_start,validate_segment)
 from uwa_cell_motion.common import ROBOT_IDS,config,joint_names
@@ -13,7 +14,7 @@ from uwa_cell_motion.common import ROBOT_IDS,config,joint_names
 
 @pytest.fixture(scope='module')
 def problem(tmp_path_factory):
-    return CartonProblem(tmp_path_factory.mktemp('carton-path-model'),config(Path(__file__).parents[1]/'config/motion.yaml'))
+    return CartonProblem(tmp_path_factory.mktemp('carton-path-model'),config(Path(__file__).parents[1]/'config/motion.yaml'),nominal_layout_path())
 
 
 def test_zero_start_rejected_upright_valid_and_carton_is_present(problem):

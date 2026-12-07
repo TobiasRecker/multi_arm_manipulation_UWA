@@ -2,14 +2,14 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
-from uwa_cell_description.configuration import load_layout
+from uwa_cell_description.configuration import load_layout, nominal_layout_path
 from uwa_cell_tasks.core import configuration, verify
 from uwa_cell_tasks.scene import prepare_scene, mass_properties,verify_scene
 from uwa_cell_tasks.planning import grasp_candidates, actual_names
 
 
 def test_contact_scene_keeps_open_geometry_mass_and_actual_fingers(tmp_path):
-    layout=load_layout();cfg=configuration();cfg.update(physics_step_s=.0005,
+    layout=load_layout(nominal_layout_path());cfg=configuration();cfg.update(physics_step_s=.0005,
         exploration_mode=True,force_observation=True,gripper_motor_torque_limit_nm=.7,
         joint_velocity_overrides_rad_s={'right_front_wrist_1_joint':.065})
     record=prepare_scene(layout,cfg,tmp_path)
@@ -157,9 +157,12 @@ def test_support_collision_permission_is_shallow_and_object_only():
     problem=SimpleNamespace(scene_record=dict(object_id='carton',shapes=[dict(vertices=[[0,0,0],[.1,.1,.2]])]),
         layout=dict(tables=dict(right=dict(xyz=[0,0,0],rpy=[0,0,0],height=.9))),
         collision=SimpleNamespace(scene=SimpleNamespace(allowed_collision_matrix=matrix)))
-    for z,allowed in [(.9,True),(.9005,True),(.8995,True),(.898,False),(.902,False)]:
+    for z,table_allowed,charuco_allowed in [
+            (.9,True,True),(.9005,True,True),(.8995,True,True),
+            (.898,False,False),(.902,False,True),(.906,False,True),(.907,False,False)]:
         pose=np.eye(4);pose[2,3]=z;support_exemptions(problem,pose)
-        assert entries=={('right_table_plate','carton'):allowed}
+        assert entries=={('right_table_plate','carton'):table_allowed,
+                         ('right_charuco_plate','carton'):charuco_allowed}
 
 
 def test_snapshot_renderer_has_no_commands_and_preserves_measured_fk(tmp_path):
@@ -186,7 +189,7 @@ def test_quarter_turn_clearance_pivot_and_sideways_support():
     vertices=np.array(list(product([0.,.4],[0.,.34],[0.,.16])))
     camera=np.eye(4);camera[:3,3]=[1.2,.05,1.85]
     scene=dict(shapes=[dict(vertices=vertices)],lift_reference_point_object_m=[.2,.17,.05],T_world_overview_optical=camera)
-    layout=load_layout();obj=np.eye(4);obj[:3,3]=[.06,-.2,.9]
+    layout=load_layout(nominal_layout_path());obj=np.eye(4);obj[:3,3]=[.06,-.2,.9]
     cfg=dict(lift_m=.03,roll_long_axis=True,rotation_clearance_m=.02,maximum_roll_lift_m=.25)
     poses=carton_motion_poses(scene,layout,obj,cfg)
     assert poses['axis_object']==0 and abs(poses['angle_rad'])==pytest.approx(np.pi/2)
