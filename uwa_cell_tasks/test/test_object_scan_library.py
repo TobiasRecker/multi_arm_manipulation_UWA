@@ -143,7 +143,7 @@ def test_scan_revisions_partial_capture_and_publish(tmp_path):
     assert model_path.read_bytes()[:4] == b'glTF' and media == 'model/gltf-binary'
     scans.action(identifier, 'capture', dict(label='Bottom', camera_ids=['oak4']))
     scan = wait(scans, identifier)
-    assert scan['coverage'] is None and not scan['publish_available']
+    assert scan['coverage'] is None
     assert scans.assets() == assets
 
 

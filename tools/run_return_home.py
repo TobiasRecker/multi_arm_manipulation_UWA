@@ -404,6 +404,16 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_r
                 child.wait()
 
 
+def _prepare_display_jpeg(image_path):
+    """Pre-scale captured PNG to display JPEG on ROSmini to keep N100 fast."""
+    from PIL import Image
+    display_path = Path(image_path).with_name("display.jpg")
+    with Image.open(image_path) as image:
+        image.thumbnail((1920, 1440))
+        image.convert("RGB").save(display_path, format="JPEG", quality=92)
+    return display_path
+
+
 def execute(plan, path, out, status, live_config, progress, result, *, camera=None):
     phases = list(phase_list(plan))
     if not phases:

@@ -17,6 +17,12 @@
   Präsentation der abgewandten Seite.
   [Bedienung und Geltungsbereich](docs/carton_workpiece_transfer.md)
 
+## Anti-Safety-Theater & Legacy-Guard-Bereinigung, 07.12.2026
+
+- Nach Nutzerentscheidung vom 07.12.2026 wurden in `AGENTS.md` die verbindlichen Regeln `18.`–`23.` (**Anti-Safety-Theater & Schlanke Betriebsregeln**) ergänzt und unnötige Sicherheitsprüfungen sowie abgelöste `pre-24.11.`-Altmodule (`pilot_interlock`, `guard_core`, `hardware_nodes`, `hardware_execution`, `reviewed_carton_execution`, `hardware_gripper_node` u. a.) bereinigt.
+- Schwerpunkte: unblockierter ROS-Treiberneustart (`systemctl --user restart`) mit gehaltenen Objekten, schutzprioritäre Rückzüge ohne Start-/Driftabbruch, Arm-Isolation und realistische Toleranzen, Entfall von `area_released`/`series_*`/`explicit_regular_start`/12-h-Kamera-Ablauf/Post-Upload-`sha256sum`/Cross-Host-Uhrvergleichen, gebündeltes Return to Home (`--all-phases`) sowie Bereinigung des Stale-Collision-Latches in `uwa_cell_protection` (**7/7** `ctest` bestanden; gezielte `pytest`-Läufe: `63` in `uwa_cell_motion`, `98` in `uwa_cell_control`, `634` in `uwa_cell_tasks` bestanden).
+- Vor dem nächsten Realbetrieb N100-Runtime/Minimal-Protection neu stagen/bauen und `UWA Robot Power` neu starten. [Arbeitsprotokoll](../../work/safety-theater-cleanup-20261207.md)
+
 ## Kartonpilot nach manueller Rückbewegung, 07.12.2026
 
 - Die bei Review `6ad480dd` fehlende Übernahme des inaktiven Gelenkreglers

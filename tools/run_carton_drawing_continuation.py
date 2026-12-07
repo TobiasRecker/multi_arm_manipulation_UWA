@@ -233,7 +233,7 @@ def run(args, progress):
         'replanned': 'Replanned the full drawing sequence for the held grip.',
         'optimized': 'Selected a faster checked drawing route using the pen operation profile.',
     }[result['kind']]
-    if proof['bound_held_run'].get('repeat_start') == 'measured' and result['kind'] == 'reused':
+    if (proof.get('bound_held_run') or {}).get('repeat_start') == 'measured' and result['kind'] == 'reused':
         summary = (f"Checked the approach from the current arm positions and reused "
                    f"{result['reused_phases']} drawing phases.")
     operation_planning = proof.get('operation_planning')

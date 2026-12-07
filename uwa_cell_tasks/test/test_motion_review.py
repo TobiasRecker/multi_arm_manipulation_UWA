@@ -235,6 +235,7 @@ def test_complete_workflow_with_mock_devices_uses_same_revisions(tmp_path, monke
         return image,meta
     xml=tmp_path/"robot.urdf"
     xml.write_text('<robot name="fixture"/>')
+    dump(tmp_path/"scene.json", {})
     arms=["right_front","right_rear"]
     joints={a:[f"{a}_joint_{i}" for i in range(6)] for a in arms}
     def state(q):
@@ -278,7 +279,7 @@ def test_complete_workflow_with_mock_devices_uses_same_revisions(tmp_path, monke
                 sha=module.contact_component(hashlib.sha256((run/"entry/result.json").read_bytes()).hexdigest(),
                     args[args.index("--review-image-sha256")+1],False)
                 store.begin_component(identifier,sha,"contact")
-                dump(run/"grasp/result.json",dict(success=True,static_contact_hold_verified=True))
+                dump(run/"grasp/result.json",dict(success=True,static_contact_hold_verified=True,gripper_commands_completed=True))
             else:
                 sha=args[args.index("--reviewed-sha256")+1]
                 store.begin_component(identifier,sha)
@@ -379,6 +380,7 @@ def test_named_offline_program_replans_for_each_pose_without_live_review(tmp_pat
 
     monkeypatch.setattr(cycle_runner, "ReviewStore", fail_live_operation)
     monkeypatch.setattr(cycle_runner.Workflow, "phase", phase)
+    monkeypatch.setattr(cycle_runner.Workflow, "in_process", lambda flow, name, tool, args, _fn: phase(flow, name, tool, *args))
     expected_phases = ["prepare_recipe", "plan_high", "plan_entry", "prepare_high", "prepare_entry"]
     for offset in (0.0, 0.05):
         calls.clear()

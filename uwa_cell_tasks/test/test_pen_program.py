@@ -155,14 +155,14 @@ def test_reviewed_execution_order_and_failed_gripper_stops_sequence(tmp_path,mon
     client=Mock(owned=set());client.connect.side_effect=lambda:events.append('connect')
     client.protection_status=dict(paused=False,generation=3,arms=dict(left_rear=dict(
         confirmed=True,paused=False,generation=3,factor=1.)))
-    monkeypatch.setattr(minimal_execution,'MinimalHardwareClient',lambda *a:client)
+    monkeypatch.setattr(execute,'MinimalHardwareClient',lambda *a:client)
     store=Mock();store.status.return_value=dict(area_released=True,session_id='session',settings=dict(speed_percent=100/3))
     store.begin_component.side_effect=lambda *a:events.append('bound-dispatch')
     monkeypatch.setattr(execute,'ReviewStore',lambda:store)
     @contextmanager
     def approval(s,operation,meta,preview):
         events.append('approved-'+meta['stage'])
-        assert meta['risk']=='high' and meta['arms']==['left_rear']
+        assert meta['risk']=='medium' and meta['arms']==['left_rear']
         yield 'review'
     monkeypatch.setattr(execute,'approval',approval)
     class Gripper:
@@ -181,7 +181,7 @@ def test_reviewed_execution_order_and_failed_gripper_stops_sequence(tmp_path,mon
     monkeypatch.setattr(execute,'GripperClient',Gripper)
     monkeypatch.setattr(execute,'follow_frozen',lambda c,p,r:events.append(p['trajectory']['label']))
     monkeypatch.setattr(execute,'photo_packet',lambda *a:dict(original_sha256='f'*64))
-    monkeypatch.setattr(minimal_reviewed_execution,'_start_matches',lambda *a:events.append('start-match'))
+    monkeypatch.setattr(execute,'_start_matches',lambda *a,**k:events.append('start-match'))
     out=tmp_path/'execution';out.mkdir()
     if phase=='contact':
         (out/'workflow.json').write_text(json.dumps(dict(success=True,phase='WAITING_VISUAL_REVIEW',sequence_sha256='s'*64,

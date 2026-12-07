@@ -275,7 +275,7 @@ def test_low_risk_return_home_open_can_use_task_trust(tmp_path):
 
 
 def test_changed_measured_start_blocks_before_dispatch():
-    joint = "left_arm_joint"
+    joint = executor.joint_names(ARMS[0])[0]
     client = SimpleNamespace(health=lambda: None, positions={joint: .02},
         records={ARMS[0]: dict(received_monotonic_s=executor.time.monotonic())}, names=ARMS[:1],
         protection_status=dict(paused=False, generation=1,
@@ -651,7 +651,6 @@ def test_consolidated_sequence_runs_on_n100_with_single_photo(tmp_path, monkeypa
     class FakeProc:
         stdout = [
             'WAITING_FOR_RETURN_TO_HOME rev1\n',
-            'PHASE_RESULT_JSON {"success": true}\n',
             'PHASE_RESULT_JSON {"success": true}\n',
             'PHASE_RESULT_JSON {"success": true}\n',
         ]

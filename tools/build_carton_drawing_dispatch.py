@@ -11,7 +11,7 @@ from lightweight_hardware_model import lightweight_hardware_problem
 from prepare_carton_drawing_1to1_review import (
     DEFAULT_HW_CONFIG, DEFAULT_INVENTORY, build_preview_urdf, sha256_file, verify_hardware_package,
 )
-from return_home_model import model_identity
+from return_home_model import _model_identities, carton_profile_configurations
 from uwa_cell_description.configuration import joint_names
 from uwa_cell_motion.common import config
 from uwa_cell_tasks.reviewed_carton import check_boundaries
@@ -20,8 +20,10 @@ from uwa_cell_tasks.reviewed_carton import check_boundaries
 def build(package, snapshot, speed_percent, *, force_comparison=None):
     with TemporaryDirectory(prefix='drawing-dispatch-') as directory:
         problem = lightweight_hardware_problem(Path(directory), config(DEFAULT_HW_CONFIG), DEFAULT_INVENTORY)
-        identity = model_identity(problem)
-        if snapshot['model_identity'] != identity:
+        identities = _model_identities(problem.description, problem.directory / 'moveit/robot.srdf',
+                                       carton_profile_configurations(problem.cfg))
+        identity = identities[0]
+        if snapshot['model_identity'] not in identities:
             raise ValueError('The N100 and ROSmini collision models differ.')
         proof, groups, start, end, proof_sha, phase_sha = verify_hardware_package(package, problem)
         if proof.get('speed_percent', START_PERCENT) != speed_percent:

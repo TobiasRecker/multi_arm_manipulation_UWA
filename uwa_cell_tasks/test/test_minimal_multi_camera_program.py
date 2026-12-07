@@ -45,8 +45,6 @@ def test_minimal_observation_reads_shared_current_joints_without_native_or_rest_
     monkeypatch.setattr(observer,'config',read_config)
     monkeypatch.setattr(observer,'HardwareProblem',lambda *a:problem)
     monkeypatch.setattr(observer,'signature',lambda *a:'hardware-identity')
-    monkeypatch.setattr(observer,'RtdeStates',forbidden)
-    monkeypatch.setattr(observer,'GuardState',forbidden)
     snapshot=dict(model_signature='model',arms={arm:dict(samples=[dict(actual_q=[.2]*6,
         actual_qd=[.99]*6,device_timestamp_s=5.,received_monotonic_s=42.)]) for arm in ROBOT_IDS})
     monkeypatch.setattr(minimal_snapshot,'observe',lambda:snapshot)
@@ -109,7 +107,7 @@ def test_four_frozen_camera_paths_route_serially_without_old_monitors_or_retimin
             segment['executed']=True
         def destroy_node(self):calls.append(('closed',None))
         stop=forbidden
-    monkeypatch.setattr(minimal_execution,'MinimalHardwareClient',Client)
+    monkeypatch.setattr(executor,'MinimalHardwareClient',Client)
     monkeypatch.setattr(executor,'require_domain',lambda _:None)
     monkeypatch.setattr(executor,'HardwareProblem',lambda *a:problem)
     monkeypatch.setattr(executor,'motion_context',nullcontext)
@@ -145,11 +143,12 @@ def test_minimal_camera_failure_stops_only_for_explicit_operator_cancel(tmp_path
         def follow_group(self,*a,**k):raise interruption('test result')
         def stop(self):calls.append('pause_all');return dict(accepted=True)
         def destroy_node(self):pass
-    monkeypatch.setattr(minimal_execution,'MinimalHardwareClient',Client)
+    monkeypatch.setattr(executor,'MinimalHardwareClient',Client)
+    monkeypatch.setattr(executor,'motion_context',nullcontext)
     output=tmp_path/'output';output.mkdir()
     args=Box(output=output,command_cap=.09,prepare_stopped_programs=False)
     with pytest.raises(RuntimeError,match='Sequence stopped'):
-        executor.run_minimal_sequence(problem,plans,args,lambda:None)
+        executor.run_minimal_sequence(problem,plans,args)
     assert calls==(['pause_all'] if interruption is KeyboardInterrupt else [])
 
 
