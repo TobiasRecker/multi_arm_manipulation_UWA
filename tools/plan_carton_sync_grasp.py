@@ -18,9 +18,9 @@ import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
 from carton_sync_standoff import (CARTON_CONTACT_DELAY_S, DEFAULT_STANDOFF_MM, FULL_APPROACH_OFFSETS_M,
-                                   FULL_GRASP_STAGES, NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM,
+                                   NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM,
                                    PILOT_STANDOFFS_MM, RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM,
-                                   full_grasp_gap, pilot_standoff_mm, pilot_tracking_phase)
+                                   full_grasp_gap, full_grasp_stages, pilot_standoff_mm, pilot_tracking_phase)
 from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
@@ -42,6 +42,7 @@ class ApproachProfile:
     close_on_return: bool = False
     close_mid_cycle: bool = False
     full_grasp: bool = False
+    speed_percent: float = drawing.START_PERCENT
 
     @property
     def contact(self):
@@ -49,6 +50,8 @@ class ApproachProfile:
 
     @property
     def closing_window(self):
+        if self.full_grasp:
+            return self.stages[5][1:]
         if self.close_mid_cycle:
             return 1.375, 1.5
         return (2.625, 2.75) if self.close_on_return else (2.75, 3.)
@@ -60,7 +63,7 @@ class ApproachProfile:
     @property
     def stages(self):
         if self.full_grasp:
-            return FULL_GRASP_STAGES
+            return full_grasp_stages(self.speed_percent)
         if self.close_mid_cycle:
             begin, end = self.closing_window
             return (
@@ -104,7 +107,7 @@ class ApproachProfile:
 
     def gap(self, progress):
         if self.full_grasp:
-            return full_grasp_gap(progress)
+            return full_grasp_gap(progress, self.stages)
         if self.close_on_return or not self.contact or progress <= 2.:
             return self.offsets_m[0], 0.
         if progress >= 2.75:
@@ -535,7 +538,12 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
         state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
         rows.append([state[j] for j in JOINTS])
     hardware_profile = not profile.contact or profile.close_on_return
-    entry_times, entry, entry_limit = time_connector(scene, rows, limits, 'enter_standoff',
+    entry_limits = limits
+    if profile.full_grasp:
+        joint_cap = scene.problem.cfg['command_velocity_limit_rad_s']
+        entry_limits = dict(limits, joint_rad_s=min(limits['joint_rad_s'], joint_cap),
+                            left_joint_rad_s=min(limits['left_joint_rad_s'], joint_cap))
+    entry_times, entry, entry_limit = time_connector(scene, rows, entry_limits, 'enter_standoff',
                                                      transport_times=hardware_profile)
     transfer_s = 0.
     if connector is not None:
@@ -548,10 +556,11 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
     entry_s = float(entry_times[-1])
     periodic_limits = limits
     if hardware_profile:
-        command = pilot_command_limits(limits['joint_rad_s'], limits['tcp_m_s'])
+        command = pilot_command_limits(limits['joint_rad_s'], limits['tcp_m_s'], full_grasp=profile.full_grasp)
         periodic_limits = dict(limits, joint_rad_s=command['max_joint_velocity'],
                                left_joint_rad_s=command['max_joint_velocity'], tcp_m_s=command['max_linear_velocity'],
                                left_tcp_m_s=command['max_linear_velocity'], jerk_rad_s3=command['max_joint_jerk'],
+                               left_angular_rad_s=command['max_angular_velocity'],
                                holder_angular_rad_s=command['max_angular_velocity'])
     for amplitude in amplitudes:
         candidate = dict(amplitude_deg_per_axis=amplitude, grip_site_carton_m=point.tolist())
@@ -638,7 +647,7 @@ def plan(args):
     if full_grasp:
         offsets = FULL_APPROACH_OFFSETS_M
     profile = ApproachProfile(offsets, full_grasp or getattr(args, 'close_on_return', False),
-                              full_grasp or getattr(args, 'close_mid_cycle', False), full_grasp)
+                              full_grasp or getattr(args, 'close_mid_cycle', False), full_grasp, args.speed_percent)
     proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
                  profile=args.profile, approach_offsets_m=profile.offsets_m,
                  pilot_carton_raise_mm=PILOT_CARTON_RAISE_MM if args.raise_carton else 0)

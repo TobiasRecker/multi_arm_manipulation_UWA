@@ -152,7 +152,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
             mock['geometry']['minimum_neighbor_gap_m'] <= .04 or
             mock['geometry'].get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
         raise ValueError('A passed geometric replay of this exact three-controller Mock is required.')
-    limits = pilot_command_limits(*caps(speed_percent))
+    limits = pilot_command_limits(*caps(speed_percent), full_grasp=full_grasp)
     profiles = {arm: pilot_controller_parameters(arm, limits) for arm in ARMS}
     if mock['environment'].get('controller_profiles') != profiles:
         raise ValueError('The planned pilot speed differs from the qualified Cartesian controller profile.')
@@ -173,7 +173,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
             any(abs(value) > 1e-8 for trajectory in connector_end.values() for key in ('velocities', 'accelerations')
                 for value in trajectory['points'][-1][key])):
         raise ValueError('The connector must hand off at rest to the exact MATCH reference start.')
-    if (not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp) or
+    if (not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp, speed_percent=speed_percent) or
             not math.isclose(sum(group['duration_s'] for group in groups[split:]), reference.times[-1], abs_tol=1e-8)):
         raise ValueError('The periodic reference must retain its checked timing and approach offsets.')
     preview = dict(start={**start, **data['points'][0]['finger_positions']}, robot_description=paths['model_urdf'].read_text(),

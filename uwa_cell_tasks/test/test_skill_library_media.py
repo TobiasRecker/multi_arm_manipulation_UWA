@@ -187,6 +187,22 @@ def test_full_moving_carton_grasp_accepts_reviewed_stationary_opening():
     assert end - begin == 1.
 
 
+def test_full_carton_grasp_at_50_percent_keeps_the_midpoint_and_gripper_lead():
+    from carton_sync_standoff import CARTON_CONTACT_DELAY_S, FULL_GRASP_STAGES, full_grasp_gap, full_grasp_stages
+    from carton_sync_tracking import pilot_command_limits
+
+    stages = full_grasp_stages(50.)
+    assert stages[2][1] < FULL_GRASP_STAGES[2][1]
+    _, begin, end = stages[5]
+    assert end == FULL_GRASP_STAGES[5][2] == 1.5
+    assert full_grasp_gap(begin, stages) == (0., 0.)
+    assert (end - begin) * (31.12 / 1.5) > CARTON_CONTACT_DELAY_S
+    limits = pilot_command_limits(.15, .125, full_grasp=True)
+    assert limits['max_joint_velocity'] == .15
+    assert limits['max_linear_velocity'] == pytest.approx(.045)
+    assert pilot_command_limits(.15, .125)['max_joint_velocity'] == .1
+
+
 def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch):
     import numpy as np
     import execute_carton_sync_pilot as pilot

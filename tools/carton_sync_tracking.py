@@ -23,7 +23,12 @@ HOLDER_CLOSURE_OFFSET_GAIN = 1.
 PILOT_FOREARM_FLANGE_MIN_M = .135
 
 
-def pilot_command_limits(joint_limit, tcp_limit):
+def pilot_command_limits(joint_limit, tcp_limit, *, full_grasp=False):
+    if full_grasp:
+        scale = min(joint_limit / LIMITS['max_joint_velocity'], 1.5)
+        return dict(LIMITS, max_joint_velocity=min(joint_limit, .15),
+                    max_linear_velocity=min(tcp_limit, LIMITS['max_linear_velocity'] * scale),
+                    max_angular_velocity=LIMITS['max_angular_velocity'] * scale)
     return dict(LIMITS, max_joint_velocity=min(joint_limit, LIMITS['max_joint_velocity']),
                 max_linear_velocity=min(tcp_limit, LIMITS['max_linear_velocity']))
 

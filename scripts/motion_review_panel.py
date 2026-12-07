@@ -18,6 +18,7 @@ SYNC_TASK = 'carton_sync_pilot'
 OPERATOR_SPEED_NOTES = {
     'carton_drawing_continuation': 'Drawing settings · High-risk dry runs require explicit Motion Review.',
     CORNER_TASK: 'Corner settings · Probe feed up to 5 mm/s · Explicit Motion Review required.',
+    SYNC_TASK: 'Full moving grasp · Up to 50% · Explicit Motion Review required.',
 }
 
 
@@ -39,7 +40,9 @@ def plain(text=''):
     return label
 
 
-def speed_text(percent):
+def speed_text(percent, task=None):
+    if task == SYNC_TASK:
+        return f'{percent:.4g}%  ·  {0.9*percent:.4g} mm/s TCP  ·  {0.003*percent:.4g} rad/s per joint'
     return f'{percent:.4g}%  ·  {2.5*percent:.4g} mm/s TCP  ·  {0.003*percent:.4g} rad/s per joint'
 
 
@@ -139,6 +142,7 @@ class ReviewPanel(QtWidgets.QWidget):
         self.task.addItem('Supported carton grasp', 'carton_supported_grasp')
         self.task.addItem('Turn and draw held carton', 'carton_drawing_continuation')
         self.task.addItem('Touch eight corners of held carton', CORNER_TASK)
+        self.task.addItem('Synchronize and grasp held carton', SYNC_TASK)
         self.task.addItem('Pick pen from holder', 'pen_holder_grasp')
         self.task.addItem('Return to Home', 'return_to_home')
         self.task.setAccessibleName('Task for trust and speed settings')
@@ -213,12 +217,14 @@ class ReviewPanel(QtWidgets.QWidget):
 
     def task_changed(self):
         self.speed_draft = None
+        with QtCore.QSignalBlocker(self.speed):
+            self.speed.setMaximum(150 if self.task.currentData() == SYNC_TASK else 300)
         self.controls()
         self.refresh()
 
     def change_speed(self, value):
         self.speed_draft = value / 3
-        self.speed_value.setText(speed_text(self.speed_draft))
+        self.speed_value.setText(speed_text(self.speed_draft, self.task.currentData()))
         self.controls()
 
     def refresh(self):
@@ -339,7 +345,7 @@ class ReviewPanel(QtWidgets.QWidget):
             with QtCore.QSignalBlocker(self.speed):
                 self.speed.setValue(round(3*settings['speed_percent']))
             self.speed_draft = None
-            self.speed_value.setText(speed_text(settings['speed_percent']))
+            self.speed_value.setText(speed_text(settings['speed_percent'], settings['task']))
         self.speed_note.setText(OPERATOR_SPEED_NOTES.get(settings['task'], ''))
         fresh = [item for item in items if item['status'] == 'pending' and item['id'] not in self.unseen and self.awaiting_operator(item)]
         self.unseen = {item['id'] for item in items if self.awaiting_operator(item)}
@@ -408,9 +414,10 @@ class ReviewPanel(QtWidgets.QWidget):
             clock = f"  ·  {item['duration_s']:.1f} s nominal · One corner"
         else:
             clock = f"  ·  {item['duration_s']:.1f} s" if item['stage'] == 'motion' else '  ·  Held in place'
-        cap = speed_text(item['speed_percent'])
+        cap = speed_text(item['speed_percent'], item['task'])
         if 'joint_limit_rad_s' in item:
-            cap = f"{2.5 * item['speed_percent']:.4g} mm/s TCP  ·  {item['joint_limit_rad_s']:.4g} rad/s per joint"
+            tcp_mm_s = 1000 * item['tcp_limit_m_s'] if 'tcp_limit_m_s' in item else 2.5 * item['speed_percent']
+            cap = f"{tcp_mm_s:.4g} mm/s TCP  ·  {item['joint_limit_rad_s']:.4g} rad/s per joint"
         self.details.setText(f"{item['risk'].upper()} risk  ·  {item['reason']}\n{arms}{clock}\n"
                              f"Arm speed cap  ·  {cap}  ·  Plan {(item.get('sha256') or '')[:12]}")
         self.preview.setText('Show corner path in RViz' if corner else

@@ -23,6 +23,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -c '
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from uwa_cell_motion.common import config
@@ -34,7 +35,10 @@ lightweight = {"__self_sha256__": hashlib.sha256(sys.argv[4].encode()).hexdigest
 exec(sys.argv[4], lightweight)
 repo = Path(sys.argv[1]).resolve()
 task = sys.argv[5]
-status = ReviewStore().status(task)
+if task == "carton_sync_pilot":
+    status = json.loads(subprocess.check_output(["bash", "./review.sh", "status", "--task", task], text=True))
+else:
+    status = ReviewStore().status(task)
 if sys.argv[3] == "live":
     from uwa_cell_motion.minimal_execution import protection_call
     try:

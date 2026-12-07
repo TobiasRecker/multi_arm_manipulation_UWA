@@ -98,6 +98,23 @@ def test_carton_sync_pilot_uses_task_trust_and_bound_photo(tmp_path):
     assert store.finish(repeat, True) == 'done'
 
 
+def test_carton_sync_speed_is_independent_and_binds_the_review(tmp_path):
+    store = ReviewStore(tmp_path)
+    store.settings(task=TASK, speed=40)
+    assert store.status(SYNC_TASK)['settings']['speed_percent'] == START_PERCENT
+    store.settings(task=SYNC_TASK, speed=50)
+    assert store.status(TASK)['settings']['speed_percent'] == 40
+    assert store.status(SYNC_TASK)['settings']['speed_scope'] == 'task'
+    with pytest.raises(ValueError, match='up to 50'):
+        store.settings(task=SYNC_TASK, speed=51)
+    meta = dict(packet(), task=SYNC_TASK, speed_percent=50.)
+    identifier = store.submit('sync/fast', meta, {})
+    assert not store.claim(identifier)
+    store.settings(task=SYNC_TASK, speed=40)
+    with pytest.raises(ValueError):
+        store.claim(identifier)
+
+
 def test_carton_sync_staged_photo_uses_its_own_validator(tmp_path, monkeypatch):
     source = Path(__file__).resolve().parents[1] / 'uwa_cell_tasks/carton_review.py'
     spec = importlib.util.spec_from_file_location('air_review_photo', source)

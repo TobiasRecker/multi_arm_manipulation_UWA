@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 
 try:
     from air_review_store import ReviewStore, SYNC_TASK, caps
@@ -113,7 +114,8 @@ class MovingClosure:
 def native_validate(plan, problem):
     limits = plan['command_limits']
     speed, tcp = caps(plan['speed_percent'])
-    if (limits != pilot_command_limits(speed, tcp) or
+    full_grasp = plan.get('full_grasp') is True
+    if (limits != pilot_command_limits(speed, tcp, full_grasp=full_grasp) or
             plan['model_identity'] != model_identity(problem) or plan['protection_signature'] != problem.signature):
         raise ValueError('The task profile or N100 cell model differs from the frozen pilot.')
     groups = plan['phases']
@@ -125,7 +127,6 @@ def native_validate(plan, problem):
                          [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]):
         raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
     standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
-    full_grasp = plan.get('full_grasp') is True
     closure = plan.get('closure')
     if plan.get('reopen_left_first') and not closure:
         raise ValueError('Reopening belongs to a reviewed moving-grasp trial.')
@@ -146,10 +147,22 @@ def native_validate(plan, problem):
                 not math.isclose(closure['phase_s'], dispatch, abs_tol=1e-6) or
                 not math.isclose(closure['end_s'], end_s, abs_tol=1e-6)):
             raise ValueError('The reviewed closing command must match the left-rear closing phase.')
-    if not pilot_reference_matches(plan['reference'], standoff_mm, full_grasp=full_grasp):
+    if not pilot_reference_matches(plan['reference'], standoff_mm, full_grasp=full_grasp,
+                                   speed_percent=plan['speed_percent']):
         raise ValueError('The Cartesian reference must retain its checked approach offsets.')
-    envelope = speed_envelope(problem, ARMS, speed, tcp)
-    for group in groups:
+    entry_speed = min(speed, problem.cfg['command_velocity_limit_rad_s'])
+    entry_envelope = speed_envelope(problem, ARMS, entry_speed, tcp)
+    periodic_envelope = entry_envelope
+    if full_grasp:
+        # Only the synchronized Cartesian section uses the task's higher
+        # command caps. Keep the common cell model and joint entry profile.
+        joint_limit = limits['max_joint_velocity']
+        task_cfg = dict(problem.cfg, command_velocity_limit_rad_s=joint_limit,
+                        joint_velocity_limits_rad_s={arm: [joint_limit] * 6 for arm in ARMS})
+        task_model = SimpleNamespace(cfg=task_cfg, original_description=problem.original_description)
+        periodic_envelope = speed_envelope(task_model, ARMS, joint_limit, limits['max_linear_velocity'])
+    for index, group in enumerate(groups):
+        envelope = entry_envelope if index < split else periodic_envelope
         for arm, trajectory in group['trajectories'].items():
             envelope.check_trajectory(arm, trajectory['points'])
 
@@ -335,6 +348,7 @@ def run(args):
                             + mock_note),
                     arms=list(ARMS), components=[component], duration_s=preview['duration_s'],
                     speed_percent=plan['speed_percent'], joint_limit_rad_s=plan['command_limits']['max_joint_velocity'],
+                    tcp_limit_m_s=plan['command_limits']['max_linear_velocity'],
                     scene_session=args.session, requires_area=False, capture_sha256=photo['original_sha256'])
         with approval(store, 'carton-sync/' + directory.name + '/' + args.sha256, meta, preview) as ticket:
             result['review_id'] = ticket

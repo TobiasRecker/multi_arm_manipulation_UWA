@@ -26,8 +26,9 @@ FULL_GRASP_STAGES = (
 )
 CARTON_GRIP_FORCE_RAW = 0
 CARTON_GRIP_SPEED_RAW = 16
-# Left-rear feedback during the mid-rotation trial, with these raw settings.
-CARTON_CONTACT_DELAY_S = 3.247443591943014
+# Left-rear feedback during the completed full grasp, with these raw settings.
+CARTON_CONTACT_DELAY_S = 3.299435797845944
+BASELINE_SPEED_PERCENT = 100 / 3
 
 
 def pilot_tracking_phase(standoff_mm):
@@ -53,9 +54,22 @@ def pilot_phases(standoff_mm, *, close_on_return=False, close_mid_cycle=False, f
     return 'start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open'
 
 
-def full_grasp_gap(progress):
+def full_grasp_stages(speed_percent):
+    if speed_percent <= BASELINE_SPEED_PERCENT:
+        return FULL_GRASP_STAGES
+    # Give the gripper the same closing time when each turn takes less time.
+    # The approach starts earlier, while the contact target stays at mid-turn.
+    shift = 1 / 16
+    return (*FULL_GRASP_STAGES[:1],
+            (FULL_GRASP_STAGES[1][0], FULL_GRASP_STAGES[1][1], FULL_GRASP_STAGES[1][2] - shift),
+            *((name, begin - shift, end - shift) for name, begin, end in FULL_GRASP_STAGES[2:5]),
+            (FULL_GRASP_STAGES[5][0], FULL_GRASP_STAGES[5][1] - shift, FULL_GRASP_STAGES[5][2]),
+            *FULL_GRASP_STAGES[6:])
+
+
+def full_grasp_gap(progress, stages=FULL_GRASP_STAGES):
     for (_, begin, end), start, target in zip(
-            FULL_GRASP_STAGES[2:5], FULL_APPROACH_OFFSETS_M, FULL_APPROACH_OFFSETS_M[1:]):
+            stages[2:5], FULL_APPROACH_OFFSETS_M, FULL_APPROACH_OFFSETS_M[1:]):
         if progress < begin:
             return start, 0.
         if progress < end:
@@ -66,7 +80,7 @@ def full_grasp_gap(progress):
     return 0., 0.
 
 
-def pilot_reference_matches(raw, standoff_mm, *, full_grasp=False):
+def pilot_reference_matches(raw, standoff_mm, *, full_grasp=False, speed_percent=BASELINE_SPEED_PERCENT):
     times = raw['times_s']
     offsets = raw['left_offset_m']
     rates = raw['left_offset_rate_m_s']
@@ -76,9 +90,10 @@ def pilot_reference_matches(raw, standoff_mm, *, full_grasp=False):
     if not math.isfinite(duration) or duration <= 0.:
         return False
     period = duration / FULL_GRASP_STAGES[-1][2]
+    stages = full_grasp_stages(speed_percent)
     for t, offset, rate in zip(times, offsets, rates, strict=True):
         if full_grasp:
-            target, per_cycle = full_grasp_gap(t / period)
+            target, per_cycle = full_grasp_gap(t / period, stages)
         else:
             target, per_cycle = standoff_mm / 1000., 0.
         if (not math.isclose(offset, target, rel_tol=0., abs_tol=1e-9)

@@ -58,6 +58,15 @@ rear at the start while all arms are stationary** and confirm the displayed
 gripper state. The opening and the complete moving sequence appear in the
 same Motion Review.
 
+In **UWA Robot Power → Motion review → Task settings**, select
+**Synchronize and grasp held carton** and apply its dedicated speed limit.
+The synchronized Cartesian phases use 33⅓% for 0.10 rad/s per joint and 30 mm/s
+Cartesian translation. At 50%, the corresponding limits are 0.15 rad/s
+and 45 mm/s. For higher speed, the approach starts earlier in the turn
+to leave time for the measured gripper response. The contact target stays
+at mid-turn. The joint-controlled entry keeps its existing joint speed
+limit. Each review uses the checked timings at the selected setting.
+
 At **Open grasp position (0 mm)**, **Close Left rear during the return to
 upright** selects the first moving-grasp trial. **Review first moving grasp**
 shows one closing command and the complete return to upright. Both right

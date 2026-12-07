@@ -15,9 +15,11 @@ DRAWING_TASK = "carton_drawing_continuation"
 CORNER_TASK = "carton_corner_contact"
 SYNC_TASK = "carton_sync_pilot"
 SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, SYNC_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
-TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_speed_percent"}
-TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact"}
+TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_speed_percent",
+                   SYNC_TASK: "sync_speed_percent"}
+TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact", SYNC_TASK: "synchronized carton grasp"}
 START_PERCENT = 100 / 3
+SYNC_MAX_SPEED_PERCENT = 50.
 RISKS = {"low": 1, "medium": 2, "high": 3}
 TRUST = {0: 0, 50: 1, 100: 2}
 TERMINAL = {"done", "failed", "rejected", "replan", "revoked", "interrupted"}
@@ -161,7 +163,10 @@ class ReviewStore:
                     raise ValueError("Choose a configured task trust level")
                 state["task_trust"][task] = trust
             if speed is not None:
-                state[TASK_SPEED_KEYS.get(task, "speed_percent")] = percent(speed)
+                speed = percent(speed)
+                if task == SYNC_TASK and speed > SYNC_MAX_SPEED_PERCENT:
+                    raise ValueError("Synchronized carton grasp supports up to 50 percent.")
+                state[TASK_SPEED_KEYS.get(task, "speed_percent")] = speed
             state["series"] = None
             if task_speed(state, task) != old_speed:
                 scope = " AND json_extract(meta,'$.task')"

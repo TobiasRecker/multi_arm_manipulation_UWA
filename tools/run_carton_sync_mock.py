@@ -703,14 +703,16 @@ def main():
                 proof = json.loads(proof_path.read_text())
                 full_grasp = proof.get('full_grasp') is True
                 standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'), full_grasp=full_grasp)
-                if not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp):
+                if not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp,
+                                               speed_percent=proof['speed_percent']):
                     raise ValueError('Cartesian pilot replay requires the checked approach offsets')
                 report['pilot_standoff_mm'] = standoff_mm
                 if full_grasp:
                     report['full_grasp'] = True
                 if proof.get('close_on_return'):
                     report['close_on_return'] = True
-                command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'])
+                command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'],
+                                                     full_grasp=full_grasp)
                 report['environment']['holder_controllers'] = 'mur_control/IntegratedCartesianAdmittanceController'
                 report['environment']['left_command_limits'] = command_limits
                 report['environment']['left_pose_error_gain'] = PILOT_WORKER_POSE_GAIN
