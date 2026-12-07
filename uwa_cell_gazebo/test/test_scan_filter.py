@@ -35,9 +35,12 @@ def test_radius_uses_world_metres_and_keeps_boundary_and_colors():
 
 def test_base_center_follows_table_pose_and_height():
     cfg = layout()
+    # Tables are symmetric about X=0 in the default layout, so the four-base mean is on it.
     np.testing.assert_allclose(robot_base_center(cfg), [0, 0, .9], atol=1e-12)
+    right_x = cfg['tables']['right']['xyz'][0]
     cfg['tables']['left'].update(xyz=[-.45, 2, .1], rpy=[0, 0, np.pi / 2])
-    np.testing.assert_allclose(robot_base_center(cfg), [0, 1, .95], atol=1e-12)
+    # Only the two left-table bases move: the mean X is the average of both table X values.
+    np.testing.assert_allclose(robot_base_center(cfg), [(-.45 + right_x) / 2, 1, .95], atol=1e-12)
 
 
 def test_static_robot_masks_preserve_tabletops_and_do_not_follow_arm_pose():

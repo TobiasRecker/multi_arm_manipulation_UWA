@@ -39,6 +39,7 @@ ARM_COLUMNS = {arm: np.array([JOINTS.index(j) for j in drawing.joint_names(arm)]
 class ApproachProfile:
     offsets_m: tuple[float, ...]
     close_on_return: bool = False
+    close_mid_cycle: bool = False
 
     @property
     def contact(self):
@@ -46,7 +47,9 @@ class ApproachProfile:
 
     @property
     def closing_window(self):
-        return (2.875, 2.9375) if self.close_on_return else (2.75, 3.)
+        if self.close_mid_cycle:
+            return 1.375, 1.5
+        return (2.625, 2.75) if self.close_on_return else (2.75, 3.)
 
     @property
     def brake_start(self):
@@ -54,6 +57,15 @@ class ApproachProfile:
 
     @property
     def stages(self):
+        if self.close_mid_cycle:
+            begin, end = self.closing_window
+            return (
+                ('start_periodic_motion', 0., 1.),
+                ('track_at_0_mm', 1., begin),
+                ('close_while_moving', begin, end),
+                ('track_with_left_grip', end, 2.),
+                ('stop_upright_all_held', 2., 3.),
+            )
         if self.close_on_return:
             begin, end = self.closing_window
             return (
@@ -225,7 +237,7 @@ def periodic_points(scene, start, grasp, amplitude_deg, profile):
     values = np.stack([rows, spline(progress, 1), spline(progress, 2)], axis=1)
     values[0, 1:] = values[-1, 1:] = 0.
     seams = []
-    periodic_stages = [profile.stages[1]]
+    periodic_stages = ([('steady_rotation', 1., 2.)] if profile.close_mid_cycle else [profile.stages[1]])
     if profile.contact and not profile.close_on_return:
         periodic_stages.append(profile.stages[-2])
     for stage, start_u, end_u in periodic_stages:
@@ -615,12 +627,14 @@ def plan(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     offsets = ((args.pilot_standoff_mm / 1000,) if args.profile == 'pilot' else APPROACH_PROFILES[args.profile])
-    profile = ApproachProfile(offsets, getattr(args, 'close_on_return', False))
+    profile = ApproachProfile(offsets, getattr(args, 'close_on_return', False), getattr(args, 'close_mid_cycle', False))
     proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
                  profile=args.profile, approach_offsets_m=profile.offsets_m,
                  pilot_carton_raise_mm=PILOT_CARTON_RAISE_MM if args.raise_carton else 0)
     if profile.close_on_return:
         proof['close_on_return'] = True
+    if profile.close_mid_cycle:
+        proof['close_mid_cycle'] = True
     try:
         limits = drawing.drawing_limits(args.speed_percent)
         limits.update(jerk_rad_s3=drawing.JERK_RAD_S3, left_joint_rad_s=min(.10, limits['joint_rad_s']),
@@ -631,6 +645,12 @@ def plan(args):
         if args.profile == 'pilot':
             scene.enable_pilot_clamp_check()
             scene.check_pilot_clamp(scene.start)
+        if getattr(args, 'reopen_left_first', False):
+            _, max_jaw = scene.physical.bounds[JAW]
+            sweep = np.linspace(0., max_jaw, math.ceil(max_jaw / .025) + 1)
+            for angle in sweep:
+                scene.check(scene.center, scene.start, angle, allow_pads=True)
+            proof['reopen_left_first'] = dict(jaw_samples=len(sweep), modeled_max_jaw_rad=max_jaw)
         proof.update(bound_held_run=scene.archive, reference_path=str(scene.reference),
                      reference_sha256=scene.reference_sha256, model_signature=scene.problem.signature,
                      operation=scene.operation(profile.offsets_m[0]) if profile.contact else None,
@@ -684,6 +704,10 @@ def main():
                         help='Raise the held carton by 40 mm and rotate 10 degrees per axis at a 30 mm stand-off.')
     parser.add_argument('--close-on-return', action='store_true',
                         help='Close at the open grasp position during the return to upright.')
+    parser.add_argument('--close-mid-cycle', action='store_true',
+                        help='Time contact for the middle of the steady rotation.')
+    parser.add_argument('--reopen-left-first', action='store_true',
+                        help='Check opening the left gripper at the stationary starting pose.')
     args = parser.parse_args()
     if ((args.held_run is None) != (args.snapshot_file is None)
             or (args.repeat_from is not None and args.held_run is None)
@@ -696,6 +720,8 @@ def main():
         parser.error('--raise-carton requires a bound contact-free 30 mm pilot.')
     if args.close_on_return and (args.held_run is None or args.pilot_standoff_mm != 0):
         parser.error('--close-on-return requires a bound pilot at the open grasp position.')
+    if (args.close_mid_cycle or args.reopen_left_first) and not args.close_on_return:
+        parser.error('Mid-cycle closing and reopening require a bound moving-grasp pilot.')
     plan(args)
 
 

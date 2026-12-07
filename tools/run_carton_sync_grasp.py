@@ -178,6 +178,8 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     distance = pilot_standoff_mm(proof.get("approach_offsets_m"))
     carton_raise = proof.get("pilot_carton_raise_mm", 0)
     close_on_return = proof.get("close_on_return") is True
+    close_mid_cycle = proof.get("close_mid_cycle") is True
+    reopen_left_first = bool(proof.get("reopen_left_first"))
     variant = " raised" if carton_raise else ""
     subject = "first moving grasp" if close_on_return else f"{distance} mm{variant} pilot"
     progress.update("pilot_review", f"Capturing the held carton for the {subject} review package.", result=result)
@@ -190,6 +192,7 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
         schema_version=1, kind="carton_sync_pilot_preparation",
         profile="close_on_return" if close_on_return else f"{distance}_mm_contact_free" + ("_raised" if carton_raise else ""),
         pilot_standoff_mm=distance, pilot_carton_raise_mm=carton_raise, risk="high" if close_on_return else "medium",
+        close_mid_cycle=close_mid_cycle, reopen_left_first=reopen_left_first,
         operator_confirmed=dict(held_carton=request.get("held_carton_confirmed") is True,
                                 left_grippers_empty=request.get("left_grippers_empty") is True,
                                 left_rear_open=request.get("left_rear_open") is True),

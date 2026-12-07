@@ -482,10 +482,10 @@ class ReviewPanel(QtWidgets.QWidget):
             'pen_holder_grasp': ' · Check the open left-rear pads around the pen adapter, the holder rim and vertical lift clearance.',
             'return_to_home': ' · Verify the support, grip group and release space against the current image.',
             CORNER_TASK: ' · Check the held carton, selected corner and closed empty left-rear gripper against the checked path.',
-            SYNC_TASK: ' · Check the two right grips and the empty, open left-rear gripper against the checked path.',
+            SYNC_TASK: ' · Check both right grips and the starting position of the left gripper against the checked path.',
         }
         instruction = instructions.get(self.item.get('task'), ' · Check support and both open grippers around the carton walls.')
-        title = '100 mm pilot review' if sync else 'Contact review'
+        title = str(self.item.get('summary', 'Held-carton review')) if sync else 'Contact review'
         layout.addWidget(plain(f'{title} · {self.photo.width()} × {self.photo.height()} pixels' + instruction))
         scene = QtWidgets.QGraphicsScene(viewer)
         item = scene.addPixmap(self.photo)

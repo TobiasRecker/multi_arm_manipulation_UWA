@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_ON_RETURN_PHASES,
+from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_MID_CYCLE_PHASES, CLOSE_ON_RETURN_PHASES,
                                   DEFAULT_STANDOFF_MM, pilot_standoff_mm, pilot_tracking_phase)
 from carton_sync_tracking import (ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, Reference, WORKER,
                                   pilot_command_limits, pilot_controller_parameters)
@@ -29,9 +29,11 @@ ALL_JOINTS = [name for arm in ROBOT_IDS for name in joint_names(arm)]
 WORKER_JAW = f'{WORKER}_robotiq_85_left_knuckle_joint'
 
 
-def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return=False):
-    periodic = (CLOSE_ON_RETURN_PHASES if close_on_return else
-                ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open'))
+def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return=False, close_mid_cycle=False):
+    if close_on_return:
+        periodic = CLOSE_MID_CYCLE_PHASES if close_mid_cycle else CLOSE_ON_RETURN_PHASES
+    else:
+        periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
     required_stages = ('enter_standoff', *periodic)
     joints = controller['joint_names']
     if joints != ALL_JOINTS:
@@ -121,6 +123,8 @@ def build(package, snapshot_path, speed_percent, mock_path):
     proof_path = package / 'proof.json'
     snapshot, proof = load(snapshot_path), load(proof_path)
     close_on_return = proof.get('close_on_return') is True
+    close_mid_cycle = proof.get('close_mid_cycle') is True
+    reopen_left_first = proof.get('reopen_left_first')
     contact_samples = proof.get('modeled_closed_contact_samples', 0)
     if (proof.get('success') is not True or proof.get('executable') is not False or
             proof.get('robot_commands_sent') is not False or proof.get('profile') != 'pilot' or
@@ -154,7 +158,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     data = load(paths['controller'])
     raw = load(paths['mock_reference'])
     reference = Reference(raw)
-    groups, start, end = timed_groups(data, standoff_mm, close_on_return=close_on_return)
+    groups, start, end = timed_groups(data, standoff_mm, close_on_return=close_on_return, close_mid_cycle=close_mid_cycle)
     observed = {name: angle for arm in ROBOT_IDS for name, angle in zip(
         joint_names(arm), snapshot['arms'][arm]['samples'][-1]['actual_q'], strict=True)}
     if not np.allclose(list(start.values()), [observed[name] for name in start], rtol=0., atol=1e-9):
@@ -177,20 +181,41 @@ def build(package, snapshot_path, speed_percent, mock_path):
     if close_on_return:
         first = next(stage for stage in data['stages'] if stage['id'] == groups[split]['phase'])
         closing = next(stage for stage in data['stages'] if stage['id'] == 'close_while_moving')
-        closure = dict(arm=WORKER, phase_s=closing['start_s'] - first['start_s'],
-                       end_s=closing['end_s'] - first['start_s'], force_raw=CARTON_GRIP_FORCE_RAW,
+        window_start = closing['start_s'] - first['start_s']
+        window_end = closing['end_s'] - first['start_s']
+        closure = dict(arm=WORKER, phase_s=window_start,
+                       end_s=window_end, force_raw=CARTON_GRIP_FORCE_RAW,
                        speed_raw=CARTON_GRIP_SPEED_RAW)
+        if close_mid_cycle and (delay := proof.get('measured_contact_delay_s')) is not None:
+            if not math.isfinite(delay) or not 0. < delay <= window_end - window_start:
+                raise ValueError('The measured contact delay must fit the checked closing window.')
+            closure.update(phase_s=window_end - delay, measured_contact_delay_s=delay)
         jaw_points = [dict(time=max(0., point['time_s'] - closing['start_s']),
                            positions=[point['finger_positions'][WORKER_JAW]]) for point in data['points']
                       if closing['start_s'] - 1e-8 <= point['time_s'] <= closing['end_s'] + 1e-8]
         preview['groups'] = [dict(group, tool_trajectory=dict(joint_names=[WORKER_JAW], points=jaw_points))
                              if group['phase'] == 'close_while_moving' else group for group in groups]
+        if reopen_left_first:
+            preview_duration = 4.
+            illustrated_jaw = proof['nominal_closed_jaw_rad']
+            preview['start'][WORKER_JAW] = illustrated_jaw
+            joints = joint_names(WORKER)
+            stationary = [start[joint] for joint in joints]
+            preview['groups'].insert(0, dict(
+                phase='open_left_rear_with_arms_stationary', start=start, arms=[WORKER],
+                trajectories={WORKER: dict(joint_names=joints, points=[
+                    dict(time=0., positions=stationary), dict(time=preview_duration, positions=stationary)])},
+                tool_trajectory=dict(joint_names=[WORKER_JAW], points=[
+                    dict(time=0., positions=[illustrated_jaw]), dict(time=preview_duration, positions=[0.])]),
+                duration_s=preview_duration))
+            preview['duration_s'] += preview_duration
     return dict(version=1, kind='carton_sync_pilot', model_identity=snapshot['model_identity'],
                 protection_signature=snapshot['model_signature'],
                 speed_percent=speed_percent, command_limits=limits, start=start, end=end, phases=groups,
                 cartesian_phase_index=split, pilot_standoff_mm=standoff_mm, preview=preview, duration_s=proof['duration_s'],
                 pilot_carton_raise_mm=proof.get('pilot_carton_raise_mm', 0),
                 closure=closure,
+                close_mid_cycle=close_mid_cycle, reopen_left_first=bool(reopen_left_first),
                 rotation_amplitudes_deg=proof['rotation_amplitudes_deg'],
                 reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],

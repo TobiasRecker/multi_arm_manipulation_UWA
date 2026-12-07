@@ -202,7 +202,7 @@ class CartonSyncSession:
                     self.command(arm, equilibrium_command(self.equilibria[arm], *targets[arm], self.limits))
                 next_command = now + .01
                 if on_phase is not None:
-                    on_phase(now - start)
+                    on_phase(now - start, desired)
                 if 0. <= now - start <= length:
                     actual = self.reference.bases[WORKER] @ self.chains[WORKER].forward(latest[1])
                     projected = projected_tcp_standoff(self.reference, now - start, desired, actual)

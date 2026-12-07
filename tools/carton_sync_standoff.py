@@ -8,6 +8,8 @@ PILOT_CARTON_RAISE_MM = 40
 RAISED_PILOT_AMPLITUDE_DEG = 10
 CLOSE_ON_RETURN_PHASES = ('start_periodic_motion', 'track_at_0_mm', 'brake_with_open_gripper',
                           'close_while_moving', 'stop_upright_all_held')
+CLOSE_MID_CYCLE_PHASES = ('start_periodic_motion', 'track_at_0_mm', 'close_while_moving',
+                          'track_with_left_grip', 'stop_upright_all_held')
 CARTON_GRIP_FORCE_RAW = 0
 CARTON_GRIP_SPEED_RAW = 16
 

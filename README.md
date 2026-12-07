@@ -532,14 +532,15 @@ to the tabletop surface, whose frame is `<left|right>_table_top`.
 
 | Robot ID / joint prefix | Type | Default base XYZ (m) |
 |---|---|---|
-| `left_front` / `left_front_` | UR5 | −0.45, −0.675, 0.90 |
-| `left_rear` / `left_rear_` | UR7e | −0.45, +0.675, 0.90 |
-| `right_front` / `right_front_` | UR5e | +0.45, −0.675, 0.90 |
-| `right_rear` / `right_rear_` | UR5e | +0.45, +0.675, 0.90 |
+| `left_front` / `left_front_` | UR5 | −0.4955, −0.675, 0.90 |
+| `left_rear` / `left_rear_` | UR7e | −0.4955, +0.675, 0.90 |
+| `right_front` / `right_front_` | UR5e | +0.4955, −0.675, 0.90 |
+| `right_rear` / `right_rear_` | UR5e | +0.4955, +0.675, 0.90 |
 
 Each table is 0.80 × 1.70 m. Tabletop height is provisionally 0.90 m, thickness
-and leg width 0.05 m. The adjacent long edges are 0.10 m apart. Mounting centres
-are 1.35 m apart along each table, leaving 0.175 m at either end.
+and leg width 0.05 m. The X centres are ±0.4955 m, giving the operator-accepted
+0.991 m rear base spacing; the adjacent long edges are therefore 0.191 m apart.
+Mounting centres are 1.35 m apart along each table, leaving 0.175 m at either end.
 Moving/rotating a table in YAML carries both of its robot mounts with it.
 
 Base yaw follows the user's approximate cable bearings (2026-11-06), anchored

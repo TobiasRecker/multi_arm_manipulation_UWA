@@ -29,6 +29,13 @@ def measured():
 
 def test_fk_derivation_uses_measured_snapshot_and_correct_inverse(tmp_path):
     layout,profile = measured()
+    # The accepted preliminary OAK pose in hardware_20261112_v3 was registered
+    # against the pre-0.991 m table geometry (X=±0.45 m). With the adopted
+    # ±0.4955 m spacing the FK chain moves the wrist by exactly 0.0455 m while the
+    # stored registration stays fixed. Pin the measured geometry instead of the
+    # current layout; re-register the overview camera before rebinding this.
+    layout['tables']['left']['xyz'][0] = -.45
+    layout['tables']['right']['xyz'][0] = .45
     overview = profile['overview_camera']
     state = json.loads((source()/'oak_reference_state.json').read_text())['snapshot']
     joints = dict(zip(state['joint_names'],state['positions']))

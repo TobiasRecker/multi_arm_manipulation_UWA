@@ -169,6 +169,7 @@ def test_moving_carton_grasp_requires_zero_standoff():
 
 
 def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch):
+    import numpy as np
     import execute_carton_sync_pilot as pilot
 
     action = Mock()
@@ -179,11 +180,21 @@ def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch
     closure.advance(4.)
     action.send_goal_async.assert_not_called()
     closure.advance(3.1)
-    closure.advance(3.5)
+    closure.advance(3.5, np.eye(4))
     action.send_goal_async.assert_called_once()
     goal = action.send_goal_async.call_args.args[0]
     assert (goal.operation, goal.force_raw, goal.speed_raw) == (pilot.CLOSE, 0, 16)
     assert result["command_phase_s"] == 3.1
+    handle = action.send_goal_async.return_value.result.return_value
+    handle.get_result_async.return_value.result.return_value.result = SimpleNamespace(
+        success=True, message="Contact", contact_detected=True, position_raw=222, status_json="{}")
+    result["first_contact_report_phase_s"] = 3.6
+    pose = np.eye(4)
+    pose[:3, :3] = pilot.Rotation.from_rotvec([0., 0., .02]).as_matrix()
+    closure.advance(3.7, pose)
+    closure.finish(np.float64(4.))
+    assert json.loads(json.dumps(result))["contact_reported_before_arm_hold"] is True
+    assert result["holder_estimated_carton_speed_at_contact_rad_s"] == pytest.approx(.1)
 
 
 def test_synchronization_preview_displays_the_open_grasp_position(monkeypatch):

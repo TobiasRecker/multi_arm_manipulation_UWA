@@ -58,10 +58,16 @@ def test_four_models_and_connected_unique_arm_and_tool_description(tmp_path):
     assert {link.get('name') for link in links} - children == {'world'}
     assert len(joints) == len(links) - 1
     assert len(root.findall('ros2_control/joint')) == 48
-    for rid, x, y in [('left_front', -.45, -.675), ('left_rear', -.45, .675),
-                      ('right_front', .45, -.675), ('right_rear', .45, .675)]:
-        np.testing.assert_allclose(transform(root, f'{rid}_base_link')[:3, 3], [x, y, .9])
-    assert layout['tables']['right']['xyz'][0] - layout['tables']['left']['xyz'][0] - .8 == pytest.approx(.1)
+    # Compare the rendered URDF origins against the layout instead of repeating
+    # geometry constants, so a future spacing change cannot silently break this.
+    for rid in ROBOT_IDS:
+        table = layout['tables'][layout['robots'][rid]['table']]
+        expected = [table['xyz'][0] + layout['robots'][rid]['mount_xyz'][0],
+                    table['xyz'][1] + layout['robots'][rid]['mount_xyz'][1],
+                    table['height']]
+        np.testing.assert_allclose(transform(root, f'{rid}_base_link')[:3, 3], expected)
+    width = layout['tables']['right']['width']
+    assert layout['tables']['right']['xyz'][0] - layout['tables']['left']['xyz'][0] - width == pytest.approx(.191)
     control = controller_parameters(layout)
     controlled = [joint for key, item in control.items() if key != '/uwa_cell/controller_manager'
                   for joint in item['ros__parameters']['joints']]

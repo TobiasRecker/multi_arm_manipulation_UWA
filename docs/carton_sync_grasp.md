@@ -52,8 +52,9 @@ At **Open grasp position (0 mm)**, **Close Left rear during the return to
 upright** selects the first moving-grasp trial. **Review first moving grasp**
 shows one closing command and the complete return to upright. Both right
 arms maintain their existing grips. The trial ends upright. The execution
-report records the gripper result and when the first contact indication
-arrived relative to the arm motion.
+report records the gripper result, when the first contact indication
+arrived, and the carton angular speed estimated from both holders around
+that indication.
 
 The preparation saves the four-arm snapshot, the qualified model replay
 and a current OAK4 photo. Before choosing **Review … pilot**, click
