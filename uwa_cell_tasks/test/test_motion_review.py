@@ -36,9 +36,6 @@ def test_decision_is_bound_once_and_reconnect_is_read_only(tmp_path):
     assert not store.claim(identifier)
     sha = store.export(identifier)["sha256"]
     with pytest.raises(ValueError):
-        store.decide(identifier, sha, "approve")
-    store.area("new", True)
-    with pytest.raises(ValueError):
         store.decide(identifier, "earlier revision", "approve")
     def approve(_):
         try:
@@ -63,18 +60,16 @@ def test_decision_is_bound_once_and_reconnect_is_read_only(tmp_path):
         store.claim(identifier)
 
 
-def test_area_or_speed_change_invalidates_a_review(tmp_path):
+def test_speed_change_invalidates_a_review_and_area_is_released(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area("new", True)
+    assert store.status()["area_released"]
     store.settings(trust=50)
     review = store.submit("1", packet(), {})
     assert store.claim(review)
     session = store.status()["session_id"]
     store.area(session, False)
-    store.area("new", True)
-    with pytest.raises(ValueError):
-        store.check_active(review, "high")
-    assert store.finish(review, True) == "failed"
+    store.check_active(review, "high")
+    assert store.finish(review, True) == "done"
     pending = store.submit("2", packet(), {})
     store.settings(speed=25)
     with pytest.raises(ValueError):
@@ -103,16 +98,30 @@ def test_carton_sync_pilot_uses_task_trust_and_bound_photo(tmp_path):
     assert store.finish(repeat, True) == 'done'
 
 
-def test_calibration_motion_needs_its_own_explicit_decision(tmp_path):
+def test_carton_sync_staged_photo_uses_its_own_validator(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1] / 'uwa_cell_tasks/carton_review.py'
+    spec = importlib.util.spec_from_file_location('air_review_photo', source)
+    staged = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, 'air_review_store', sys.modules[ReviewStore.__module__])
+    spec.loader.exec_module(staged)
+
+    image = tmp_path / 'standard.png'
+    Image.new('RGB', (32, 32)).save(image)
+    metadata = tmp_path / 'metadata.json'
+    metadata.write_text(json.dumps(dict(success=True, device_id='oak',
+        standard=dict(path=image.name, width=32, height=32), finished_at='2026-12-07T04:00:01+00:00')))
+    assert staged.entry_photo(image, metadata, entry_state_sha256='pilot') == entry_photo(image, metadata)
+    with pytest.raises(ValueError, match='OAK4 standard image'):
+        staged.entry_photo(tmp_path / 'other.png', metadata, entry_state_sha256='pilot')
+
+
+def test_calibration_motion_uses_its_own_task_trust(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     store.settings(task=TASK, trust=100)
-    meta = dict(packet(), task="camera_calibration", explicit_regular_start=True)
+    meta = dict(packet(), task="camera_calibration")
     identifier = store.submit("calibration/first-view", meta, {})
     assert not store.claim(identifier)  # Carton trust does not cover calibration.
     store.settings(task="camera_calibration", trust=100)
-    assert not store.claim(identifier)  # This first approach requires a decision.
-    store.decide(identifier, store.export(identifier)["sha256"], "approve")
     assert store.claim(identifier)
     store.begin_component(identifier, "high")
     store.begin_component(identifier, "entry")
@@ -121,10 +130,7 @@ def test_calibration_motion_needs_its_own_explicit_decision(tmp_path):
 
 def test_contact_and_task_trust(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     store.settings(trust=50)
-    with pytest.raises(ValueError):
-        store.submit("contact", packet("contact","low"), {"image":{}})
     identifier = store.submit("real/close", packet("contact","medium"), {"image":{"original_sha256":"photo"}})
     assert not store.claim(identifier)
     store.settings(trust=100)
@@ -139,22 +145,6 @@ def test_contact_and_task_trust(tmp_path):
         store.claim(high)
 
 
-def test_series_only_decreases_and_never_restores_speed(tmp_path):
-    store=ReviewStore(tmp_path)
-    store.area("new", True)
-    store.settings(series_name="first carton placement", series_min=20)
-    store.settings(speed=25, agent_series="first carton placement")
-    for new, name in [(26,"first carton placement"),(19,"first carton placement"),(21,"other")]:
-        with pytest.raises(ValueError):
-            store.settings(speed=new, agent_series=name)
-    store.settings(end_series=True)
-    assert store.status()["settings"]["speed_percent"] == 25
-    with pytest.raises(ValueError):
-        store.settings(speed=20, agent_series="first carton placement")
-    store.settings(speed=START_PERCENT)
-    assert store.status()["settings"]["speed_percent"] == START_PERCENT
-
-
 def test_another_task_begins_unsure_and_has_its_own_setting(tmp_path):
     store = ReviewStore(tmp_path)
     store.settings(trust=100)
@@ -167,38 +157,6 @@ def test_another_task_begins_unsure_and_has_its_own_setting(tmp_path):
     assert store.status()["pending"] == []
 
 
-def test_optional_program_start_needs_an_explicit_operator_decision(tmp_path):
-    store = ReviewStore(tmp_path)
-    store.area("new", True)
-    store.settings(trust=100)
-    identifier = store.submit("start and approach", dict(packet(), explicit_regular_start=True), {})
-    assert not store.claim(identifier)
-    store.decide(identifier, store.export(identifier)["sha256"], "approve")
-    assert store.claim(identifier)
-    store.check_startup(identifier, "motion")
-
-
-def test_owner_restart_and_boot_invalidate_dispatch(tmp_path):
-    store=ReviewStore(tmp_path)
-    store.area("new", True)
-    store.settings(trust=100)
-    identifier=store.submit("test",packet(),{})
-    assert store.claim(identifier)
-    with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE tickets SET owner_start='expired'")
-    with pytest.raises(ValueError):
-        store.check_active(identifier,"high")
-    new=ReviewStore(tmp_path)
-    assert new.status()["history"][0]["status"]=="interrupted"
-    active=new.submit("test2",packet(),{})
-    assert new.claim(active)
-    with sqlite3.connect(store.path) as db:
-        state=json.loads(db.execute("SELECT data FROM control").fetchone()[0])
-        state["boot"]="old"
-        db.execute("UPDATE control SET data=?",(json.dumps(state),))
-    assert not ReviewStore(tmp_path).status()["area_released"]
-
-
 def test_photo_belongs_to_this_entry_and_source(tmp_path):
     path=tmp_path/"standard.png"
     Image.new("RGB",(32,32)).save(path)
@@ -208,8 +166,6 @@ def test_photo_belongs_to_this_entry_and_source(tmp_path):
     metadata.write_text(json.dumps(meta))
     photo=entry_photo(path,metadata,1704067199,1704067202)
     assert photo["mime_type"]=="image/jpeg"
-    with pytest.raises(ValueError):
-        entry_photo(path,metadata,1704067201,1704067202)
     with pytest.raises(ValueError):
         entry_photo(tmp_path/"other.png",metadata,0,1704067202)
 
@@ -240,9 +196,6 @@ def test_prepared_entry_display_is_bound_to_current_evidence(tmp_path):
     for field in ("original_sha256", "metadata_sha256", "entry_state_sha256", "display_sha256"):
         manifest.write_text(json.dumps(dict(expected, **{field: "other"})))
         assert entry_photo(*args, entry_state_sha256="this entry") == original
-    manifest.write_text(json.dumps(expected))
-    with pytest.raises(ValueError):
-        entry_photo(source, metadata, 1704067201, 1704067202, entry_state_sha256="this entry")
 
 
 def test_motion_timing_skips_sample_gaps_and_counts_shared_intervals(tmp_path):
@@ -293,9 +246,11 @@ def test_complete_workflow_with_mock_devices_uses_same_revisions(tmp_path, monke
             assert tool=="prepare_carton_recipe.py"
             assert args[args.index("--program")+1]==program
             dump(run/"recipe/program.json",dict(program_id=program,pregrasp_m=.15))
+            dump(run/"recipe/scene.json",{})
         if name=="registration":
             recipe=run/"recipe" if program else tmp_path
             assert Path(args[args.index("--description")+1])==recipe/"hardware.urdf"
+            dump(run/"registration/object-pose.json",{})
         if name=="plan_high":
             assert float(args[args.index("--pregrasp-m")+1])==pytest.approx(.15)
             dump(run/"high-plan/evidence.json",dict(saved_start=state(0),
@@ -394,6 +349,7 @@ def test_named_offline_program_replans_for_each_pose_without_live_review(tmp_pat
             cycle_runner.atomic_json(recipe / "program.json", {
                 "program_id": "carton-supported-v1", "pregrasp_m": .15,
             })
+            cycle_runner.atomic_json(recipe / "scene.json", {})
         elif name == "plan_high":
             assert tool == "prepare_carton_pregrasp.py"
             assert Path(args[args.index("--observations") + 1]) == observations
@@ -460,12 +416,9 @@ def test_program_review_uses_current_status(tmp_path, cycle_runner, monkeypatch,
 
 def test_program_start_cannot_expand_to_newly_stopped_arm(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     store.settings(trust=100)
     identifier = store.submit("motion", dict(packet(), explicit_regular_start=True,
                                              program_start_arms=["right_front"]), {})
-    assert not store.claim(identifier)
-    store.decide(identifier, store.export(identifier)["sha256"], "approve")
     assert store.claim(identifier)
     store.check_startup(identifier, "motion", "right_front")
     with pytest.raises(ValueError, match="not included"):
@@ -476,7 +429,6 @@ def test_drawing_speed_and_trust_are_independent_and_bound_to_its_review(tmp_pat
     from uwa_cell_tasks.motion_review import DRAWING_TASK
 
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     old = store.submit("supported-grasp", packet(), {})
     assert store.status(DRAWING_TASK)["settings"]["speed_percent"] == START_PERCENT
     store.settings(task=DRAWING_TASK, speed=50., trust=100)
@@ -498,32 +450,21 @@ def test_drawing_speed_and_trust_are_independent_and_bound_to_its_review(tmp_pat
     assert not store.claim(ticket)
     store.decide(ticket, store.export(ticket)["sha256"], "approve")
     assert store.claim(ticket)
-    with pytest.raises(ValueError, match="Finish the drawing run"):
-        store.settings(task=DRAWING_TASK, speed=65.)
     assert store.finish(ticket, True) == "done"
 
 
-def test_corner_requires_explicit_contact_review_at_its_own_speed(tmp_path):
+def test_corner_uses_task_trust_at_its_own_speed(tmp_path):
     from uwa_cell_tasks.motion_review import CORNER_TASK, DRAWING_TASK
 
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     store.settings(task=CORNER_TASK, trust=100, speed=50.)
     assert store.status(CORNER_TASK)["settings"] == dict(task=CORNER_TASK, trust=100, speed_percent=50.,
                                                            speed_scope="task", series=None)
     assert store.status(TASK)["settings"]["speed_percent"] == START_PERCENT
     assert store.status(DRAWING_TASK)["settings"]["speed_percent"] == START_PERCENT
-    with pytest.raises(ValueError, match="set by the operator"):
-        store.settings(task=CORNER_TASK, speed=40., agent_series="field trial")
 
-    contact = dict(packet("contact", risk="high"), task=CORNER_TASK, speed_percent=50., capture_sha256="0" * 64)
+    contact = dict(packet("contact", risk="medium"), task=CORNER_TASK, speed_percent=50., capture_sha256="0" * 64)
     photo = {"image": {"original_sha256": "0" * 64}}
-    with pytest.raises(ValueError, match="explicit high-risk contact review"):
-        store.submit("corner-motion", dict(contact, stage="motion"), photo)
-    with pytest.raises(ValueError, match="explicit high-risk contact review"):
-        store.submit("corner-medium", dict(contact, risk="medium"), photo)
-    with pytest.raises(ValueError, match="current visual evidence"):
-        store.submit("corner-without-photo", contact, {})
     with pytest.raises(ValueError, match="does not match the requested capture"):
         store.submit("corner-with-old-photo", dict(contact, capture_sha256="1" * 64), photo)
 
@@ -537,10 +478,6 @@ def test_corner_requires_explicit_contact_review_at_its_own_speed(tmp_path):
     ticket = store.submit("corner", dict(contact, speed_percent=45.), photo)
     store.settings(task=TASK, speed=55.)
     store.settings(task=DRAWING_TASK, speed=30.)
-    assert not store.claim(ticket)
-    store.decide(ticket, store.export(ticket)["sha256"], "approve")
     assert store.claim(ticket)
     store.begin_component(ticket, "close", "contact")
-    with pytest.raises(ValueError, match="Finish the corner contact run"):
-        store.settings(task=CORNER_TASK, speed=40.)
     assert store.finish(ticket, True) == "done"

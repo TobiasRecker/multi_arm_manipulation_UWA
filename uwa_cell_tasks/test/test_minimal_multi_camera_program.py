@@ -45,7 +45,6 @@ def test_minimal_observation_reads_shared_current_joints_without_native_or_rest_
     monkeypatch.setattr(observer,'config',read_config)
     monkeypatch.setattr(observer,'HardwareProblem',lambda *a:problem)
     monkeypatch.setattr(observer,'signature',lambda *a:'hardware-identity')
-    monkeypatch.setattr(observer,'MODULES',[])
     monkeypatch.setattr(observer,'RtdeStates',forbidden)
     monkeypatch.setattr(observer,'GuardState',forbidden)
     snapshot=dict(model_signature='model',arms={arm:dict(samples=[dict(actual_q=[.2]*6,
@@ -111,8 +110,6 @@ def test_four_frozen_camera_paths_route_serially_without_old_monitors_or_retimin
         def destroy_node(self):calls.append(('closed',None))
         stop=forbidden
     monkeypatch.setattr(minimal_execution,'MinimalHardwareClient',Client)
-    monkeypatch.setattr(executor,'HardwareClient',forbidden)
-    monkeypatch.setattr(executor,'_monitor',forbidden)
     monkeypatch.setattr(executor,'require_domain',lambda _:None)
     monkeypatch.setattr(executor,'HardwareProblem',lambda *a:problem)
     monkeypatch.setattr(executor,'motion_context',nullcontext)
@@ -149,7 +146,6 @@ def test_minimal_camera_failure_stops_only_for_explicit_operator_cancel(tmp_path
         def stop(self):calls.append('pause_all');return dict(accepted=True)
         def destroy_node(self):pass
     monkeypatch.setattr(minimal_execution,'MinimalHardwareClient',Client)
-    monkeypatch.setattr(executor,'_monitor',forbidden)
     output=tmp_path/'output';output.mkdir()
     args=Box(output=output,command_cap=.09,prepare_stopped_programs=False)
     with pytest.raises(RuntimeError,match='Sequence stopped'):

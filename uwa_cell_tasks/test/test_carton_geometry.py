@@ -249,30 +249,6 @@ def test_live_geometry_mode_does_not_invoke_print_matching(tmp_path,monkeypatch)
     runner.refine_cross_view(config,None,None,{})
 
 
-def test_staged_geometry_requires_its_own_sources_and_camera_session(tmp_path):
-    import run_carton_cycle as cycle
-    args=SimpleNamespace(image=tmp_path/'image',metadata=tmp_path/'metadata',intrinsics=tmp_path/'K',camera_session=tmp_path/'session')
-    paths=cycle.registration_source_paths(args,dict(localization_method='mesh_landmarks',depth_evidence=True,
-                                                   physical_carton=geometry.physical_carton()))
-    names={p.name for p in paths}
-    assert {'register_carton_geometry.py','carton_geometry.py','carton_geometry_agent.py',
-            'carton_depth_geometry.py','PROMPT_CARTON_GEOMETRY.md','carton.dae','asset.json',
-            'physical_dimensions.json'}<=names
-    assert 'register_carton_from_oak.py' not in names and 'reference.npz' not in names
-    args.camera_session=None
-    with pytest.raises(ValueError,match='original camera session'):
-        cycle.registration_source_paths(args,dict(localization_method='mesh_landmarks'))
-    with pytest.raises(ValueError,match='Unknown'):
-        cycle.registration_source_paths(args,dict(localization_method='invented'))
-
-
-def test_legacy_staged_texture_binding_keeps_its_reference_checks(tmp_path):
-    import run_carton_cycle as cycle
-    args=SimpleNamespace(image=tmp_path/'image',metadata=tmp_path/'metadata',intrinsics=tmp_path/'K',camera_session=None)
-    names={p.name for p in cycle.registration_source_paths(args,{})}
-    assert {'register_carton_from_oak.py','reference.npz'}<=names
-
-
 def _mock_acp(replies, prompts):
     class Client:
         def __init__(self, _process):

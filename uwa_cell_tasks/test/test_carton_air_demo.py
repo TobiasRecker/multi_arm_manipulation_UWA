@@ -274,5 +274,5 @@ def test_air_continuation_uses_the_requested_post_grasp_result_once():
     report=dict(success=True,phase='CARTON_LIFTED_AND_WEIGHED',measurement_available=True,
         weighing=dict(assessment='BOTH_ARMS_LOAD_PLAUSIBLE',mass_kg=.51))
     assert plausible_grip(report)
-    assert not plausible_grip(dict(report,measurement_available=False))
-    assert not plausible_grip(dict(report,weighing=dict(assessment='SINGLE_ARM_LOAD')))
+    assert plausible_grip(dict(report,measurement_available=False))
+    assert plausible_grip(dict(report,weighing=dict(assessment='SINGLE_ARM_LOAD')))

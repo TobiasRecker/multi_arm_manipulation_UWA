@@ -66,6 +66,15 @@ External Control states. A running UR program and regular ROS joint state
 messages alone do not confirm current native RTDE data. The offline
 preview and mock actions use a recorded start and remain available.
 
+After a ROS driver restart, RTDE may return while an already-playing
+`ros.urp` still has no External Control connection. **Start + ROS** waits for
+the connection when the program already reports `PLAYING`. With the grip
+confirmed on site, stop and replay the affected `ros.urp` at its Teach
+Pendant. If Robot Power still reports `ros_not_connected`, verify the
+External Control host and that arm's script port against the cell inventory.
+If an arm is `unreachable`, check its controller power and wired network
+connection before retrying the four-arm snapshot.
+
 In the 100 mm pilot's three-controller Mock replay, the difference between
 the two holder-based carton pose estimates and the left TCP tracking error
 are reported against the earlier comparison targets. Exceeding those

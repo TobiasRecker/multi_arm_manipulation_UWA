@@ -150,7 +150,6 @@ def test_reviewed_execution_order_and_failed_gripper_stops_sequence(tmp_path,mon
         segments=[dict(phase=n,sha256=str(i)*64) for i,n in enumerate(('approach','entry','lift'))])
     monkeypatch.setattr(execute,'require_domain',lambda _:None)
     monkeypatch.setattr(execute,'load_sequence',lambda *a:(sequence,plans))
-    monkeypatch.setattr(execute,'minimal_enabled',lambda:True)
     monkeypatch.setattr(execute,'motion_context',lambda:__import__('contextlib').nullcontext())
     monkeypatch.setattr(execute,'HardwareProblem',lambda *a:SimpleNamespace(binding='binding',spheres=SimpleNamespace(geometry=SimpleNamespace(assets={})),cfg={}))
     client=Mock(owned=set());client.connect.side_effect=lambda:events.append('connect')
@@ -309,7 +308,6 @@ def test_left_board_reference_uses_current_image_without_changing_right_session(
 def test_pen_dispatch_waits_for_existing_resume_ack_and_ramp(monkeypatch):
     import execute_pen_grasp as execute
     from types import SimpleNamespace
-    monkeypatch.setattr(execute,'minimal_enabled',lambda:True)
     def status(generation,confirmed,paused,factor):
         return dict(paused=False,generation=10,arms=dict(left_rear=dict(
             generation=generation,confirmed=confirmed,paused=paused,factor=factor)))

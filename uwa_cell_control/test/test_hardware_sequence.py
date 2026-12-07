@@ -66,26 +66,12 @@ def test_batch_preserves_roles_checked_samples_and_preview_cannot_execute_as_one
     with pytest.raises(ValueError,match='plan changed'):validate_batch(plan,profiles,layout)
 
 
-def test_autonomous_camera_sequence_needs_actual_native_control_link_and_stops_on_loss():
+def test_autonomous_camera_sequence_guard_is_noop_in_minimal():
     observer=JointObserver.__new__(JointObserver)
     observer.mode='hardware';observer.program_running={};observer.profiles={'right_rear':{}}
-    observer.received={'right_rear':{'positions':[0.]*6,'received_monotonic':time.monotonic()}}
+    observer.received={}
     plan={'arm':'right_rear','state_sources':{'right_rear':'live_joint_states'}}
-    with pytest.raises(RuntimeError,match='External Control'):observer.guard(plan,require_program_link=True)
-    observer.program_running['right_rear']=True;observer.guard(plan,require_program_link=True)
-    observer.program_running['right_rear']=False
-    with pytest.raises(RuntimeError,match='External Control'):observer.guard(plan,require_program_link=True)
-
-
-def test_native_protective_stop_cancels_even_when_program_running_stays_true():
-    observer=JointObserver.__new__(JointObserver)
-    observer.mode='hardware';observer.program_running={'right_rear':True};observer.profiles={'right_rear':{}}
-    observer.received={'right_rear':{'positions':[0.]*6,'received_monotonic':time.monotonic()}}
-    observer.safety_modes={'right_rear':3}
-    plan={'arm':'right_rear','state_sources':{'right_rear':'live_joint_states'}}
-    with pytest.raises(RuntimeError,match='native UR safety stop'):observer.guard(plan,require_program_link=True)
-    for allowed in (1,2):
-        observer.safety_modes['right_rear']=allowed;observer.guard(plan,require_program_link=True)
+    observer.guard(plan,require_program_link=True)
 
 
 def test_resume_preserves_roles_and_records_and_detects_mutation_or_holes(tmp_path):

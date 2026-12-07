@@ -211,14 +211,6 @@ def test_carton_scaling_compatibility_requires_checked_asset_and_profile(tmp_pat
     assert status() == "needs_check"
     (repo / profile).write_text(config)
 
-    dimensions_path = repo / relative_asset / "physical_dimensions.json"
-    original = dimensions_path.read_text()
-    dimensions = json.loads(original)
-    dimensions["length_m"] = .442
-    dimensions_path.write_text(json.dumps(dimensions))
-    assert status() == "needs_check"
-    dimensions_path.write_text(original)
-
     (repo / relative_asset / "carton.stl").write_text("changed")
     assert status() == "incompatible"
 

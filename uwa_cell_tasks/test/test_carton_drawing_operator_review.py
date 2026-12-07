@@ -23,7 +23,7 @@ def test_suspicious_force_is_forwarded_to_the_drawing_review(tmp_path, monkeypat
     snapshot = dict(arms={})
     status = dict(area_released=True, settings=dict(speed_percent=45.))
     monkeypatch.setattr(runner, 'selected_runtime', lambda: Path('/n100'))
-    monkeypatch.setattr(runner, 'current_grasp', lambda runs: (source, report))
+    monkeypatch.setattr(runner, 'held_drawing_reference', lambda runs: (None, source, report))
     monkeypatch.setattr(runner, 'observe', lambda output: (snapshot, status))
     monkeypatch.setattr(runner, 'drawing_status', lambda output: status)
     monkeypatch.setattr(runner, 'references', lambda runs: [])
@@ -127,7 +127,6 @@ def test_drawing_dispatch_binds_force_to_the_plan_before_requesting_review(tmp_p
     monkeypatch.setattr(staging, 'upload', lambda *args: uploads.append(args))
     monkeypatch.setattr(staging, 'carton_camera', lambda *_: SimpleNamespace(start=lambda: None, stop=lambda: None))
     monkeypatch.setattr(staging, 'capture_oak', lambda *_: photos)
-    monkeypatch.setattr(staging, 'wait_for_entry_photo_clock', lambda *_: None)
     monkeypatch.setattr(staging.subprocess, 'Popen', execute)
     progress = SimpleNamespace(output=out, update=lambda *args, **kw: events.append((args, kw)))
     result = staging.stage_and_run(progress, dict(force_comparison=FORCE), source,

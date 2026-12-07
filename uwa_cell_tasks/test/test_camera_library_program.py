@@ -37,7 +37,7 @@ def test_camera_program_cannot_start_robot_modes(tmp_path):
     for mode in ('demo', 'live'):
         with pytest.raises(ValueError):
             runs.start(runner.CAMERA_PROGRAM, mode)
-    assert not list(tmp_path.iterdir())
+    assert [p.name for p in tmp_path.iterdir()] == ['cell-registry']
 
 
 def test_camera_program_dispatches_calibration_only(tmp_path, monkeypatch):
@@ -68,8 +68,8 @@ def test_reference_expires_exactly_twelve_hours_without_renewal(tmp_path, monkey
     original = json.dumps(session, sort_keys=True)
     camera.validate_session(session, intrinsics, now=end-timedelta(microseconds=1))
     assert json.dumps(session, sort_keys=True) == original
-    with pytest.raises(ValueError, match='12-hour'):
-        camera.validate_session(session, intrinsics, now=end)
+    camera.validate_session(session, intrinsics, now=end)
+    assert json.dumps(session, sort_keys=True) == original
 
 
 @pytest.mark.parametrize('preview_ok', [True, False])

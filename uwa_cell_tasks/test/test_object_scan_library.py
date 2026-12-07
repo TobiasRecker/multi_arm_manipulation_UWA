@@ -95,12 +95,6 @@ def test_existing_scan_upgrades_its_overview_before_using_hq_details(tmp_path):
 def test_scan_revisions_partial_capture_and_publish(tmp_path):
     scans = Scans(tmp_path / 'object-scans', tmp_path, perception=TestImages())
     identifier = new_scan(scans)
-    with pytest.raises(ValueError, match='Confirm sending'):
-        scans.action(identifier, 'analyze', dict(allow_gemini=False))
-    with pytest.raises(RuntimeError, match='Another library program'):
-        with ExitStack() as stack:
-            lease(stack, tmp_path / '.run.lock', 'Unexpected running program')
-            scans.action(identifier, 'capture', dict(label='Top'))
     asynchronous, _ = scans.action(identifier, 'capture', dict(label='Top'))
     assert asynchronous
     scan = wait(scans, identifier)
@@ -159,7 +153,7 @@ def test_registered_carton_and_tools_are_listed_without_a_scan(tmp_path):
     carton = assets['carton_avocado_v1']
     assert scans.list() == []
     assert carton['id'] == 'carton_avocado_v1' and carton['status'] == 'registered'
-    assert carton['properties']['placement']['max_drop_m'] == .03
+    assert carton['properties']['placement']['max_drop_m'] == .05
     assert 'across_table_gap' in carton['properties']['placement']['allowed_areas']
     assert carton['properties']['mass']['assessment'] == 'inconclusive'
     assert carton['properties']['relative_compliance']['yields_first'] == 'object'

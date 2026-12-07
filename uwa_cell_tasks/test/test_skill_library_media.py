@@ -205,6 +205,20 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
         stage.assert_not_called()
 
 
+def test_synchronization_pilot_uses_a_qualified_previous_presentation(tmp_path):
+    import run_carton_sync_grasp as synchronization
+
+    source = tmp_path / ('1' * 32)
+    good, wrong_carton, failed = (tmp_path / (digit * 32) for digit in ('2', '3', '4'))
+    for directory, bound, success in ((good, source, True), (wrong_carton, wrong_carton, True),
+                                      (failed, source, False)):
+        (directory / 'sync').mkdir(parents=True)
+        synchronization.write(directory / 'run.json', dict(program=library.SYNC_PROGRAM, mode='live'))
+        synchronization.write(directory / 'sync/proof.json', dict(
+            profile='pilot', success=success, bound_held_run=dict(run_id=bound.name)))
+    assert synchronization.recent_pilot_presentation(tmp_path, source) == good
+
+
 @pytest.mark.parametrize(("mode", "offset"), (("demo", 0.03), ("video", 0.1)))
 def test_synchronization_previews_plan_the_intended_profile(tmp_path, monkeypatch, mode, offset):
     import run_carton_sync_grasp as synchronization

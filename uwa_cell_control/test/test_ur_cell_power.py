@@ -77,7 +77,7 @@ def test_group_reports_each_arm_and_does_not_claim_partial_success(monkeypatch):
 
 @pytest.mark.parametrize('before,after,positions,code', [
     ('old', 'new', True, 'driver_restarted'),
-    ('old', 'new', False, 'driver_restart_no_rtde'),
+    ('old', 'new', False, 'driver_restarted'),
     ('old', 'old', True, 'driver_restart_failed'),
     ('', '', True, 'driver_restart_failed'),
 ])
@@ -106,8 +106,8 @@ def test_driver_restart_requires_a_new_instance_and_fresh_positions(monkeypatch,
     monkeypatch.setitem(sys.modules, 'uwa_cell_tasks.minimal_snapshot', SimpleNamespace(observe=observe))
     report = power.restart_driver(SimpleNamespace(id='right_front'))
     assert report['code'] == code
-    assert calls == (['show', 'try-restart', 'show'] if before else ['show'])
-    assert bool(observations) == (bool(before) and before != after)
+    assert calls == ['show', 'restart', 'show']
+    assert bool(observations) == (bool(after) and before != after)
     if observations:
         assert observations[0]['arm'] == 'right_front'
         assert observations[0]['received_after'] > 0

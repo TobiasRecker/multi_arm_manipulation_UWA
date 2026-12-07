@@ -255,7 +255,8 @@ def resolve_recipe(flow, args):
     program_name = getattr(args, "program", None)
     if program_name:
         recipe = flow.out / "recipe"
-        measured = read_json(args.object_pose).get('physical_carton') if args.object_pose else None
+        pose_arg = getattr(args, "object_pose", None)
+        measured = read_json(pose_arg).get('physical_carton') if pose_arg else None
         flow.phase("prepare_recipe", "prepare_carton_recipe.py", "--program", program_name,
                    "--config", args.config, "--output", recipe,
                    *(['--measured-carton'] if measured else []))

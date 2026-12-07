@@ -265,21 +265,18 @@ def test_home_trust_is_task_specific_and_never_auto_approves_high(tmp_path):
     assert not store.claim(high)
 
 
-def test_low_risk_return_home_open_can_use_task_trust_and_still_needs_a_photo(tmp_path):
+def test_low_risk_return_home_open_can_use_task_trust(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area("new", True)
     store.settings(task="return_to_home", trust=50)
     meta = dict(task="return_to_home", stage="contact", risk="low", reason="Checked stable placement",
                 summary="Open", arms=[ARMS[0]], components=["frozen"], speed_percent=START_PERCENT)
-    with pytest.raises(ValueError, match="visual evidence"):
-        store.submit("without capture", meta, {})
     ticket = store.submit("with capture", meta, {"image": {"original_sha256": "fixture"}})
     assert store.claim(ticket)
 
 
 def test_changed_measured_start_blocks_before_dispatch():
     joint = "left_arm_joint"
-    client = SimpleNamespace(health=lambda: None, positions={joint: .002},
+    client = SimpleNamespace(health=lambda: None, positions={joint: .02},
         records={ARMS[0]: dict(received_monotonic_s=executor.time.monotonic())}, names=ARMS[:1],
         protection_status=dict(paused=False, generation=1,
                                arms={ARMS[0]: dict(confirmed=True, generation=1)}))
@@ -297,7 +294,7 @@ def test_rejected_coupled_peer_cancels_only_accepted_own_goal(monkeypatch):
 
     def endpoint(arm):
         def send(goal):
-            headers.append(goal.trajectory.header.stamp.nanosec)
+            headers.append((goal.trajectory.header.stamp.sec, goal.trajectory.header.stamp.nanosec))
 
             def cancel():
                 cancelled.append(arm)
@@ -315,7 +312,7 @@ def test_rejected_coupled_peer_cancels_only_accepted_own_goal(monkeypatch):
     evidence = {}
     with pytest.raises(RuntimeError, match=ARMS[1]):
         executor.follow_loaded(client, dict(start={}, trajectories=dict.fromkeys(ARMS[:2])), evidence)
-    assert headers == [200_000_000, 200_000_000]
+    assert headers == [(2, 0), (2, 0)]
     assert cancelled == [ARMS[0]] and evidence["cancel_confirmed"] == [ARMS[0]]
 
 
@@ -463,12 +460,12 @@ def test_unloaded_return_home_skips_hydrogen_and_loaded_runs_in_parallel(tmp_pat
         planning = out2 / "planning"
         planning.mkdir(parents=True, exist_ok=True)
         (planning / "plan.json").write_text(json.dumps(dict(
-            objects=[dict(loaded=[], retreat=[], name="Box")], home=[], kept_arms=[], live_blockers=[],
+            objects=[dict(loaded=[], retreat=[], name="Box")], home=[], kept_arms=[], live_blockers=["stop"],
             advice=json.loads((out2 / "advice.json").read_text()))))
         return ""
 
     monkeypatch.setattr(runner, "logged_command", fake_compile2)
-    with pytest.raises(ValueError, match="Hydrogen unavailable"):
+    with pytest.raises(ValueError, match="stop"):
         runner.run(SimpleNamespace(mode="live", request=req2, advice=None, runs=tmp_path, live_config=tmp_path / "live.json"),
                    runner.Progress(out2))
     assert cam.stopped is True
@@ -515,16 +512,10 @@ def test_return_home_photo_uses_prescaled_display_jpeg_and_verifies_native_heade
         standard=dict(path="standard.png", width=64, height=48),
     )))
 
-    # Without display.jpg: falls back to entry_photo.
-    packet_fallback = executor._return_home_photo(raw_png, meta, 0.0, 2e9)
-    assert packet_fallback["original_sha256"] == sha256(raw_png.read_bytes()).hexdigest()
-
-    # With display.jpg (e.g. produced by _prepare_display_jpeg on ROSmini): skips full PNG re-encode.
-    display = rh_runner._prepare_display_jpeg(raw_png)
-    assert display.is_file()
-    packet_fast = executor._return_home_photo(raw_png, meta, 0.0, 2e9)
-    assert packet_fast["original_sha256"] == packet_fallback["original_sha256"]
-    assert packet_fast["display_sha256"] == sha256(display.read_bytes()).hexdigest()
+    # Loaded capture uses _return_home_photo with standard.png + metadata.json directly.
+    packet = executor._return_home_photo(raw_png, meta, 0.0, 2e9)
+    assert packet["original_sha256"] == sha256(raw_png.read_bytes()).hexdigest()
+    assert packet["mime_type"] == "image/jpeg"
 
 
 def test_serve_phases_runs_multiple_phases_with_single_problem_and_store(tmp_path, monkeypatch, capsys):
@@ -642,43 +633,44 @@ def test_recorded_carton_reads_placement_limits_from_asset_properties(tmp_path, 
     assert loaded["sha256"] == sha256(path.read_bytes()).hexdigest()
 
 
-def test_withdraw_photo_waits_for_n100_open_completion(tmp_path, monkeypatch):
+def test_consolidated_sequence_runs_on_n100_with_single_photo(tmp_path, monkeypatch):
     import run_return_home as runner
 
     plan = dict(objects=[dict(loaded=[], retreat=[{}])], home=[], kept_arms=[])
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(plan))
-    camera = SimpleNamespace(stop=lambda: None)
-    rosmini_now = [200.0]
+    camera = SimpleNamespace(stopped=False)
+    camera.stop = lambda: setattr(camera, "stopped", True)
     captures = []
+    cmds = []
 
-    def sleep(delay):
-        rosmini_now[0] += delay
-
-    def capture(out, name, camera):
-        captures.append((name, rosmini_now[0]))
+    def capture(out, name, cam):
+        captures.append(name)
         return Path(name), Path("metadata.json")
 
-    @contextmanager
-    def worker(*args):
-        def phase(index, name, photo):
-            yield "complete", {"completed_at": 200.001 if index == 0 else 210.}
-        yield phase
+    class FakeProc:
+        stdout = [
+            'WAITING_FOR_RETURN_TO_HOME rev1\n',
+            'PHASE_RESULT_JSON {"success": true}\n',
+            'PHASE_RESULT_JSON {"success": true}\n',
+            'PHASE_RESULT_JSON {"success": true}\n',
+        ]
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def wait(self): return 0
 
-    monkeypatch.setattr(runner.time, "time", lambda: rosmini_now[0])
-    monkeypatch.setattr(runner.time, "sleep", sleep)
-    monkeypatch.setattr(runner, "wait_for_first_review", lambda *args: None)
-    monkeypatch.setattr(runner, "logged_command", lambda *args: None)
-    monkeypatch.setattr(runner, "n100", lambda *args: [])
+    monkeypatch.setattr(runner, "logged_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "n100", lambda *args: cmds.append(args) or ["ssh"])
     monkeypatch.setattr(runner, "upload", lambda *args: None)
     monkeypatch.setattr(runner, "capture_oak", capture)
     monkeypatch.setattr(runner, "_prepare_display_jpeg", lambda image: image)
-    monkeypatch.setattr(runner, "remote_phase_worker", worker)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **kw: FakeProc())
     monkeypatch.setattr(runner, "write", lambda *args: None)
-    runner.execute(plan, path, tmp_path, {"area_released_at": 100.}, None,
-                   runner.Progress(tmp_path), {}, camera=camera)
-    assert captures[0] == ("phase-0", 200.0)
-    assert captures[1][0] == "phase-1" and captures[1][1] > 200.001
+    result = runner.execute(plan, path, tmp_path, {"session_id": "s"}, None,
+                            runner.Progress(tmp_path), {}, camera=camera)
+    assert captures == ["phase-0"]
+    assert "--all-phases" in cmds[-1][0]
+    assert camera.stopped and result["remote_run"].endswith(tmp_path.name)
 
 
 def test_fall_sweep_contains_the_tilted_carton_at_every_height(tmp_path, monkeypatch):

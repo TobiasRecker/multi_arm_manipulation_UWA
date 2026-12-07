@@ -6,7 +6,10 @@ import json
 import math
 from pathlib import Path
 
-from .motion_review import TASK, caps, digest
+if __package__:
+    from .motion_review import TASK, caps, digest, encoded
+else:
+    from air_review_store import TASK, caps, digest, encoded
 
 
 def read_json(path):
@@ -110,7 +113,7 @@ def _prepared_entry_display(directory, entry_state_sha256, source_sha256, metada
     return None
 
 
-def entry_photo(image_path, metadata_path, entry_finished_at, now, *, entry_state_sha256=None):
+def entry_photo(image_path, metadata_path, entry_finished_at=None, now=None, *, entry_state_sha256=None):
     from PIL import Image
     path, raw_meta, capture = current_capture(image_path, metadata_path, entry_finished_at, now)
     raw = path.read_bytes()
@@ -131,7 +134,6 @@ def entry_photo(image_path, metadata_path, entry_finished_at, now, *, entry_stat
 
 
 def contact_component(state_hash, image_hash, regular_start):
-    from .motion_review import encoded
     return digest(encoded(dict(state=state_hash, image=image_hash, arms=["right_front","right_rear"],
                                force_raw=0, speed_raw=16, regular_start=bool(regular_start))).encode())
 

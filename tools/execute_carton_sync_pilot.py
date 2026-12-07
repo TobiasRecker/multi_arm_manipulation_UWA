@@ -11,9 +11,11 @@ import time
 
 try:
     from air_review_store import ReviewStore, SYNC_TASK, caps
+    from air_review_photo import entry_photo
     from return_home_helpers import approval, check_start, follow_loaded
 except ModuleNotFoundError:
     from uwa_cell_tasks.motion_review import ReviewStore, SYNC_TASK, caps
+    from uwa_cell_tasks.carton_review import entry_photo
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
@@ -24,7 +26,6 @@ from uwa_cell_motion.common import config, dump
 from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.minimal_execution import MinimalHardwareClient
 from uwa_cell_motion.protection_backend import minimal_enabled
-from uwa_cell_tasks.carton_review import entry_photo
 from uwa_cell_tasks.reviewed_carton import check_boundaries, speed_envelope
 
 
@@ -139,8 +140,7 @@ def run(args):
             ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'), ROOT / 'config/hardware_inventory.yaml')
         native_validate(plan, problem)
         require_external_control()
-        photo = entry_photo(args.photo, args.metadata, args.capture_after,
-                            time.time(), entry_state_sha256=args.sha256)
+        photo = entry_photo(args.photo, args.metadata, entry_state_sha256=args.sha256)
         component = hashlib.sha256(f"{args.sha256}/{photo['original_sha256']}".encode()).hexdigest()
         preview = {**plan['preview'], 'image': photo}
         mock = plan['mock_review']
@@ -181,7 +181,6 @@ if __name__ == '__main__':
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ('sha256', 'session'):
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--capture-after', type=float, required=True)
     arguments = parser.parse_args()
     arguments.plan = arguments.plan.resolve()
     print(json.dumps(run(arguments), allow_nan=False))

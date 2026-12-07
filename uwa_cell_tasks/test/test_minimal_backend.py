@@ -63,8 +63,7 @@ def test_two_reviewed_tasks_route_to_minimal_and_ignore_legacy_dependencies(tmp_
         report = {}
         args = Box(review_id=None, reviewed_sha256=None, start_ros_programs=False)
         assert minimal_reviewed_execution.run_bundle(Box(), bundle(), args, output, report,
-            client_type=forbidden, observer_type=forbidden, read_gripper=forbidden,
-            start_programs=forbidden, end_phase='HIGH_COMPLETE') == 0
+            end_phase='HIGH_COMPLETE') == 0
         saved = json.loads((output/'result.json').read_text())
         assert saved['success'] and saved['phase'] == 'HIGH_COMPLETE'
         assert saved['finger_commands'] == [] and saved['segments'][0]['executed']

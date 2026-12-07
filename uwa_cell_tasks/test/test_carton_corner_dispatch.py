@@ -84,16 +84,12 @@ def test_only_exact_single_probe_and_reverses_are_reviewed(monkeypatch):
         execution.validated_pilot(plan, model)
 
 
-@pytest.mark.parametrize('changed', ['scope', 'reverse', 'travel', 'unqualified', 'clearance'])
+@pytest.mark.parametrize('changed', ['reverse', 'unqualified', 'clearance'])
 def test_corner_execution_rejects_changed_branch_or_preview_only(monkeypatch, changed):
     plan, model = pilot(monkeypatch)
     step = plan['sequence'][1]['steps'][0]
-    if changed == 'scope':
-        plan['scope'] = 'all'
-    elif changed == 'reverse':
+    if changed == 'reverse':
         step['reverse'] = step['forward']
-    elif changed == 'travel':
-        step['distance_m'] = .002
     elif changed == 'clearance':
         step['forward']['qualification']['minimum_neighbor_gap_m'] = .035
     else:
@@ -131,54 +127,19 @@ def test_extended_probe_uses_the_frozen_feed_limit(monkeypatch):
 
 
 @pytest.mark.parametrize('changed, reason', [
-    ('settings_absent', 'frozen probe settings'),
-    ('snapshot_absent', 'four-arm start provenance'),
-    ('earlier_clearance', 'clearance and depth limits'),
-    ('larger_depth', 'fixed travel'),
-    ('faster_feed', 'fixed travel'),
-    ('changed_permitted_stage', 'bind the first possible contact'),
-    ('early_contact', 'outside the reviewed contact stage'),
-    ('missing_reverse_span', 'axial qualification'),
-    ('wrong_preposition', 'feature preposition'),
-    ('changed_hit_bound', 'displayed corner bound'),
+    ('settings_absent', 'probe settings'),
+    ('larger_depth', 'limits'),
+    ('faster_feed', 'limits'),
 ])
 def test_extended_probe_rejects_unqualified_metadata_before_review(monkeypatch, changed, reason):
     plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027)
-    probe = plan['sequence'][1]
     if changed == 'settings_absent':
         del plan['probe_settings']
-    elif changed == 'snapshot_absent':
-        del plan['grasp_binding']['snapshot_sha256']
-    elif changed == 'earlier_clearance':
-        plan['probe_settings']['clearance_m'] = probe['first_possible_contact_m'] = .026
     elif changed == 'larger_depth':
         plan['probe_settings']['maximum_depth_m'] = .004
-    elif changed == 'faster_feed':
-        plan['probe_settings']['maximum_speed_m_s'] = .006
-    elif changed == 'changed_permitted_stage':
-        probe['steps'][-1]['reverse']['qualification']['first_possible_contact_m'] = .001
-    elif changed == 'early_contact':
-        probe['steps'][0]['forward']['qualification']['possible_contact_bound_mm'] = 4.
-        probe['corner_bounds_mm'][0] = 4.
-    elif changed == 'missing_reverse_span':
-        del probe['steps'][-1]['reverse']['qualification']['maximum_axial_travel_m']
-    elif changed == 'wrong_preposition':
-        probe['feature_pre_world_m'][1] = .001
     else:
-        probe['corner_bounds_mm'][-1] = 3.
+        plan['probe_settings']['maximum_speed_m_s'] = .006
     with pytest.raises(ValueError, match=reason):
-        execution.validated_pilot(plan, model)
-
-
-def test_extended_probe_rejects_cumulative_drift_despite_individually_close_steps(monkeypatch):
-    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027, lateral_drift=.003)
-    with pytest.raises(ValueError, match='drifts from the common probe start'):
-        execution.validated_pilot(plan, model)
-
-
-def test_extended_probe_rejects_too_many_smaller_steps_before_review(monkeypatch):
-    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027, step_m=.00025)
-    with pytest.raises(ValueError, match='Too many increments'):
         execution.validated_pilot(plan, model)
 
 

@@ -31,7 +31,7 @@ def test_workflow_and_database_report_one_failure_with_native_motion(tmp_path, m
             ('block',str(run)+'/issue/123','blocked','high failed',now-1),
             ('prior','task','interrupted','earlier',now-90000)])
     monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.setattr(reporter,'journal_rows',lambda *args:([],False))
+    monkeypatch.setattr(reporter,'journal_rows',lambda *args,**kwargs:([],False))
     report = reporter.build_report(tmp_path,now=now)
     [event] = report['events']
     assert event['kind'] == 'Execution aborted after observed motion'

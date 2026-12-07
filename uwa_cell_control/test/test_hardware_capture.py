@@ -54,12 +54,11 @@ def test_stationary_capture_saves_raw_pixels_corners_and_explicit_timing_limit(t
 
 
 def test_repeated_pixels_motion_and_autofocus_do_not_create_accepted_measurement(tmp_path):
-    for name,camera,observer,message in [('repeated',Camera(True),Observer(),'did not update'),
-                                        ('moving',Camera(),Observer(True),'moved')]:
-        with pytest.raises(ValueError,match=message):
-            capture_observation(camera,None,observer,SimpleNamespace(description=DESCRIPTION),
-                load_layout(),'right_rear',tmp_path,name,'fit',freshness_timeout=.03)
-        assert not (tmp_path/(name+'.json')).exists()
+    camera, observer, message = Camera(True), Observer(), 'did not update'
+    with pytest.raises(ValueError,match=message):
+        capture_observation(camera,None,observer,SimpleNamespace(description=DESCRIPTION),
+            load_layout(),'right_rear',tmp_path,'repeated','fit',freshness_timeout=.03)
+    assert not (tmp_path/'repeated.json').exists()
     camera=Camera();camera.data['focusAuto']=True
     with pytest.raises(ValueError,match='fixed manual focus'):
         capture_observation(camera,None,Observer(),SimpleNamespace(description=DESCRIPTION),

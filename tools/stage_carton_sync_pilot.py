@@ -36,6 +36,7 @@ def stage_and_run(progress, result, snapshot, status, capture, mock_path):
         'tools/return_home_model.py': 'return_home_model.py',
         'tools/lightweight_hardware_model.py': 'lightweight_hardware_model.py',
         'uwa_cell_tasks/uwa_cell_tasks/motion_review.py': 'air_review_store.py',
+        'uwa_cell_tasks/uwa_cell_tasks/carton_review.py': 'air_review_photo.py',
     }
     files = []
     for source, name in filenames.items():
@@ -46,8 +47,8 @@ def stage_and_run(progress, result, snapshot, status, capture, mock_path):
     command = n100('''source "$1/scripts/control_env.bash"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 exec /usr/bin/python3 "$2/execute_carton_sync_pilot.py" --plan "$2/plan.json" --sha256 "$3" \
-  --session "$4" --capture-after "$5" --photo "$2/$6" --metadata "$2/$7"
-''', CELL, remote, plan_sha, status['session_id'], capture['after'], photo.name, metadata.name)
+  --session "$4" --photo "$2/$5" --metadata "$2/$6"
+''', CELL, remote, plan_sha, status['session_id'], photo.name, metadata.name)
     with (stage / 'n100-execution.log').open('w') as log:
         with subprocess.Popen(command, cwd=WORKSPACE, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:

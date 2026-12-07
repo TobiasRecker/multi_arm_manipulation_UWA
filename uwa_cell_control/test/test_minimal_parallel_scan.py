@@ -43,8 +43,6 @@ class FakeClient:
 
 
 def minimal_runner(tmp_path, monkeypatch):
-    monkeypatch.setattr(scan, 'ScanObserver', lambda *a, **k: pytest.fail('Legacy observer started'))
-    monkeypatch.setattr(scan, 'DashboardWatch', lambda *a, **k: pytest.fail('Legacy Dashboard watcher started'))
     profiles = {rid: dict(joint_names=[f'{rid}_{i}' for i in range(6)], namespace='/'+rid)
                 for rid in scan.ROBOT_IDS}
     problem = SimpleNamespace(profiles=profiles)
@@ -109,32 +107,20 @@ def test_start_admission_keeps_checked_path_without_retiming(tmp_path, monkeypat
     assert not any(row[0].startswith('pause') for row in runner.client.calls)
 
 
-def test_backend_selection_keeps_legacy_default(tmp_path, monkeypatch):
+def test_backend_selection_uses_minimal_runner(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, 'MinimalParallelMotion', lambda *a, **k: 'minimal')
-    monkeypatch.setattr(scan, 'ParallelMotion', lambda *a, **k: 'legacy')
-    monkeypatch.delenv('UWA_PROTECTION_BACKEND', raising=False)
-    assert scan.scan_runner(None, {}, tmp_path, workspace=tmp_path) == 'legacy'
-    monkeypatch.setenv('UWA_PROTECTION_BACKEND', 'minimal')
     assert scan.scan_runner(None, {}, tmp_path, workspace=tmp_path) == 'minimal'
 
 
-def test_minimal_mode_refuses_direct_legacy_constructor_before_any_watcher(tmp_path, monkeypatch):
-    monkeypatch.setenv('UWA_PROTECTION_BACKEND', 'minimal')
-    with pytest.raises(RuntimeError, match='Legacy scan monitoring is disabled'):
-        scan.ParallelMotion(None, {}, tmp_path)
-
-
-@pytest.mark.parametrize('backend,audit', [('minimal', False), ('legacy', True)])
-def test_camera_worker_does_not_start_standstill_audit_in_minimal(tmp_path, monkeypatch, backend, audit):
+def test_camera_worker_does_not_start_standstill_audit_in_minimal(tmp_path, monkeypatch):
     from uwa_cell_control import board_capture, scan_camera_worker
     class Rig:
         def __init__(self, *args, **kwargs): self.audit_stationarity = True; self.session = tmp_path
         def capture_all(self):
-            assert self.audit_stationarity is audit
+            assert self.audit_stationarity is False
             return dict(all_captured=True)
         def restore_focus(self): pass
     monkeypatch.setattr(board_capture, 'CaptureRig', Rig)
-    monkeypatch.setenv('UWA_PROTECTION_BACKEND', backend)
     requests = [dict(token='a'*32, method='capture'), dict(token='b'*32, method='close')]
     monkeypatch.setattr(sys, 'stdin', io.StringIO(''.join(json.dumps(row)+'\n' for row in requests)))
     scan_camera_worker.serve(tmp_path, tmp_path, tmp_path)

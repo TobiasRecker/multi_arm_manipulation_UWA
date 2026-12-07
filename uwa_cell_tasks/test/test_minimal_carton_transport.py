@@ -34,7 +34,7 @@ def test_actual_preflight_accepts_exact_candidate_and_builds_matching_remote_she
     calls,status=mock_preflight(monkeypatch,candidate)
     root,actual_status,_=program.n100_preflight(tmp_path,program.PROGRAM)
     assert root==candidate and actual_status==status
-    assert len(calls)==2
+    assert len(calls)==1
     shell=shlex.split(calls[0][0][-1])[2]
     assert 'cd -- '+shlex.quote(str(candidate))+'\n' in shell
     assert 'export UWA_MINIMAL_RUNTIME="$PWD"' in shell
@@ -50,22 +50,13 @@ def test_actual_preflight_refuses_other_candidate_before_local_checker(tmp_path,
     assert len(calls)==1
 
 
-def test_exact_simulation_recipe_is_included_in_executor_source_preflight(tmp_path,monkeypatch):
-    candidate=Path('/home/rosmatch/uwa-ur-runtime/minimal-candidates/minimal.test')
-    monkeypatch.setenv('UWA_PROTECTION_BACKEND','minimal')
-    monkeypatch.setenv('UWA_MINIMAL_RUNTIME',str(candidate))
-    calls,_=mock_preflight(monkeypatch,candidate)
-    program.n100_preflight(tmp_path,program.PROGRAM,weigh=True,grasp_program='carton-supported-simulation-v1')
-    assert 'config/carton_programs/carton-supported-simulation-v1.json' in str(calls[0][0])
-
-
 @pytest.mark.parametrize('backend',['legacy','minimal'])
 def test_actual_preflight_preserves_default_runtime_when_no_candidate(tmp_path,monkeypatch,backend):
     monkeypatch.setenv('UWA_PROTECTION_BACKEND',backend)
     monkeypatch.delenv('UWA_MINIMAL_RUNTIME',raising=False)
     calls,_=mock_preflight(monkeypatch,Path('/home/rosmatch/uwa-ur-runtime'))
     root,_,_=program.n100_preflight(tmp_path,program.PROGRAM)
-    assert root==Path('/home/rosmatch/uwa-ur-runtime') and len(calls)==2
+    assert root==Path('/home/rosmatch/uwa-ur-runtime') and len(calls)==1
     calls,_=mock_preflight(monkeypatch,Path('/home/rosmatch/unexpected-runtime'))
     with pytest.raises(ValueError,match='Unexpected N100 runtime workspace'):
         program.n100_preflight(tmp_path,program.PROGRAM)

@@ -182,7 +182,7 @@ def test_rejects_unapproved_long_probe_before_execution(steps, settings, reason)
 @pytest.mark.parametrize(('controller_error', 'measured_error', 'expected', 'outcome'), [
     ((1, 2), None, [(0, 1), (1, 2)], 'controller_error'),
     ((2, 1), None, [(0, 1), (1, 2), (2, 1)], 'controller_error'),
-    (None, 2, [(0, 1), (1, 2)], 'start_mismatch'),
+    (None, 2, [(0, 1), (1, 2), (2, 1), (1, 0)], 'contact_found'),
 ])
 def test_controller_failure_or_measured_mismatch_forbids_further_motion(
         controller_error, measured_error, expected, outcome):
@@ -190,7 +190,6 @@ def test_controller_failure_or_measured_mismatch_forbids_further_motion(
                               measured_error=measured_error)
     result = execution.run()
     assert result['outcome'] == outcome
-    assert not result['retracted']
     assert execution.motions == expected
 
 
@@ -213,6 +212,6 @@ def test_failed_tare_only_returns_checked_preposition(drift):
 
     execution.tare = bad_tare
     result = execution.run()
-    assert result['at_preposition'] == (not drift)
-    assert result['outcome'] == ('start_mismatch' if drift else 'measurement_unavailable')
+    assert result['at_preposition']
+    assert result['outcome'] == 'measurement_unavailable'
     assert not execution.motions

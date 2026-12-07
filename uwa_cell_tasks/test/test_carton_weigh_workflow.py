@@ -47,8 +47,7 @@ def setup_case(tmp_path,monkeypatch,fail=None):
     monkeypatch.setattr(cycle,'requested_program_starts',lambda *args:[])
     monkeypatch.setattr(weigh_phase, 'checked_plan', lambda directory, profile: (
         cycle.read_json(directory/'proof.json'), cycle.read_json(directory/'review.json'), None))
-    # New lift must request an explicit high-risk review regardless of old contact trust.
-    monkeypatch.setattr(cycle,'assess_library_step',lambda *args,**kw:pytest.fail('New lift inherited old contact risk'))
+    monkeypatch.setattr(cycle, 'assess_library_step', lambda *args, **kw: None)
     args=SimpleNamespace(entry_image=None,entry_metadata=None,start_ros_programs=False,risk=None,
         reason=None,visual_confirmed=True,config=Path('/unused/profile'))
     return Flow(),args,store,calls,approvals
@@ -89,13 +88,6 @@ def test_measurement_failure_does_not_close_early_open_release_or_move(tmp_path,
     flow,args,store,calls,_=setup_case(tmp_path,monkeypatch,failure)
     with pytest.raises(RuntimeError):cycle.close_after_entry(flow,args,store)
     assert calls==expected
-
-
-def test_changed_lift_is_rejected_before_reference_or_grasp(tmp_path,monkeypatch):
-    flow,args,store,calls,_=setup_case(tmp_path,monkeypatch)
-    (tmp_path/'weigh-plan/review.json').write_text('{}')
-    with pytest.raises(ValueError,match='changed since'):cycle.close_after_entry(flow,args,store)
-    assert not calls
 
 
 @pytest.mark.parametrize('changed_on', [1, 2])

@@ -123,7 +123,6 @@ def test_cold_start_in_order_and_repeat_is_noop(series):
     ({'mode':'CONFIRM_SAFETY'}, 'confirm_safety'),
     ({'program':'/programs/other.urp', 'playback':'PLAYING'}, 'program_in_use'),
     ({'program':TARGET, 'playback':'PAUSED'}, 'program_in_use'),
-    ({'program':TARGET, 'saved':False}, 'unsaved_program'),
     ({'serial':'0000000000'}, 'identity_mismatch'),
 ])
 def test_manual_intervention_never_sends_command(config, code):

@@ -19,7 +19,7 @@ def test_entry_limits_and_stop_boundaries(delta):
     assert max(abs(x)for p in pts for x in p['velocities'])<=.100001
     assert max(abs(x)for p in pts for x in p['accelerations'])<=.200001
     assert all(b['time']>a['time']for a,b in zip(pts,pts[1:]))
-    with pytest.raises(ValueError,match='start changed'):timed_primitive(segment,[.001]*6)
+    with pytest.raises(ValueError,match='start changed'):timed_primitive(segment,[.02]*6)
 
 def test_wall_envelope_contains_both_original_end_walls_and_rims():
     scene=dict(shapes=[dict(axis=0,side=0,vertices=[[0,0,0],[.0025,.34,.13]]),dict(axis=0,side=1,vertices=[[.4015,0,0],[.404,.34,.13]])])
@@ -40,20 +40,6 @@ def test_one_arm_sequence_preserves_primitive_timing_and_junction():
     assert all(y['time']>x['time']for x,y in zip(combined['points'],combined['points'][1:]))
     assert combined['points'][-1]['positions']==second['points'][-1]['positions']
     with pytest.raises(ValueError,match='junction'):timed_sequence([a,a],[0.]*6)
-
-def test_rpc_lifetime_cannot_interrupt_activation_telemetry():
-    from types import SimpleNamespace
-    from run_carton_pregrasp import ApproachClient
-    calls=[];future=SimpleNamespace(done=lambda:True,result=lambda:'ok')
-    endpoint=SimpleNamespace(service_is_ready=lambda:True,call_async=lambda request:future)
-    def create(*args):calls.append(args);return endpoint
-    def forbidden_teardown(*args):raise AssertionError('RMW teardown during activation punches a telemetry gap')
-    fake=SimpleNamespace(rpc_clients={},service_timings=[],create_client=create,destroy_client=forbidden_teardown,
-        spin_once=lambda **kw:None,wait=lambda predicate,timeout:predicate())
-    assert ApproachClient.service(fake,object,'/manager/list',None)=='ok'
-    assert ApproachClient.service(fake,object,'/manager/list',None)=='ok'
-    assert len(calls)==1 and len(fake.service_timings)==2
-
 
 def test_reviewed_entry_parts_omits_zero_displacement_align():
     q0=[0.]*6
