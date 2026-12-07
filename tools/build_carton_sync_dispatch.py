@@ -159,6 +159,8 @@ def build(package, snapshot_path, speed_percent, mock_path):
                 protection_signature=snapshot['model_signature'],
                 speed_percent=speed_percent, command_limits=limits, start=start, end=end, phases=groups,
                 cartesian_phase_index=split, pilot_standoff_mm=standoff_mm, preview=preview, duration_s=proof['duration_s'],
+                pilot_carton_raise_mm=proof.get('pilot_carton_raise_mm', 0),
+                rotation_amplitudes_deg=proof['rotation_amplitudes_deg'],
                 reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],
                 mock_review=dict(tcp_error_m=mock['replay']['tcp_position_error_m']['max'],

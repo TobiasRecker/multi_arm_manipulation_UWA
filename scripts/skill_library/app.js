@@ -47,7 +47,7 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  syncRun: null, syncConnectionError: "", syncStandoffMm: null, polling: false,
+  syncRun: null, syncConnectionError: "", syncStandoffMm: null, syncCartonRaise: false, polling: false,
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
@@ -370,8 +370,13 @@ function syncStandoff(program) {
   return distances.includes(state.syncStandoffMm) ? state.syncStandoffMm : distances[0];
 }
 
+function syncCartonRaiseAvailable(program) {
+  return program.pilot_carton_raise_available && syncStandoff(program) === 30;
+}
+
 function syncPilotLabel(program, mode) {
-  return `${mode === "live" ? "Review" : "Prepare"} ${syncStandoff(program)} mm pilot`;
+  const raised = syncCartonRaiseAvailable(program) && state.syncCartonRaise ? "raised " : "";
+  return `${mode === "live" ? "Review" : "Prepare"} ${raised}${syncStandoff(program)} mm pilot`;
 }
 
 function startBlocked(program, mode) {
@@ -611,8 +616,23 @@ function actions(program) {
         select.value = String(syncStandoff(program));
         select.addEventListener("change", () => {
           state.syncStandoffMm = Number(select.value);
+          state.syncCartonRaise = false;
           updateActions();
         });
+        section.append(label);
+      }
+      if (program.plan_available && program.pilot_carton_raise_available) {
+        const label = element("label", "home-check");
+        const checkbox = element("input");
+        checkbox.type = "checkbox";
+        checkbox.id = "sync-carton-raise";
+        checkbox.addEventListener("change", () => {
+          state.syncCartonRaise = checkbox.checked;
+          updateActions();
+        });
+        const availability = element("span");
+        availability.id = "sync-carton-raise-availability";
+        label.append(checkbox, document.createTextNode(" Raise carton 40 mm for ±10° rotation"), availability);
         section.append(label);
       }
       for (const blocker of new Set([program.plan_blocker, program.live_blocker, program.archive_blocker].filter(Boolean))) {
@@ -1202,6 +1222,13 @@ function updateActions() {
     confirm.setAttribute("aria-pressed", String(repeatConfirmed));
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
+  const raiseCarton = document.querySelector("#sync-carton-raise");
+  if (raiseCarton) {
+    const available = syncCartonRaiseAvailable(program);
+    raiseCarton.disabled = !available;
+    raiseCarton.checked = available && state.syncCartonRaise;
+    document.querySelector("#sync-carton-raise-availability").textContent = available ? "" : " (select 30 mm)";
+  }
   for (const button of document.querySelectorAll("[data-mode]")) {
     if (confirmedCartonStart(program, button.dataset.mode)) {
       if (program.kind === "carton_sync_grasp") button.textContent = syncPilotLabel(program, button.dataset.mode);
@@ -1434,6 +1461,7 @@ async function start(program, mode) {
       }
       if (synchronizedPilot && program.pilot_standoffs_mm) {
         payload.options.pilot_standoff_mm = syncStandoff(program);
+        if (syncCartonRaiseAvailable(program) && state.syncCartonRaise) payload.options.raise_carton = true;
       }
     }
     const run = normalizeRun(await request("/api/runs", {

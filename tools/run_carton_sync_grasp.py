@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 from shutil import copyfile
 
-from carton_sync_standoff import DEFAULT_STANDOFF_MM, PILOT_STANDOFFS_MM, pilot_standoff_mm
+from carton_sync_standoff import (DEFAULT_STANDOFF_MM, PILOT_CARTON_RAISE_MM, PILOT_STANDOFFS_MM,
+                                  RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM, pilot_standoff_mm)
 from run_carton_drawing_continuation import RUN_ID, held_drawing_reference, validate_request
 from run_carton_program import Progress, WORKSPACE, load_json, logged_command, offline_tool
 from run_return_home import observe, sha, write
@@ -45,6 +46,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         plan_available=live,
         live_available=live and available,
         pilot_standoffs_mm=PILOT_STANDOFFS_MM,
+        pilot_carton_raise_available=live,
         plan_blocker=plan_blocker,
         grasp_run=source.name if source else None,
         held_drawing_run=repeat.name if repeat else None,
@@ -100,8 +102,11 @@ def validate_pilot_request(request, mode='live'):
     if type(distance) is not int or distance not in PILOT_STANDOFFS_MM:
         allowed = " or ".join(str(distance) for distance in PILOT_STANDOFFS_MM)
         raise ValueError(f"Choose {allowed} mm for the contact-free pilot.")
+    raise_carton = request.get("raise_carton", False)
+    if type(raise_carton) is not bool or (raise_carton and distance != RAISED_PILOT_STANDOFF_MM):
+        raise ValueError(f"The {PILOT_CARTON_RAISE_MM} mm carton raise requires the {RAISED_PILOT_STANDOFF_MM} mm pilot.")
     validate_request({key: value for key, value in request.items()
-                      if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm"}}, mode=mode)
+                      if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm", "raise_carton"}}, mode=mode)
 
 
 def recent_pilot_presentation(runs, source):
@@ -116,6 +121,8 @@ def recent_pilot_presentation(runs, source):
             if (record["program"] == PROGRAM and record["mode"] in {"plan", "live"}
                     and proof["profile"] == "pilot" and proof["success"] is True
                     and proof["bound_held_run"]["run_id"] == source.name):
+                if proof.get("pilot_carton_raise_mm") and not load_json(directory / "execution/result.json").get("success"):
+                    continue
                 candidates.append((path.stat().st_mtime, directory))
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -140,6 +147,9 @@ def pilot_inputs(progress, result, runs, request, *, mode='live'):
             "--held-run", source, "--snapshot-file", snapshot_path]
     if repeat:
         args.extend(("--repeat-from", repeat))
+    if request.get("raise_carton"):
+        args.append("--raise-carton")
+        return source, snapshot_path, args, status, distance
     if "previous_pilot_run" in request:
         previous = runs / request["previous_pilot_run"]
         record = load_json(previous / "run.json")
@@ -158,7 +168,9 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     out = progress.output
     proof = load_json(proof_path)
     distance = pilot_standoff_mm(proof.get("approach_offsets_m"))
-    progress.update("pilot_review", f"Capturing the held carton for the {distance} mm pilot review package.", result=result)
+    carton_raise = proof.get("pilot_carton_raise_mm", 0)
+    variant = " raised" if carton_raise else ""
+    progress.update("pilot_review", f"Capturing the held carton for the {distance} mm{variant} pilot review package.", result=result)
     capture = capture_review_photo(out, source)
     photo = out / "pilot-photo.jpg"
     copyfile(capture["display"] or capture["photo"], photo)
@@ -166,7 +178,8 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     request = request or {}
     review = dict(
         schema_version=1, kind="carton_sync_pilot_preparation",
-        profile=f"{distance}_mm_contact_free", pilot_standoff_mm=distance, risk="medium",
+        profile=f"{distance}_mm_contact_free" + ("_raised" if carton_raise else ""),
+        pilot_standoff_mm=distance, pilot_carton_raise_mm=carton_raise, risk="medium",
         operator_confirmed=dict(held_carton=request.get("held_carton_confirmed") is True,
                                 left_grippers_empty=request.get("left_grippers_empty") is True,
                                 left_rear_open=request.get("left_rear_open") is True),
@@ -175,7 +188,7 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
         photo_sha256=sha(photo), original_photo_sha256=sha(capture["photo"]),
         photo_metadata_sha256=sha(capture["metadata"]),
         motion_review_submitted=False, robot_commands_sent=False, executable=False,
-        remaining=f"Use Review {distance} mm pilot to bind a fresh photograph and start to the qualified execution.",
+        remaining="Use the Review action to bind a fresh photograph and start to the qualified execution.",
     )
     write(out / "pilot-review.json", review)
     result["artifacts"]["sync_review"] = "pilot-review.json"
@@ -195,7 +208,12 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
         source, snapshot, args, status, distance = pilot_inputs(progress, result, runs, request, mode=mode)
         planner.extend(args)
         planner.extend(("--speed-percent", status["settings"]["speed_percent"]))
-        message = f"Checking entry and one contact-free cycle at {distance} mm from the measured start."
+        carton_raise = PILOT_CARTON_RAISE_MM if (request or {}).get("raise_carton") else 0
+        if carton_raise:
+            message = (f"Checking a {carton_raise} mm vertical lift and ±{RAISED_PILOT_AMPLITUDE_DEG}° rotation "
+                       f"at {distance} mm stand-off from the measured start.")
+        else:
+            message = f"Checking entry and one contact-free cycle at {distance} mm from the measured start."
     elif mode == "video":
         planner.extend(("--profile", "video"))
         message = "Planning from the archived held-carton start."
@@ -222,6 +240,11 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     if real_start and (pilot_standoff_mm(offsets) != distance or proof.get("profile") != "pilot"
                            or proof["bound_held_run"].get("snapshot_sha256") != sha(snapshot)):
         raise ValueError(f"The pilot proof must bind the measured start and fixed {distance} mm stand-off.")
+    if real_start:
+        if (proof.get("pilot_carton_raise_mm", 0) != carton_raise or
+                (carton_raise and proof.get("rotation_amplitudes_deg") != [RAISED_PILOT_AMPLITUDE_DEG] * 2)):
+            raise ValueError("The pilot proof must match the selected carton lift and rotation.")
+        result["pilot_carton_raise_mm"] = carton_raise
     result["sync_qualified"] = True
     if offsets:
         result["starting_standoff_mm"] = 1000 * offsets[0]
@@ -266,7 +289,8 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
 
         capture = pilot_review(progress, result, source, snapshot, proof_path, request=request)
         result["sync_execution"] = stage_and_run(progress, result, snapshot, status, capture, mock_path)
-        return f"The {distance} mm pilot completed. The two right arms still hold the upright carton."
+        variant = " raised" if carton_raise else ""
+        return f"The {distance} mm{variant} pilot completed. The two right arms still hold the upright carton."
     try:
         render(package, progress, mock=mock_path)
     except (OSError, RuntimeError, ValueError):

@@ -36,7 +36,7 @@ def test_catalog_programs_have_valid_preview_media(tmp_path, monkeypatch):
     assert not corners["live_available"] and corners["live_blocker"]
     assert synchronized["kind"] == "carton_sync_grasp"
     assert not synchronized["live_available"]
-    assert synchronized["pilot_standoffs_mm"] == (100, 65)
+    assert synchronized["pilot_standoffs_mm"] == (100, 65, 30)
     for program in programs:
         if program in (corners, synchronized, wood):
             continue
@@ -109,7 +109,8 @@ def test_synchronization_runner_uses_archive(tmp_path, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ("plan", "live"))
-def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("distance", (65, 30))
+def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path, monkeypatch, mode, distance):
     import run_carton_sync_grasp as synchronization
 
     archive = tmp_path / "archive"
@@ -132,7 +133,8 @@ def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path,
     monkeypatch.setattr(library.subprocess, "Popen", popen)
     monkeypatch.setattr(library, "Thread", Mock())
     monkeypatch.setattr(library, "process_stamp", lambda _: "process")
-    request = dict(options, left_rear_open=True, pilot_standoff_mm=65) if mode == "live" else {"pilot_standoff_mm": 65}
+    request = (dict(options, left_rear_open=True, pilot_standoff_mm=distance) if mode == "live"
+               else {"pilot_standoff_mm": distance})
     runs.start(library.SYNC_PROGRAM, mode, request)
     command = popen.call_args.args[0]
     assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
@@ -141,15 +143,23 @@ def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path,
     assert library.read_json(Path(command[command.index("--request") + 1])) == request
 
 
-@pytest.mark.parametrize("value", [0, 30, 66, 65.0, "65", True, None])
+@pytest.mark.parametrize("value", [0, 29, 66, 30.0, "30", True, None])
 def test_synchronization_pilot_requires_a_supported_standoff(value):
     from run_carton_sync_grasp import validate_pilot_request
 
-    with pytest.raises(ValueError, match="Choose 100 or 65 mm"):
+    with pytest.raises(ValueError, match=r"Choose .*30 mm"):
         validate_pilot_request({"pilot_standoff_mm": value}, mode="plan")
 
 
-@pytest.mark.parametrize("requested_standoff", [None, 65])
+@pytest.mark.parametrize(("distance", "raise_carton"), [(65, True), (30, "true"), (30, 1)])
+def test_synchronization_pilot_requires_an_explicit_raise_at_30_mm(distance, raise_carton):
+    from run_carton_sync_grasp import validate_pilot_request
+
+    with pytest.raises(ValueError, match="carton raise requires the 30 mm pilot"):
+        validate_pilot_request({"pilot_standoff_mm": distance, "raise_carton": raise_carton}, mode="plan")
+
+
+@pytest.mark.parametrize(("requested_standoff", "raise_carton"), [(None, False), (65, False), (30, False), (30, True)])
 @pytest.mark.parametrize(("mode", "confirmations", "expected_confirmations"), (
     ("plan", {}, dict(held_carton=False, left_grippers_empty=False, left_rear_open=False)),
     ("plan", dict(held_carton_confirmed=True),
@@ -158,7 +168,7 @@ def test_synchronization_pilot_requires_a_supported_standoff(value):
      dict(held_carton=True, left_grippers_empty=True, left_rear_open=True)),
 ))
 def test_synchronization_pilot_binds_the_start_settings_and_review(
-        tmp_path, monkeypatch, mode, confirmations, expected_confirmations, requested_standoff):
+        tmp_path, monkeypatch, mode, confirmations, expected_confirmations, requested_standoff, raise_carton):
     import run_carton_sync_grasp as synchronization
     import stage_carton_drawing_continuation
     import stage_carton_sync_pilot
@@ -172,6 +182,7 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
             for arm in ("left_front", "left_rear", "right_front", "right_rear")}
     speed_percent = 27.5
     distance = requested_standoff or 100
+    lift_mm = 40 if raise_carton else 0
     status = {"settings": {"speed_percent": speed_percent}}
     observe = Mock(return_value=({"commands_sent": [], "model_identity": "fixture", "arms": arms}, status))
     monkeypatch.setattr(synchronization, "observe", observe)
@@ -188,11 +199,14 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
             assert Path(command[command.index("--repeat-from") + 1]) == repeat
             assert command[command.index("--speed-percent") + 1] == speed_percent
             assert command[command.index("--pilot-standoff-mm") + 1] == distance
+            assert ("--raise-carton" in command) is raise_carton
+            assert "--previous-presentation" not in command
             snapshot = Path(command[command.index("--snapshot-file") + 1])
             destination.mkdir()
             synchronization.write(destination / "proof.json", dict(
                 success=True, executable=False, robot_commands_sent=False, profile="pilot",
                 approach_offsets_m=[distance / 1000], controller_sha256="controller", speed_percent=speed_percent,
+                pilot_carton_raise_mm=lift_mm, rotation_amplitudes_deg=[10, 10] if raise_carton else [5, 5],
                 bound_held_run={"snapshot_sha256": synchronization.sha(snapshot)}))
         elif tool == "run_carton_sync_mock.py":
             assert mode == "live" and "--cartesian-holders" in command
@@ -206,12 +220,15 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
     request = dict(confirmations, held_drawing_run=repeat.name)
     if requested_standoff is not None:
         request["pilot_standoff_mm"] = requested_standoff
+    if raise_carton:
+        request["raise_carton"] = True
     message = synchronization.run(mode, synchronization.Progress(tmp_path), result, request=request)
     assert observe.call_args.kwargs["task"] == "carton_sync_pilot"
     review = library.read_json(tmp_path / result["artifacts"]["sync_review"])
     assert f"{distance} mm" in message
     assert result["starting_standoff_mm"] == review["pilot_standoff_mm"] == distance
-    assert review["profile"] == f"{distance}_mm_contact_free"
+    assert result["pilot_carton_raise_mm"] == review["pilot_carton_raise_mm"] == lift_mm
+    assert review["profile"] == f"{distance}_mm_contact_free" + ("_raised" if raise_carton else "")
     assert review["operator_confirmed"] == expected_confirmations
     assert not review["executable"] and not review["robot_commands_sent"] and not review["motion_review_submitted"]
     assert review["photo_sha256"] == synchronization.sha(tmp_path / result["artifacts"]["sync_photo"])

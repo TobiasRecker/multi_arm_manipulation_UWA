@@ -137,9 +137,11 @@ def run(args):
             plan.get('version') != 1):
         raise ValueError('The exact frozen contact-free pilot plan is required.')
     standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
+    carton_raise = plan.get('pilot_carton_raise_mm', 0)
     directory = args.plan.parent
     result_path = directory / 'execution.json'
     result = dict(success=False, plan_sha256=args.sha256, pilot_standoff_mm=standoff_mm,
+                  pilot_carton_raise_mm=carton_raise,
                   segments=[], cartesian_activated=[], joint_control_restored=[])
     result_path.parent.mkdir(parents=True, exist_ok=True)
     dump(result_path, result)
@@ -166,9 +168,17 @@ def run(args):
                      f"minimum left forearm-to-flange model clearance {mock['forearm_flange_m'] * 1000:.2f} mm.")
         if (minimum_offset := mock.get('minimum_projected_tcp_offset_m')) is not None:
             mock_note += f' Minimum projected TCP stand-off {minimum_offset * 1000:.2f} mm.'
-        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary=f'Synchronize held carton · {standoff_mm} mm pilot',
+        summary = f'Synchronize held carton · {standoff_mm} mm pilot'
+        lift_note = ''
+        if carton_raise:
+            x_angle, z_angle = plan['rotation_amplitudes_deg']
+            summary += f' · raise {carton_raise} mm'
+            lift_note = (f'Both right arms first raise the carton vertically by {carton_raise} mm. '
+                         f'The carton turns ±{x_angle:g}° about X and ±{z_angle:g}° about Z, then stays upright at the raised height. ')
+        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary=summary,
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
                             f'transfer and entry, one steady rotation at a {standoff_mm} mm stand-off, and the return upright. '
+                            + lift_note +
                             'Only Left rear moves during its entry while the right holders stay in place. '
                             'A common stop during Cartesian following ends the run. A fresh start requires a new review.\n'
                             + mock_note),

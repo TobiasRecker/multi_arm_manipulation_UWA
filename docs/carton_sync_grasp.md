@@ -23,8 +23,8 @@ own offline qualification.
 ## Review the contact-free pilot
 
 In the N100-enabled Library, choose **Pilot stand-off**. **100 mm** is the
-initial pilot and **65 mm** is the next contact-free stage. The corresponding
-**Prepare … pilot** action uses the latest
+initial pilot. **65 mm** and **30 mm** are the closer contact-free stages.
+The corresponding **Prepare … pilot** action uses the latest
 completed drawing or carton lift, just as **Turn and draw held carton**
 does. It reads all four joint positions and plans one steady period at
 the selected stand-off, with entry and an upright stop at the current Motion
@@ -33,6 +33,14 @@ Preparation can run with the confirmations unchecked. A saved compatible
 presentation can seed the search. The complete path and current start are
 checked again. If the carton is outside the follower's reach for the full
 cycle, the plan can include a checked transfer by both right arms.
+
+At **30 mm**, **Raise carton 40 mm for ±10° rotation** selects a vertical
+lift from the measured upright start. Both right arms raise the carton
+before Left rear approaches. The carton stays at the raised height for
+the ±10° cycle and the final upright hold. **Prepare raised 30 mm pilot**
+generates the checked preview. **Review raised 30 mm pilot** also rehearses
+the path in Mock and submits it for approval. Each run plans the requested
+lift from the current height.
 
 The preparation saves the four-arm snapshot, the qualified model replay
 and a current OAK4 photo. Before choosing **Review … pilot**, click

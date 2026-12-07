@@ -17,7 +17,9 @@ from scipy.spatial.transform import Rotation
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
-from carton_sync_standoff import DEFAULT_STANDOFF_MM, PILOT_STANDOFFS_MM, pilot_standoff_mm, pilot_tracking_phase
+from carton_sync_standoff import (DEFAULT_STANDOFF_MM, PILOT_CARTON_RAISE_MM, PILOT_STANDOFFS_MM,
+                                   RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM, pilot_standoff_mm,
+                                   pilot_tracking_phase)
 from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
@@ -423,44 +425,52 @@ def time_connector(scene, rows, limits, label, *, transport_times=False):
     return times, values, limiting
 
 
+def presentation_transfer(scene, displacement, limits):
+    # Keep the worker at its measured pose until both holders finish the transfer.
+    candidate = copy(scene)
+    rows = [[scene.start[j] for j in JOINTS]]
+    q = scene.start
+    for u in np.linspace(0., 1., 51)[1:]:
+        target = scene.center.copy()
+        target[:3, 3] += u * displacement
+        q = scene.teacher.solve(target, q)
+        scene.check(target, q)
+        rows.append([q[j] for j in JOINTS])
+    connector = time_connector(scene, rows, limits, 'reposition_held_carton', transport_times=True)
+    candidate.center, candidate.start = target, q
+    return candidate, connector
+
+
 def pilot_centers(scene, profile, limits, previous_center=None):
-    if previous_center is None:
-        yield scene, None
     if profile.contact:
+        if previous_center is None:
+            yield scene, None
         return
+    minimum_transfer_m = .01
+    previous_shift = None if previous_center is None else previous_center - scene.center[:3, 3]
+    transfer_to_previous = previous_shift is not None and np.linalg.norm(previous_shift) >= minimum_transfer_m
+    if not transfer_to_previous:
+        yield scene, None
     to_lift = scene.lift_center[:3, 3] - scene.center[:3, 3]
     offsets = [fraction * to_lift for fraction in (1., .75, .5)]
     offsets.extend(scene.center[:3, :3] @ delta for delta in (
         [0., .04, 0.], [0., -.04, 0.], [.04, 0., 0.], [-.04, 0., 0.], [0., 0., .04]))
-    if previous_center is not None:
-        offsets.insert(0, previous_center - scene.center[:3, 3])
-    # Use the measured worker pose during every candidate transfer. The worker
-    # gets its own approach after both holders have finished the transfer.
+    if transfer_to_previous:
+        offsets.insert(0, previous_shift)
     for displacement in offsets:
-        if np.linalg.norm(displacement) < .01:
+        if np.linalg.norm(displacement) < minimum_transfer_m:
             continue
-        candidate = copy(scene)
-        rows = [[scene.start[j] for j in JOINTS]]
-        q = scene.start
         try:
-            for u in np.linspace(0., 1., 51)[1:]:
-                target = scene.center.copy()
-                target[:3, 3] += u * displacement
-                q = scene.teacher.solve(target, q)
-                scene.check(target, q)
-                rows.append([q[j] for j in JOINTS])
-            times, values, limit = time_connector(scene, rows, limits, 'reposition_held_carton', transport_times=True)
-            connector = times, values, limit
+            candidate = presentation_transfer(scene, displacement, limits)
         except (ValueError, np.linalg.LinAlgError) as error:
             print(f'Pilot presentation shift {displacement.tolist()} rejected: {error}', flush=True)
             continue
-        candidate.center, candidate.start = target, q
-        yield candidate, connector
-    if previous_center is not None:
+        yield candidate
+    if transfer_to_previous:
         yield scene, None
 
 
-def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, attempts, point, connector):
+def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, attempts, point, connector, amplitudes):
     rows = []
     for row in route:
         state = dict(scene.start, **dict(zip(WORKER_JOINTS, row, strict=True)))
@@ -483,7 +493,7 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
                                left_joint_rad_s=command['max_joint_velocity'], tcp_m_s=command['max_linear_velocity'],
                                left_tcp_m_s=command['max_linear_velocity'], jerk_rad_s3=command['max_joint_jerk'],
                                holder_angular_rad_s=command['max_angular_velocity'])
-    for amplitude in AMPLITUDE_CANDIDATES_DEG:
+    for amplitude in amplitudes:
         candidate = dict(amplitude_deg_per_axis=amplitude, grip_site_carton_m=point.tolist())
         attempts.append(candidate)
         try:
@@ -503,18 +513,24 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
     return None
 
 
-def select_path(scene, limits, profile, attempts, previous=None):
-    previous_center = previous['center'] if previous else None
-    for presentation, connector in pilot_centers(scene, profile, limits, previous_center):
+def select_path(scene, limits, profile, attempts, previous=None, *, raise_carton=False):
+    previous_center = previous['center'] if previous and not raise_carton else None
+    if raise_carton:
+        centers = (presentation_transfer(scene, np.array([0., 0., PILOT_CARTON_RAISE_MM / 1000]), limits),)
+        amplitudes = (RAISED_PILOT_AMPLITUDE_DEG,)
+    else:
+        centers = pilot_centers(scene, profile, limits, previous_center)
+        amplitudes = AMPLITUDE_CANDIDATES_DEG
+    for presentation, connector in centers:
         try:
-            exact = previous if previous is not None and np.linalg.norm(
+            exact = previous if previous_center is not None and np.linalg.norm(
                 presentation.center[:3, 3] - previous_center) < .005 else None
             entries = entry_candidates(presentation, profile, exact)
             if not profile.contact:
                 entries = islice(entries, 6)
             for route, standoff, point, grasp, angle, thresholds in entries:
                 candidate = qualify_candidate(presentation, route, standoff, grasp, angle, limits, profile,
-                                              attempts, point, connector)
+                                              attempts, point, connector, amplitudes)
                 if candidate is not None:
                     return presentation, point, grasp, angle, thresholds, candidate
         except (ValueError, np.linalg.LinAlgError) as error:
@@ -552,7 +568,8 @@ def plan(args):
     offsets = ((args.pilot_standoff_mm / 1000,) if args.profile == 'pilot' else APPROACH_PROFILES[args.profile])
     profile = ApproachProfile(offsets)
     proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
-                 profile=args.profile, approach_offsets_m=profile.offsets_m)
+                 profile=args.profile, approach_offsets_m=profile.offsets_m,
+                 pilot_carton_raise_mm=PILOT_CARTON_RAISE_MM if args.raise_carton else 0)
     try:
         limits = drawing.drawing_limits(args.speed_percent)
         limits.update(jerk_rad_s3=drawing.JERK_RAD_S3, left_joint_rad_s=min(.10, limits['joint_rad_s']),
@@ -571,12 +588,13 @@ def plan(args):
         attempts = []
         proof['rotation_candidates'] = attempts
         preferred = None
-        if args.previous_presentation:
+        if args.previous_presentation and not args.raise_carton:
             try:
                 preferred = previous_presentation(args.previous_presentation, scene)
             except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
                 proof['previous_presentation_note'] = str(error) or 'The previous presentation has no usable start knot.'
-        scene, point, grasp, closed_angle, thresholds, candidate = select_path(scene, limits, profile, attempts, preferred)
+        scene, point, grasp, closed_angle, thresholds, candidate = select_path(
+            scene, limits, profile, attempts, preferred, raise_carton=args.raise_carton)
         times, combined, transfer_s, entry_s, period_s, entry_limit, period_limit, amplitude, seams, qualification = candidate
         proof.update(qualification)
         if not profile.contact:
@@ -611,6 +629,8 @@ def main():
     parser.add_argument('--repeat-from', type=Path)
     parser.add_argument('--previous-presentation', type=Path, help='Try a checked pilot presentation from an earlier run first.')
     parser.add_argument('--pilot-standoff-mm', type=int, choices=PILOT_STANDOFFS_MM, default=DEFAULT_STANDOFF_MM)
+    parser.add_argument('--raise-carton', action='store_true',
+                        help='Raise the held carton by 40 mm and rotate 10 degrees per axis at a 30 mm stand-off.')
     args = parser.parse_args()
     if ((args.held_run is None) != (args.snapshot_file is None)
             or (args.repeat_from is not None and args.held_run is None)
@@ -619,6 +639,8 @@ def main():
         parser.error('A bound pilot needs both --held-run and --snapshot-file.')
     if args.profile != 'pilot' and args.pilot_standoff_mm != DEFAULT_STANDOFF_MM:
         parser.error('--pilot-standoff-mm applies only to the contact-free pilot.')
+    if args.raise_carton and (args.held_run is None or args.pilot_standoff_mm != RAISED_PILOT_STANDOFF_MM):
+        parser.error('--raise-carton requires a bound contact-free 30 mm pilot.')
     plan(args)
 
 
