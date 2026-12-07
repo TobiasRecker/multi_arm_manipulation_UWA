@@ -23,9 +23,13 @@ try:
 except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded, follow_unloaded
 try:
-    from real_seek_contact import ProbeForceSession, ProbeStep, run_checked_probe
+    from real_seek_contact import (
+        DEFAULT_TRAVEL_M, MAX_STEP_M, MAX_STEPS, MAX_TRAVEL_M, ProbeForceSession, ProbeStep, run_checked_probe,
+    )
 except ModuleNotFoundError:
-    from uwa_cell_tasks.real_seek_contact import ProbeForceSession, ProbeStep, run_checked_probe
+    from uwa_cell_tasks.real_seek_contact import (
+        DEFAULT_TRAVEL_M, MAX_STEP_M, MAX_STEPS, MAX_TRAVEL_M, ProbeForceSession, ProbeStep, run_checked_probe,
+    )
 
 from std_srvs.srv import Trigger
 from uwa_cell_gazebo.charuco_views import Chain
@@ -47,8 +51,10 @@ ROOT = Path('src/multi_arm_manipulation_UWA')
 INVENTORY = ROOT / 'config/hardware_inventory.yaml'
 HW_CONFIG = ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
 MAX_FEED_M_S = .005
-MAX_STEP_M = .0005
-MAX_TRAVEL_M = .008
+MAX_DEPTH_M = .003
+MAX_CLEARANCE_M = .027
+TRACKING_TOLERANCE_M = .00003
+AXIAL_PROOF_TOLERANCE_M = .000001
 CORNER_TOLERANCE_MM = 10.
 
 
@@ -63,6 +69,65 @@ def vector(values):
     if positions.shape != (3,) or not np.isfinite(positions).all():
         raise ValueError('Expected a finite three-dimensional point or direction.')
     return positions
+
+
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def sha256_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(ch in '0123456789abcdef' for ch in value)
+
+
+def extended_probe_settings(plan, probe, travel):
+    """Require the frozen geometry and recipe provenance for travel beyond the legacy cap."""
+    if not finite_number(travel) or travel <= 0:
+        raise ValueError('Invalid reviewed probe travel.')
+    if travel <= DEFAULT_TRAVEL_M + 1e-10:
+        return None
+    settings = plan.get('probe_settings')
+    if not isinstance(settings, dict):
+        raise ValueError('Extended probe requires frozen probe settings.')
+    caps = {'maximum_travel_m': MAX_TRAVEL_M, 'maximum_depth_m': MAX_DEPTH_M,
+            'maximum_step_m': MAX_STEP_M, 'maximum_speed_m_s': MAX_FEED_M_S}
+    if (any(not finite_number(settings.get(name)) or not 0. < settings[name] <= cap for name, cap in caps.items())
+            or settings.get('threshold_n') != 4.):
+        raise ValueError('Extended probe exceeds the fixed travel, depth, step, feed or force settings.')
+    first = probe.get('first_possible_contact_m')
+    clearance = settings.get('clearance_m')
+    if (not finite_number(first) or not finite_number(clearance) or not 0. < first <= MAX_CLEARANCE_M
+            or abs(first - clearance) > 1e-10 or not first < travel <= settings['maximum_travel_m'] + 1e-10
+            or travel - first > settings['maximum_depth_m'] + 1e-10):
+        raise ValueError('Extended probe travel must stay inside its checked clearance and depth limits.')
+    binding = plan['grasp_binding']
+    if (binding.get('corner_start') != 'measured_four_arm'
+            or not all(sha256_digest(digest) for digest in (
+                plan.get('recipe_sha256'), plan['tool_profile'].get('sha256'), binding.get('snapshot_sha256'),
+            ))):
+        raise ValueError('Extended probe lacks the frozen recipe, measured tool or four-arm start provenance.')
+    return settings
+
+
+def checked_axial_span(group, start, end, nominal_start, nominal_end, first_contact):
+    """Validate the offline interpolant evidence against the native feature endpoint FK."""
+    evidence = group['qualification']
+    lo, hi = (evidence.get(key) for key in ('minimum_axial_travel_m', 'maximum_axial_travel_m'))
+    tolerance = AXIAL_PROOF_TOLERANCE_M
+    if (not finite_number(lo) or not finite_number(hi) or lo > hi
+            or lo < nominal_start - tolerance or hi > nominal_end + tolerance
+            or min(start, end) < lo - tolerance or max(start, end) > hi + tolerance):
+        raise ValueError('Extended probe axial qualification does not enclose the checked step within its travel band.')
+    if (not finite_number(evidence.get('first_possible_contact_m'))
+            or abs(evidence['first_possible_contact_m'] - first_contact) > 1e-10
+            or 'possible_contact_bound_mm' not in evidence):
+        raise ValueError('Extended probe qualification does not bind the first possible contact.')
+    bound = evidence['possible_contact_bound_mm']
+    if bound is not None and (not finite_number(bound) or not 0. <= bound <= CORNER_TOLERANCE_MM):
+        raise ValueError('Extended probe exceeds the qualified corner region.')
+    if (bound is not None and hi < first_contact - tolerance
+            or bound is None and hi > first_contact + tolerance):
+        raise ValueError('Extended probe contact qualification starts outside the reviewed contact stage.')
+    return bound
 
 
 def check_group(group, start, envelope, *, probe=False):
@@ -111,10 +176,6 @@ def validated_pilot(plan, problem):
         return pose[:3, :3] @ offset + pose[:3, 3]
 
     transport_envelope = drawing_envelope(problem, ARMS, plan['speed_percent'])
-    probe_envelope = MotionEnvelope(
-        problem.original_description, {WORKER: [dict(frame=WORKER + '_tool0', offset_m=offset.tolist())]},
-        limits['joint_rad_s'], min(limits['tcp_m_s'], MAX_FEED_M_S),
-    )
     before, after, probes = [], [], []
     state = start
     nominal = []
@@ -137,18 +198,42 @@ def validated_pilot(plan, problem):
             raise ValueError('Invalid axis or contact bounds in the corner qualification.')
         if entry['corner_id'] not in plan['tool_profile']['corners']:
             raise ValueError('The pilot corner has no measured geometry.')
+        settings = extended_probe_settings(plan, entry, steps[-1]['distance_m'])
+        step_limit = MAX_STEP_M if settings is None else settings['maximum_step_m']
+        travel_limit = DEFAULT_TRAVEL_M if settings is None else settings['maximum_travel_m']
+        if len(steps) > min(MAX_STEPS, math.ceil(travel_limit / MAX_STEP_M)):
+            raise ValueError('Too many increments for the reviewed probe travel.')
+        feed_limit = MAX_FEED_M_S if settings is None else settings['maximum_speed_m_s']
+        probe_envelope = MotionEnvelope(
+            problem.original_description, {WORKER: [dict(frame=WORKER + '_tool0', offset_m=offset.tolist())]},
+            limits['joint_rad_s'], min(limits['tcp_m_s'], feed_limit),
+        )
+        origin = physical_point(state)
+        if settings is not None and np.linalg.norm(vector(entry.get('feature_pre_world_m')) - origin) > TRACKING_TOLERANCE_M:
+            raise ValueError('Extended probe feature preposition does not match the common start.')
         position, depth = state, 0.
-        for step in steps:
+        for step, bound in zip(steps, bounds, strict=True):
             new_depth = step['distance_m']
-            if not 0 < new_depth - depth <= MAX_STEP_M + 1e-10 or new_depth > MAX_TRAVEL_M + 1e-10:
+            if (not finite_number(new_depth) or not 0 < new_depth - depth <= step_limit + 1e-10
+                    or new_depth > travel_limit + 1e-10):
                 raise ValueError('The reviewed search exceeds its step or total travel bound.')
             reached = check_group(step['forward'], position, probe_envelope, probe=True)
             returned = check_group(step['reverse'], reached, probe_envelope, probe=True)
             if not all(abs(returned[j] - position[j]) <= 1e-9 for j in position):
                 raise ValueError('Search endpoint is missing its exact checked reverse.')
-            actual_displacement = physical_point(reached) - physical_point(position)
-            if np.linalg.norm(actual_displacement - (new_depth - depth) * axis) > .00003:
+            current_point, reached_point = physical_point(position), physical_point(reached)
+            if np.linalg.norm(reached_point - current_point - (new_depth - depth) * axis) > TRACKING_TOLERANCE_M:
                 raise ValueError('The controller endpoint does not follow the reviewed probe direction.')
+            if settings is not None:
+                if np.linalg.norm(reached_point - origin - new_depth * axis) > TRACKING_TOLERANCE_M:
+                    raise ValueError('The controller endpoint drifts from the common probe start.')
+                start_axial = float((current_point - origin) @ axis)
+                end_axial = float((reached_point - origin) @ axis)
+                first_contact = entry['first_possible_contact_m']
+                qualified = checked_axial_span(step['forward'], start_axial, end_axial, depth, new_depth, first_contact)
+                checked_axial_span(step['reverse'], end_axial, start_axial, depth, new_depth, first_contact)
+                if qualified != bound:
+                    raise ValueError('The displayed corner bound differs from the checked forward trajectory.')
             nominal.append(step['forward'])
             depth, position = new_depth, reached
         nominal.extend(step['reverse'] for step in reversed(steps))
@@ -203,10 +288,18 @@ def run(args):
         component = hashlib.sha256((args.sha256 + '/' + image['original_sha256']).encode()).hexdigest()
         corner = probe['corner_id']
         travel_m = probe['steps'][-1]['distance_m']
+        first_contact = probe['first_possible_contact_m'] if travel_m > DEFAULT_TRAVEL_M + 1e-10 else None
+        feed_limit = plan['probe_settings']['maximum_speed_m_s'] if first_contact is not None else MAX_FEED_M_S
+        feed_limit = min(plan['limits']['tcp_m_s'], feed_limit)
+        contact_band = (f'The first possible modeled contact is at {1000 * first_contact:g} mm of travel. '
+                        f'The path ends {1000 * (travel_m - first_contact):g} mm beyond it. '
+                        if first_contact is not None else '')
         description = (
             f'Inspect this current carton and the complete path to {corner}. The left-rear gripper must be closed '
             'and empty. Both right arms hold the carton still during contact. After each step of up to 0.5 mm, '
-            f'the task reads all three forces. Search travel is limited to {1000 * travel_m:g} mm and feed to 5 mm/s. '
+            f'The task reads all three forces. Search travel is limited to {1000 * travel_m:g} mm and feed to '
+            f'{1000 * feed_limit:g} mm/s. '
+            f'{contact_band}'
             'A 4 N change on either force channel ends the search. The preview shows the full checked stroke '
             'and return. An earlier contact uses the checked return from that step.'
         )
@@ -217,7 +310,9 @@ def run(args):
                     duration_s=preview['duration_s'], speed_percent=plan['speed_percent'],
                     joint_limit_rad_s=plan['limits']['joint_rad_s'], scene_session=args.session, requires_area=True,
                     capture_sha256=image['original_sha256'],
-                    first_corner=corner, search_travel_m=travel_m, probe_feed_m_s=MAX_FEED_M_S)
+                    first_corner=corner, search_travel_m=travel_m, probe_feed_m_s=feed_limit)
+        if first_contact is not None:
+            meta.update(first_possible_contact_m=first_contact, permitted_depth_m=travel_m - first_contact)
         operation = f'carton-corner/{path.parent.name}/{component}'
         result['corner_id'] = corner
         trace_path = path.with_name('contact-trace.jsonl')
@@ -287,7 +382,9 @@ def run(args):
 
                 with ProbeForceSession(INVENTORY, rotations, probe['axis_world'], trace=trace) as force:
                     report = run_checked_probe(steps, send=probe_send, check_start=check_motion, force=force,
-                                               contact_position=contact_position, trace=trace)
+                                               contact_position=contact_position, trace=trace,
+                                               max_travel_m=(plan['probe_settings']['maximum_travel_m']
+                                                             if first_contact is not None else DEFAULT_TRAVEL_M))
                 result['probe'] = report
                 save()
                 if not report['retracted'] and not report.get('at_preposition'):

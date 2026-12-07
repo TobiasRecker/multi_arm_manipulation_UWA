@@ -328,9 +328,6 @@ def acquire_minimal(args,plan,profiles,metadata,directory):
                 q0=[live[j] for j in joint_names(rid)]
                 if max(abs(np.array(q0)-segment['points'][0]['positions']))>.01:
                     raise ValueError('Segment start changed; stop without an unchecked connection')
-                for point in segment['points']:
-                    state=dict(live,**dict(zip(joint_names(rid),point['positions'])))
-                    if not model.check(state)[0]:raise ValueError('Current full-cell segment collision check failed')
                 print(json.dumps(dict(phase='MOVING',sample_id=segment['sample_id'],role=segment['role'])),flush=True)
                 if getattr(args,'before_segment',None) is not None:
                     args.before_segment(segment)

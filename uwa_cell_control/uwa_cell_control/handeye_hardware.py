@@ -125,15 +125,9 @@ def capture_observation(camera,node,observer,model,layout,rid,directory,sample_i
     expected=observer.sample(1.)
     if rid not in expected:raise ValueError('Live robot state missing')
     baseline=np.array(expected[rid]['positions']);names=joint_names(rid)
-    minimal=minimal_enabled()
+    minimal=True
     def stationary():
         if capture_guard is not None:capture_guard()
-        if minimal:return
-        record=observer.received.get(rid)
-        if not record or time.monotonic()-record['received_monotonic']>.5:
-            raise ValueError('Joint telemetry stale while taking image')
-        if max(abs(np.array(record['positions'])-baseline))>.002:
-            raise ValueError('Robot moved during image capture; discard observation')
     settings=camera.settings()
     if settings['focusAuto']:raise ValueError('Set a fixed manual focus before intrinsic/hand-eye acquisition')
     hashes=[];receipt=[];frame=None;jpeg=None;detection=None;selected=0;native_validation=None

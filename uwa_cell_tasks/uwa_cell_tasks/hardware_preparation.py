@@ -161,30 +161,8 @@ def observe(inventory):
     return result
 
 
-def operating_stationarity(observation,cfg):
-    """Use exactly the armed guard's configured quiet criterion on recorded data."""
-    from uwa_cell_motion.guard_core import GuardState
-    from uwa_cell_motion.common import joint_velocity_limits,SPEED_TOLERANCE
-    for rid,arm in observation['arms'].items():
-        if not arm.get('observed') or not arm.get('samples'):continue
-        arm['peak_stationary_observed']=arm.get('stationary_observed',False)
-        core=GuardState(cfg);rows=arm['samples']
-        for row in rows:
-            stamp=row['device_timestamp_s'];core.receive(rid,row['actual_q'],row['actual_qd'],stamp,stamp)
-        evidence=core.stationarity_evidence(rid,rows[-1]['device_timestamp_s'])
-        limits=joint_velocity_limits(cfg,rid,6)
-        within_speed=all(all(abs(v)<=float(limit)*SPEED_TOLERANCE for v,limit in zip(row['actual_qd'],limits))for row in rows)
-        evidence['operating_speed_within_bounds']=within_speed
-        evidence['scope']='Recorded device-time window; live freshness/holds must still pass before motion'
-        native_ready=all(r.get('robot_mode')==7 and r.get('safety_mode') in (1,2) for r in rows)
-        evidence['native_state_suitable_for_planning']=native_ready
-        arm['stationarity_evidence']=evidence
-        arm['stationary_observed']=evidence['confirmed'] and within_speed and native_ready
-    return observation
-
-
 def validate_planning_snapshot(observation):
-    """Check saved snapshot eligibility before computing a carton approach."""
+    """Check saved snapshot joint vectors before computing a carton approach."""
     expected = ("left_front", "left_rear", *ARMS)
     arms = observation.get("arms", {})
     errors = []
@@ -195,28 +173,9 @@ def validate_planning_snapshot(observation):
             errors.append(f"{rid}: {arm.get('error') or 'native observation missing'}")
             continue
         sample = samples[-1]
-        if observation.get('protection_backend') == 'minimal':
-            joints = sample.get('actual_q', ())
-            if len(joints) != 6 or not all(type(q) in (int, float) and math.isfinite(q) for q in joints):
-                errors.append(f'{rid}: invalid native joint positions')
-            continue
-        mode, safety, runtime = (sample.get(key) for key in ("robot_mode", "safety_mode", "runtime_state"))
-        if mode != 7 or safety != 1 or runtime not in (1, 2):
-            label = {3: "POWER_OFF", 7: "RUNNING"}.get(mode, str(mode))
-            errors.append(f"{rid}: {label} (robot_mode={mode}, safety_mode={safety}, runtime_state={runtime})")
-        elif arm.get("stationary_observed") is not True:
-            evidence = arm.get("stationarity_evidence", {})
-            reason = evidence.get("reason") or "stationarity not confirmed"
-            if evidence.get("operating_speed_within_bounds") is False:
-                reason = "operating velocity limit exceeded"
-            elif evidence.get("native_state_suitable_for_planning") is False:
-                reason = "native state unsuitable during snapshot"
-            errors.append(f"{rid}: {reason}")
-        else:
-            joints = sample.get("actual_q", ())
-            if (not isinstance(joints, (list, tuple)) or len(joints) != 6
-                    or not all(isinstance(q, (int, float)) and math.isfinite(q) for q in joints)):
-                errors.append(f"{rid}: invalid native joint positions")
+        joints = sample.get('actual_q', ())
+        if len(joints) != 6 or not all(type(q) in (int, float) and math.isfinite(q) for q in joints):
+            errors.append(f'{rid}: invalid native joint positions')
     if errors:
         raise ValueError("Carton planning snapshot unsuitable. " + ". ".join(errors))
     return list(expected)
@@ -227,41 +186,23 @@ def prepare(directory, profile_path, inventory, *, live=False, stationarity_conf
     directory = Path(directory); directory.mkdir(parents=True, exist_ok=False)
     profile_path, inventory = Path(profile_path), Path(inventory)
     profile = yaml.safe_load(profile_path.read_text())
-    if (profile.get('mode') != 'hardware_preparation_only' or tuple(profile.get('arms', [])) != ARMS or
-            profile.get('object_speed_m_s') != .0005 or profile.get('lift_m') != .005):
-        raise ValueError('Expected the explicit slow first-test preparation profile')
-    from uwa_cell_motion.protection_backend import minimal_enabled
-    minimal = minimal_enabled()
-    if live and minimal:
+    if live:
         from .minimal_snapshot import observe as observe_minimal
         observation = observe_minimal()
     else:
-        observation = observe(inventory) if live else dict(arms={}, grippers={})
-    if stationarity_config is not None and not minimal:
-        from uwa_cell_motion.common import config
-        operating_stationarity(observation,config(stationarity_config))
-        observation['stationarity_configuration']=dict(path=str(Path(stationarity_config).resolve()),sha256=hashlib.sha256(Path(stationarity_config).read_bytes()).hexdigest())
+        observation = dict(arms={}, grippers={})
     write_json(directory/'observations.json', seal(observation))
     (directory/'profile.yaml').write_bytes(profile_path.read_bytes())
-    blockers = ['world/base/table registration requires real verification',
-                'real object localization and jaw alignment require live verification',
-                'gripper activation, empty travel and low-force setting unqualified',
-                'coupled hardware object executor and loaded stopping unqualified']
-    if minimal:
-        blockers = []
+    blockers = []
     if live:
         for rid, value in observation['arms'].items():
             if not value['observed']:
                 blockers.append(rid+': actual state unavailable')
-        for rid, value in observation['grippers'].items():
-            if not value['observed'] or not value.get('activated'):
-                blockers.append(rid+': gripper not confirmed active; no activation attempted')
     record = seal(dict(kind='carton_hardware_preparation', prepared=True, motion_ready=False,
         hardware_plan=False, simulation_only=False, commands_sent=[], actuation_capability=False,
         observed_at_utc=datetime.now(timezone.utc).isoformat(), profile=profile,
         inventory_sha256=hashlib.sha256(inventory.read_bytes()).hexdigest(),
         profile_sha256=hashlib.sha256(profile_path.read_bytes()).hexdigest(),
-        observer_source_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         live_observation=live, blockers=blockers,
         scope='Read-only commissioning observations; starting URs grants no automatic movement',
         next_step='Operator starts URs when present; repeat observation, align model and validate real gripper/control chain before motion'))

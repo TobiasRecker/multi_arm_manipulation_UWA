@@ -8,20 +8,43 @@ import sys
 
 import yaml
 
-from ur_bringup import INVENTORY, ROBOT_IDS, operation_lock
+from ur_bringup import Dashboard, INVENTORY, ROBOT_IDS, load_arms, operation_lock
 
 
-def execute(node, trigger, spin_until_complete, namespace, *, apply, emit):
+def _dashboard_shutdown(arm, dashboard_cls):
+    try:
+        with dashboard_cls(arm).connect() as dash:
+            reply = dash.ask('shutdown')
+    except Exception as error:
+        return 'shutdown_unconfirmed', str(error) or 'Dashboard TCP shutdown failed.'
+    if 'shutting down' in reply.lower():
+        return 'shutdown_acknowledged', reply
+    if 'remote control' in reply.lower():
+        return 'shutdown_rejected', reply
+    return 'shutdown_rejected', reply
+
+
+def execute(node, trigger, spin_until_complete, namespace, *, apply, emit,
+            arms=None, dashboard=Dashboard):
     clients = {
         arm: node.create_client(trigger, f'{namespace}/{arm}/dashboard_client/shutdown')
         for arm in ROBOT_IDS
     }
+    arm_map = arms
+    if arm_map is None and INVENTORY.is_file():
+        try:
+            arm_map = load_arms(INVENTORY)
+        except Exception:
+            arm_map = None
     success = True
     for arm, client in clients.items():
         if apply:
             emit('progress', arm=arm)
         if not client.wait_for_service(timeout_sec=3.0):
-            code, detail = 'shutdown_unavailable', 'ROS shutdown service unavailable.'
+            if apply and arm_map and arm in arm_map:
+                code, detail = _dashboard_shutdown(arm_map[arm], dashboard)
+            else:
+                code, detail = 'shutdown_unavailable', 'ROS shutdown service unavailable.'
         elif not apply:
             code, detail = 'shutdown_service_ready', 'ROS shutdown service is advertised.'
         else:

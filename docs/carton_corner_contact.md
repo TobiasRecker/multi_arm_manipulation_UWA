@@ -1,11 +1,14 @@
 # Acht Ecken des gehaltenen Kartons
 
 **UWA Robot Power → Program library → Touch eight corners of held carton**
-plant die acht Eckbereiche aus dem bestätigten Wiegehub oder dem bestätigten
-Ende des letzten Zeichendurchlaufs. **Plan corners** verwendet die aktuelle
-Vierarmstellung und den virtuellen Stift. **Plan from archived grasp** nutzt die
-archivierte Wiederholung. Links hinten führt das Werkzeug. Der freie linke
-Vorderarm bleibt in seiner nachgewiesenen Stellung.
+verwendet **Carton is still held** wie das Zeichen- und das
+Synchronisationsprogramm. Als Referenz dient der jüngste abgeschlossene
+Wiegehub oder Zeichenlauf. Prüfen und bestätigen, dass beide rechten
+Greifer den Karton aktuell an den gespeicherten Griffpunkten halten.
+**Plan corners** verwendet die aktuelle Vierarmstellung und den virtuellen
+Stift. **Plan from archived grasp** nutzt die archivierte Wiederholung. Links
+hinten führt das Werkzeug. Der freie linke Vorderarm bleibt in seiner
+nachgewiesenen Stellung.
 
 Die acht Ziel-IDs und ihre Reihenfolge stehen im
 [Rezept](../config/carton_programs/carton-corners-v1.json). In der aufrechten
@@ -43,8 +46,8 @@ bis zum maximal geprüften Suchweg. Physische Messzeiten fallen zusätzlich an.
 ## Erster Kontaktpilot
 
 **Review first corner** bereitet genau eine erreichbare linke Ecke vor.
-Den durchgehend gehaltenen Karton, beide leeren linken Greifer und den
-geschlossenen Greifer links hinten bestätigen. Die Freigabe zeigt die
+Den aktuellen Griff, beide leeren linken Greifer und den geschlossenen
+Greifer links hinten bestätigen. Die Freigabe zeigt die
 aktuelle OAK4-Aufnahme sowie Anfahrt, begrenzten Suchweg und Rückzug.
 Der reale Lauf verwendet ein eigenes Trust- und Transporttempo in
 **Motion review → Task settings**. Der eingestellte Startwert entspricht
@@ -64,10 +67,16 @@ vorgesehen. Die Koordinaten sind in Metern. Sie enthält folgende Felder.
 | `corners` | Objekt mit Eck-ID und je `centered_carton_m` für die Lage im zentrierten Kartonrahmen und `uncertainty_m` für deren obere Unsicherheit |
 
 Für den Pilot reicht eine vermessene linke Ecke. Der Planer prüft, ob
-Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen. Mit den
-aktuellen 5 mm Vorabstand und 8 mm maximaler Suchstrecke muss die Summe
-der beiden Unsicherheiten unter 1,5 mm liegen. Die Zustellung besteht aus
-Teilstrecken bis 0,5 mm. Jeder mögliche Rückweg ist vorab geprüft.
+Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen.
+[Das physische Pilotprofil](../config/carton_programs/carton-corners-contact-v1.json)
+startet 27 mm vor der frühestmöglichen
+Kontaktfläche und erlaubt maximal 30 mm Suchweg. So sind im Modell
+hinter der frühestmöglichen Kontaktfläche höchstens 3 mm vorgesehen.
+Bei einer summierten Unsicherheit `u` liegt der entfernteste mögliche
+Kontakt bei `27 mm + 2u`. Damit noch Vorschub für die Kraftauslösung
+bleibt, muss `u` unter 1,5 mm liegen. Der 10-mm-Eckbereich beschreibt den
+räumlichen Treffer. Die Zustellung besteht aus bis zu 60 Teilstrecken
+von höchstens 0,5 mm. Jeder mögliche Rückweg ist vorab geprüft.
 **Motion Review** bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.
 
 Am Vorpunkt werden die drei UR-Kraftsignale tariert. Die beiden rechten

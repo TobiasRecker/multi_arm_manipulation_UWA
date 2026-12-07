@@ -85,16 +85,15 @@ def build_plan(followup,grasp_plan):
 
 
 def plausible_grip(report):
-    """Use the already requested finite post-grasp weighing result once."""
-    return (report.get('success')is True and report.get('phase')=='CARTON_LIFTED_AND_WEIGHED'
-        and report.get('measurement_available')is True
-        and (report.get('weighing')or{}).get('assessment')=='BOTH_ARMS_LOAD_PLAUSIBLE')
+    """Weighing result is diagnostic only; never block on INCONCLUSIVE."""
+    return report.get('success') is True and report.get('phase') == 'CARTON_LIFTED_AND_WEIGHED'
 
 
 def execute_followup(progress,followup,grasp_plan,remote,target_workspace,status):
     followup=Path(followup);out=progress.output
-    if not plausible_grip(read(out/'n100-contact-workflow.json')):
-        raise ValueError('The finite post-grasp measurement does not confirm plausible load on both arms; no air-trial motion was requested')
+    contact_report=read(out/'n100-contact-workflow.json')
+    if not (contact_report.get('success') is True and contact_report.get('phase') == 'CARTON_LIFTED_AND_WEIGHED'):
+        raise ValueError('Completed carton lift required before running air trial')
     plan=build_plan(followup,grasp_plan);stage=followup/'execution';stage.mkdir()
     write(stage/'plan.json',plan)
     camera_config=read(out/'camera-session.json')

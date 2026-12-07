@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from return_home_request import RUN_ID
-from run_carton_drawing_continuation import current_grasp, current_repeat
+from run_carton_drawing_continuation import held_drawing_reference, validate_request as validate_held_request
 from run_carton_program import (
     CELL, REPO, WORKSPACE, Progress, load_json, logged_command, n100, offline_tool,
     selected_runtime, upload, wait_for_entry_photo_clock,
@@ -25,37 +24,29 @@ TOOL_BLOCKER = 'Add the measured left-rear closed-gripper and corner geometry pr
 
 
 def validate_request(options, mode='plan'):
-    fields = {'held_carton_confirmed', 'left_grippers_empty'}
-    if mode == 'live':
-        fields.add('worker_gripper_closed')
-    allowed = fields | {'held_drawing_run', 'worker_gripper_closed'}
-    if (not isinstance(options, dict) or not fields <= options.keys() <= allowed
-            or any(options[key] is not True for key in options.keys() & (fields | {'worker_gripper_closed'}))):
-        raise ValueError('Confirm that the carton is still held and both left grippers are empty. '
-                         'Close the empty left-rear gripper for the real contact.')
-    repeat = options.get('held_drawing_run')
-    if 'held_drawing_run' in options and (not isinstance(repeat, str) or not RUN_ID.fullmatch(repeat)):
-        raise ValueError('Choose the latest completed drawing run.')
+    closed = 'worker_gripper_closed'
+    if mode == 'live' or (isinstance(options, dict) and closed in options):
+        if not isinstance(options, dict) or options.get(closed) is not True:
+            raise ValueError('Close the empty left-rear gripper for the real contact.')
+    held = {key: value for key, value in options.items() if key != closed} if isinstance(options, dict) else options
+    validate_held_request(held)
 
 
 def catalog(runs, live):
     source = repeat = None
+    plan_blocker = None
     if live:
         try:
-            source, _ = current_grasp(runs)
-        except (OSError, ValueError, KeyError, TypeError):
-            try:
-                repeat, source, _ = current_repeat(runs)
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-    plan_blocker = None if source else (
-        'Finish Supported carton grasp or keep holding after the latest completed drawing run.'
-        if live else 'Open the N100-enabled UWA Robot Power Library.')
+            repeat, source, _ = held_drawing_reference(runs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            plan_blocker = str(error)
+    else:
+        plan_blocker = 'Open the N100-enabled UWA Robot Power Library.'
     live_blocker = plan_blocker or (None if TOOL_PROFILE.is_file() else TOOL_BLOCKER)
     return dict(id=PROGRAM, kind=TASK, title=TITLE, object='Held avocado carton',
                 arms=['Right front', 'Right rear', 'Left rear'],
                 description='Plan all eight corner contacts. Review a single contact with the closed, empty left-rear gripper.',
-                plan_available=bool(source), live_available=not live_blocker,
+                plan_available=bool(live), live_available=not live_blocker,
                 plan_blocker=plan_blocker, live_blocker=live_blocker,
                 demo_available=(REFERENCE / 'hardware_0p1/proof.json').is_file(),
                 grasp_run=source.name if source else None, held_drawing_run=repeat.name if repeat else None,
@@ -162,14 +153,12 @@ def run(args, progress, result):
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
         if args.mode == 'live' and not TOOL_PROFILE.is_file():
             raise ValueError(TOOL_BLOCKER)
-        if 'held_drawing_run' in options:
-            repeat, source, _ = current_repeat(args.runs)
-            if repeat.name != options['held_drawing_run']:
-                raise ValueError('The latest held endpoint changed. Refresh the Library and confirm the current grasp.')
+        repeat, source, _ = held_drawing_reference(args.runs)
+        if 'held_drawing_run' in options and (repeat is None or repeat.name != options['held_drawing_run']):
+            raise ValueError('The drawing reference changed. Refresh the Library and confirm the current grip again.')
+        if repeat is not None:
             plan_args += ['--repeat-from', repeat]
             result['held_drawing_run'] = repeat.name
-        else:
-            source, _ = current_grasp(args.runs)
         result['grasp_run'] = source.name
         with ThreadPoolExecutor(max_workers=2) as pool:
             observation = pool.submit(observe, out)
@@ -225,6 +214,8 @@ def run(args, progress, result):
 
     if (plan.get('executable') is not True or not result['qualified']
             or plan['grasp_binding']['run_id'] != source.name
+            or plan['grasp_binding'].get('repeat_from_run_id') != (repeat.name if repeat is not None else None)
+            or plan['grasp_binding'].get('snapshot_sha256') != sha(snapshot_path)
             or plan.get('model_identity') != snapshot.get('model_identity')
             or plan.get('speed_percent') != status['settings']['speed_percent']):
         raise ValueError(plan.get('reason') or 'A checked and currently bound first-corner plan is required for Motion Review.')

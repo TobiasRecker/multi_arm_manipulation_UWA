@@ -33,7 +33,7 @@ def _vector(value, size=3):
     return array
 
 
-def read_recipe(path):
+def read_recipe(path, *, physical=False):
     recipe = json.loads(Path(path).read_bytes())
     if recipe['schema_version'] != 1 or recipe['worker'] != drawing.WORKER:
         raise ValueError('Unsupported carton-corner recipe or working arm')
@@ -43,8 +43,9 @@ def read_recipe(path):
     if not all('_y_max_' in corner for corner in order[:4]):
         raise ValueError('The left-side corners must precede the far-side corners')
     probe = recipe['probe']
-    bounds = {'clearance_m': .005, 'maximum_travel_m': .008, 'maximum_depth_m': .003,
-              'maximum_step_m': .0005, 'maximum_speed_m_s': .005}
+    bounds = {'clearance_m': .027 if physical else .005,
+              'maximum_travel_m': .03 if physical else .008,
+              'maximum_depth_m': .003, 'maximum_step_m': .0005, 'maximum_speed_m_s': .005}
     for name, cap in bounds.items():
         if not 0 < probe[name] <= cap:
             raise ValueError(f'{name} exceeds the corner pilot profile')
@@ -146,9 +147,11 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
         output / 'model', drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml'),
         HERE / 'config/hardware_inventory.yaml')
     identity = model_identity(problem)
+    observed = None
     if snapshot is not None:
         data = json.loads(snapshot.read_bytes())
-        if data.get('snapshot', data).get('model_identity') != identity:
+        observed = data.get('snapshot', data)
+        if observed.get('model_identity') != identity:
             raise ValueError('Snapshot and local cell model differ')
     obstacles = drawing.right_table_mount_obstacles(problem.original_description)
     problem.description = drawing.append_obstacle_boxes(problem.description, obstacles, inertial=False)
@@ -173,18 +176,34 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                         hi=np.max(s['vertices'], axis=0).tolist()) for s in shapes]
     held = drawing.build_held_fcl_model(problem, shapes, obstacles, output / 'held', physical=True)
     bound = drawing.load_bound_held_run(
-        lift, problem, snapshot_file=snapshot, repeat_from=repeat, dimensions=dims) if lift else None
+        lift, problem, snapshot_file=snapshot, repeat_from=repeat, dimensions=dims,
+        allow_repeat_replan=True) if lift else None
     if bound:
-        start = bound['start_q']
+        start = dict(bound['start_q'])
+        if observed is not None:
+            from prepare_carton_drawing_1to1_review import extract_live_positions
+
+            # The shared loader may snap a reusable drawing start to the
+            # archived entry. Corners are freshly planned from measured joints.
+            start.update(extract_live_positions({'snapshot': observed}))
         center = bound['T_world_held_corner'].copy()
         center[:3, 3] += center[:3, :3] @ (dims / 2)
-        offsets = (bound['grasp_offsets'] if repeat else
-                   {arm: np.linalg.solve(center, problem.chains[arm].forward(start))
-                    for arm in drawing.HOLDERS})
-        if repeat:
-            center = problem.chains[drawing.HOLDERS[0]].forward(start) @ np.linalg.inv(offsets[drawing.HOLDERS[0]])
+        offsets = bound['grasp_offsets']
+        if offsets is None:
+            lift_record = drawing.load_bound_held_run(lift, problem) if observed is not None else bound
+            if lift_record['metadata'] != bound['metadata']:
+                raise ValueError('The held-carton lift evidence changed during start binding.')
+            offsets = {arm: np.linalg.solve(center, problem.chains[arm].forward(lift_record['start_q']))
+                       for arm in drawing.HOLDERS}
+        if observed is not None:
+            center = drawing.measured_repeat_pose(problem, start, offsets)
         jaws = bound['nominal_jaws']
-        binding = bound['metadata']
+        binding = dict(bound['metadata'])
+        if observed is not None:
+            corner = center.copy()
+            corner[:3, 3] -= center[:3, :3] @ (dims / 2)
+            binding.update(snapshot_sha256=drawing.sha256_file(snapshot), corner_start='measured_four_arm',
+                           T_world_held_corner=corner.tolist())
     else:
         start = archived['approach_y_max']['start']
         offsets = {arm: np.asarray(raw) for arm, raw in proof['grasp_offsets'].items()}

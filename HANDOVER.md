@@ -1,5 +1,32 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Kartonpilot nach manueller Rückbewegung, 07.12.2026
+
+- Die bei Review `6ad480dd` fehlende Übernahme des inaktiven Gelenkreglers
+  links hinten ist im isolierten N100-Mock bestätigt. 0 rad gemessene
+  Gelenkänderung bei der Reaktivierung, danach erfolgreicher Dreiarmwechsel.
+- Der Bediener bestätigte den unveränderten Griff und die leeren linken
+  Greifer. Im Folgeabgleich lieferte links vorne wieder RTDE-Gelenkdaten.
+  Der für links hinten ausdrücklich freigegebene Treiberneustart stellte
+  dessen RTDE-Daten wieder her. Beide rechten Datenquellen und die
+  External-Control-Verbindung links hinten fehlen für die neue Motion
+  Review. Alle vier Fahrziele sind inaktiv.
+  [Arbeits- und Prüfstand](../../work/carton-sync-resume-20261207.md)
+
+## Eckkontakt mit bestätigtem Kartongriff, 07.12.2026
+
+- **Touch eight corners of held carton** übernimmt **Carton is still held**
+  aus Zeichen- und Synchronisationsprogramm. Die jüngste abgeschlossene
+  Griff- oder Zeichenreferenz wird mit der aktuellen Vierarmstellung
+  fürs Eckprogramm gebunden. Die Library bestätigt den geschlossenen,
+  leeren Arbeitsgreifer separat für **Review first corner**.
+- N100 verwendet nach Nutzerfreigabe `review.G6ssQZmZ`. Der Stand bietet
+  ein separates Eckprofil mit 33⅓ % und die foto- und bahngebundene
+  Kontaktfreigabe. Der frühere Einstieg ist als Rückrollziel hinterlegt.
+- Der physische Pilot verwendet ein eigenes Profil mit 30 mm Suchweg und
+  frühestmöglichem Kontakt bei 27 mm. Vermessene Greiferspitze und Ecke
+  stehen aus. [Suchweg und N100-Freigabe](../../work/carton-corner-search-review-20261207.md)
+
 ## Lokale Kartonbahnkorrektur bei +4,4 mm Länge, 04.12.2026
 
 - Der Offline-Vergleich fand Modellkollisionen in `present_y_min` und

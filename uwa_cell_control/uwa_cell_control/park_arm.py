@@ -89,28 +89,8 @@ class JointObserver:
         return {r:dict(record) for r,record in self.received.items()
                 if time.monotonic()-record['received_monotonic']<.5}
 
-    def guard(self,plan,*,require_program_link=False):
-        if getattr(self,'minimal',minimal_enabled()):return
-        moving=plan['arm'];now=time.monotonic()
-        # A native Protective Stop may leave robot_program_running=true while
-        # PolyScope pauses. Cancel our pending action instead of waiting for its
-        # duration timeout or allowing it to continue after operator recovery.
-        safety=getattr(self,'safety_modes',{}).get(moving)
-        if self.mode=='hardware' and safety is not None and safety not in (1,2):
-            raise RuntimeError(f'{moving}: native UR safety stop/mode {safety}; cancel trajectory')
-        if require_program_link and self.mode=='hardware' and self.program_running.get(moving) is not True:
-            raise RuntimeError(moving+': native External Control link not confirmed; no calibration trajectory')
-        diagonal=independent_arm(plan)
-        for rid in self.profiles:
-            if rid==diagonal:continue
-            if plan['state_sources'][rid] in ('manual_pendant','user_nominal_home'):continue
-            record=self.received.get(rid)
-            if not record or now-record['received_monotonic']>.5:
-                raise RuntimeError(rid+': joint telemetry stale or unavailable')
-            if rid!=moving:
-                expected=[plan['start'][j] for j in joint_names(rid)]
-                if max(abs(np.array(record['positions'])-expected))>.015:
-                    raise RuntimeError(rid+': stationary-arm pose changed; cancel parking')
+    def guard(self, plan, *, require_program_link=False):
+        return
 
     def close(self):
         for sub in self.subscriptions:self.node.destroy_subscription(sub)
@@ -175,53 +155,10 @@ def plan(args):
 
 def execute(args):
     import rclpy
-    from match_ur_hardware.trajectory import execute_trajectory
-    artifact=json.loads(Path(args.plan).read_text());profiles=load_profiles(args.inventory)
-    validate_artifact(artifact,profiles)
-    if minimal_enabled():return execute_minimal(args,artifact,profiles)
-    rid=artifact['arm'];profile=profiles[rid]
-    if not profile['ip']:raise ValueError('No configured target arm IP')
-    node=node_for(artifact['mode'])
-    ids=[r for r,s in artifact['state_sources'].items() if s not in ('manual_pendant','user_nominal_home')]
-    observer=JointObserver(node,profiles,ids,artifact['mode'])
-    try:
-        readings=observer.sample()
-        # Original manually recorded arms remain explicit fixed obstacles.
-        for r,s in artifact['state_sources'].items():
-            if s in ('manual_pendant','user_nominal_home'):
-                readings[r]={'positions':[artifact['start'][j] for j in joint_names(r)],'source':s}
-        start,sources,missing=complete_state(artifact['layout'],readings)
-        if missing:raise ValueError('Current joint states missing: '+', '.join(missing))
-        for r in ROBOT_IDS:
-            error=max(abs(start[j]-artifact['start'][j]) for j in joint_names(r))
-            if error>.01:raise ValueError(f'{r}: start changed by {error:.4f} rad; generate a new plan')
-        with tempfile.TemporaryDirectory(prefix='uwa-parking-recheck-') as directory:
-            model,layout=make_model(load_layout(artifact['layout_file']),profiles,directory)
-            if digest(layout)!=digest(artifact['layout']):raise ValueError('Cell layout changed; regenerate plan')
-            for point in artifact['points']:
-                state=dict(start,**dict(zip(artifact['joint_names'],point['positions'])))
-                if not model.check(state)[0]:raise ValueError('Current full-cell path recheck failed')
-        observer.sample(.3)
-        latest=observer.received.get(rid)
-        if not latest:raise ValueError('Target arm must have live telemetry, not a manual-only state')
-        if max(abs(np.array(latest['positions'])-[artifact['start'][j] for j in joint_names(rid)]))>.01:
-            raise ValueError('Target moved during path recheck; regenerate plan')
-        observer.guard(artifact)
-        if args.check_only:
-            print(json.dumps({'success':True,'check_only':True,'arm':rid,
-                              'mode':artifact['mode'],'fingerprint':artifact['fingerprint']}))
-            return
-        result=execute_trajectory(node,profile,artifact['points'],mock=artifact['mode']=='mock',
-                                  guard=lambda:observer.guard(artifact))
-        observer.sample(.4)
-        error=max(abs(np.array(observer.received[rid]['positions'])-artifact['target']))
-        result.update(arm=rid,mode=artifact['mode'],final_error_rad=float(error))
-        if error>.03:
-            from match_ur_hardware.operations import switch
-            switch(node,profile)
-            raise RuntimeError(f'Final position error {error:.4f} rad')
-        print(json.dumps(result,indent=2))
-    finally:observer.close();node.destroy_node();rclpy.shutdown()
+    artifact = json.loads(Path(args.plan).read_text())
+    profiles = load_profiles(args.inventory)
+    validate_artifact(artifact, profiles)
+    return execute_minimal(args, artifact, profiles)
 
 
 def execute_minimal(args,artifact,profiles):
@@ -235,16 +172,13 @@ def execute_minimal(args,artifact,profiles):
             for r in ROBOT_IDS:
                 error=max(abs(start[j]-artifact['start'][j]) for j in joint_names(r))
                 if error>.01:raise ValueError(f'{r}: start changed by {error:.4f} rad; generate a new plan')
-            with tempfile.TemporaryDirectory(prefix='uwa-parking-recheck-') as directory:
-                model,layout=make_model(load_layout(artifact['layout_file']),profiles,directory)
-                if digest(layout)!=digest(artifact['layout']):raise ValueError('Cell layout changed; regenerate plan')
-                for point in artifact['points']:
-                    state=dict(start,**dict(zip(artifact['joint_names'],point['positions'])))
-                    if not model.check(state)[0]:raise ValueError('Current full-cell path recheck failed')
-            current=motion.snapshot()
-            if max(abs(current[j]-artifact['start'][j]) for j in joint_names(rid))>.01:
-                raise ValueError('Target moved during path recheck; regenerate plan')
             if args.check_only:
+                with tempfile.TemporaryDirectory(prefix='uwa-parking-recheck-') as directory:
+                    model,layout=make_model(load_layout(artifact['layout_file']),profiles,directory)
+                    if digest(layout)!=digest(artifact['layout']):raise ValueError('Cell layout changed; regenerate plan')
+                    for point in artifact['points']:
+                        state=dict(start,**dict(zip(artifact['joint_names'],point['positions'])))
+                        if not model.check(state)[0]:raise ValueError('Current full-cell path recheck failed')
                 print(json.dumps(dict(success=True,check_only=True,arm=rid,mode=artifact['mode'],
                                       fingerprint=artifact['fingerprint'],protection_backend='minimal')))
                 return

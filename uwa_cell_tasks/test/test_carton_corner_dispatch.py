@@ -15,12 +15,12 @@ from run_carton_drawing_continuation import latest_cell_run
 from uwa_cell_motion.common import joint_names
 
 
-def pilot(monkeypatch):
+def pilot(monkeypatch, *, travel_m=.0005, clearance_m=None, lateral_drift=0., step_m=.0005):
     names = {arm: joint_names(arm) for arm in ('left_front', *execution.ARMS)}
     worker = execution.WORKER
     joint = names[worker][0]
     start = {key: 0. for keys in names.values() for key in keys}
-    before, stop = dict(start, **{joint: .001}), dict(start, **{joint: .0015})
+    before = dict(start, **{joint: .001})
 
     def group(phase, left, right):
         points = [dict(time=t, positions=[positions[key] for key in names[worker]],
@@ -35,6 +35,7 @@ def pilot(monkeypatch):
         def forward(self, state):
             pose = np.eye(4)
             pose[0, 3] = state[joint]
+            pose[1, 3] = max(0., state[joint] - before[joint]) * lateral_drift
             return pose
 
     envelope = SimpleNamespace(check_trajectory=lambda *args: None)
@@ -42,9 +43,21 @@ def pilot(monkeypatch):
     monkeypatch.setattr(execution, 'MotionEnvelope', lambda *args: envelope)
     monkeypatch.setattr(execution, 'Chain', lambda *args: LinearChain())
     monkeypatch.setattr(execution, 'model_identity', lambda problem: 'native-model')
-    probe = dict(kind='probe', corner_id='x_max_y_max_z_max', axis_world=[1, 0, 0], corner_bounds_mm=[4.],
-                 steps=[dict(forward=group('probe', before, stop), reverse=group('reverse', stop, before),
-                             distance_m=.0005)])
+    probe = dict(kind='probe', corner_id='x_max_y_max_z_max', axis_world=[1, 0, 0], corner_bounds_mm=[], steps=[])
+    previous, lower = before, 0.
+    for upper in np.linspace(0., travel_m, round(travel_m / step_m) + 1)[1:]:
+        upper = float(upper)
+        reached = dict(before, **{joint: before[joint] + upper})
+        forward, reverse = group('probe', previous, reached), group('reverse', reached, previous)
+        bound = 4. if clearance_m is None or upper >= clearance_m - 1e-6 else None
+        if clearance_m is not None:
+            for stroke in (forward, reverse):
+                stroke['qualification'].update(first_possible_contact_m=clearance_m,
+                                               minimum_axial_travel_m=lower, maximum_axial_travel_m=upper,
+                                               possible_contact_bound_mm=bound)
+        probe['steps'].append(dict(forward=forward, reverse=reverse, distance_m=upper))
+        probe['corner_bounds_mm'].append(bound)
+        previous, lower = reached, upper
     plan = dict(schema_version=1, kind=execution.TASK, scope='first', executable=True, success=True,
                 start=start, end=start, model_identity='native-model', grasp_binding=dict(run_id='a' * 32),
                 tool_profile=dict(kind='closed_gripper', tool0_point_m=[0, 0, .14], corners={probe['corner_id']: {}}),
@@ -52,6 +65,13 @@ def pilot(monkeypatch):
                 proof=dict(upright_return=True, corner_ids=[probe['corner_id']]),
                 sequence=[dict(kind='motion', group=group('approach', start, before)), probe,
                           dict(kind='motion', group=group('return', before, start))])
+    if clearance_m is not None:
+        plan.update(recipe_sha256='a' * 64, probe_settings=dict(clearance_m=clearance_m,
+                    maximum_travel_m=travel_m, maximum_depth_m=.003, maximum_step_m=step_m,
+                    maximum_speed_m_s=.005, threshold_n=4.))
+        plan['tool_profile']['sha256'] = 'b' * 64
+        plan['grasp_binding'].update(corner_start='measured_four_arm', snapshot_sha256='c' * 64)
+        probe.update(first_possible_contact_m=clearance_m, feature_pre_world_m=[before[joint], 0., .14])
     return plan, SimpleNamespace(names=names, original_description='')
 
 
@@ -82,6 +102,86 @@ def test_corner_execution_rejects_changed_branch_or_preview_only(monkeypatch, ch
         execution.validated_pilot(plan, model)
 
 
+@pytest.mark.parametrize('travel_m, clearance_m', [(.030, .027), (.011, .008)])
+def test_extended_probe_binds_travel_and_preserves_the_checked_reverse(monkeypatch, travel_m, clearance_m):
+    plan, model = pilot(monkeypatch, travel_m=travel_m, clearance_m=clearance_m)
+    _, probe, _, nominal, _ = execution.validated_pilot(plan, model)
+    steps = probe['steps']
+    assert len(steps) == round(travel_m / .0005)
+    assert steps[-1]['distance_m'] == travel_m
+    assert len(nominal) == 2 * len(steps) + 2
+    first_hit_index = round(clearance_m / .0005) - 1
+    assert probe['corner_bounds_mm'][:first_hit_index] == [None] * first_hit_index
+    assert probe['corner_bounds_mm'][first_hit_index] == 4.
+    assert nominal[len(steps) + 1] == steps[-1]['reverse']
+
+
+def test_extended_probe_uses_the_frozen_feed_limit(monkeypatch):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027)
+    plan['probe_settings']['maximum_speed_m_s'] = .004
+    limits = []
+
+    def envelope(*args):
+        limits.append(args[-1])
+        return SimpleNamespace(check_trajectory=lambda *args: None)
+
+    monkeypatch.setattr(execution, 'MotionEnvelope', envelope)
+    execution.validated_pilot(plan, model)
+    assert limits == [.004]
+
+
+@pytest.mark.parametrize('changed, reason', [
+    ('settings_absent', 'frozen probe settings'),
+    ('snapshot_absent', 'four-arm start provenance'),
+    ('earlier_clearance', 'clearance and depth limits'),
+    ('larger_depth', 'fixed travel'),
+    ('faster_feed', 'fixed travel'),
+    ('changed_permitted_stage', 'bind the first possible contact'),
+    ('early_contact', 'outside the reviewed contact stage'),
+    ('missing_reverse_span', 'axial qualification'),
+    ('wrong_preposition', 'feature preposition'),
+    ('changed_hit_bound', 'displayed corner bound'),
+])
+def test_extended_probe_rejects_unqualified_metadata_before_review(monkeypatch, changed, reason):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027)
+    probe = plan['sequence'][1]
+    if changed == 'settings_absent':
+        del plan['probe_settings']
+    elif changed == 'snapshot_absent':
+        del plan['grasp_binding']['snapshot_sha256']
+    elif changed == 'earlier_clearance':
+        plan['probe_settings']['clearance_m'] = probe['first_possible_contact_m'] = .026
+    elif changed == 'larger_depth':
+        plan['probe_settings']['maximum_depth_m'] = .004
+    elif changed == 'faster_feed':
+        plan['probe_settings']['maximum_speed_m_s'] = .006
+    elif changed == 'changed_permitted_stage':
+        probe['steps'][-1]['reverse']['qualification']['first_possible_contact_m'] = .001
+    elif changed == 'early_contact':
+        probe['steps'][0]['forward']['qualification']['possible_contact_bound_mm'] = 4.
+        probe['corner_bounds_mm'][0] = 4.
+    elif changed == 'missing_reverse_span':
+        del probe['steps'][-1]['reverse']['qualification']['maximum_axial_travel_m']
+    elif changed == 'wrong_preposition':
+        probe['feature_pre_world_m'][1] = .001
+    else:
+        probe['corner_bounds_mm'][-1] = 3.
+    with pytest.raises(ValueError, match=reason):
+        execution.validated_pilot(plan, model)
+
+
+def test_extended_probe_rejects_cumulative_drift_despite_individually_close_steps(monkeypatch):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027, lateral_drift=.003)
+    with pytest.raises(ValueError, match='drifts from the common probe start'):
+        execution.validated_pilot(plan, model)
+
+
+def test_extended_probe_rejects_too_many_smaller_steps_before_review(monkeypatch):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.027, step_m=.00025)
+    with pytest.raises(ValueError, match='Too many increments'):
+        execution.validated_pilot(plan, model)
+
+
 def test_corner_possible_dispatch_invalidates_previous_grasp(tmp_path):
     grasp = tmp_path / ('a' * 32)
     corner = tmp_path / ('b' * 32)
@@ -108,3 +208,103 @@ def test_archive_proof_survives_interrupted_extra_search(tmp_path, monkeypatch):
     assert result['qualified']
     assert result['artifacts']['corner_proof'] == 'corners/plan.json'
     assert 'interrupted' in message
+
+
+@pytest.mark.parametrize('mode, explicit', [('plan', False), ('plan', True), ('live', False)])
+def test_bound_corner_runner_uses_the_shared_completed_reference(tmp_path, monkeypatch, mode, explicit):
+    source, repeat = (tmp_path / name for name in ('a' * 32, 'b' * 32))
+    snapshot = dict(model_identity='test-model', arms={})
+    status = dict(area_released=True, settings=dict(speed_scope='task', speed_percent=100 / 3))
+    profile = tmp_path / 'tool.json'
+    profile.write_text('{}')
+    request = dict(held_carton_confirmed=True, left_grippers_empty=True)
+    if explicit:
+        request['held_drawing_run'] = repeat.name
+    if mode == 'live':
+        request['worker_gripper_closed'] = True
+    request_path = tmp_path / 'request.json'
+    request_path.write_text(json.dumps(request))
+
+    monkeypatch.setattr(library, 'TOOL_PROFILE', profile)
+    monkeypatch.setattr(library, 'held_drawing_reference', lambda _: (repeat, source, {}))
+    monkeypatch.setattr(library, 'selected_runtime', lambda: 'current-runtime')
+    monkeypatch.setattr(library, 'observe', lambda _: (snapshot, {}))
+    monkeypatch.setattr(library, 'task_status', lambda _: status)
+    monkeypatch.setattr(library, 'offline_tool', lambda *args: args)
+    stages = []
+
+    def plan_corners(command, *_):
+        assert command[command.index('--bind-held-run') + 1] == source
+        assert command[command.index('--repeat-from') + 1] == repeat
+        observed = command[command.index('--snapshot-file') + 1]
+        assert json.loads(observed.read_bytes()) == snapshot
+        assert ('--tool-profile' in command) == ('--scope' in command) == (mode == 'live')
+        package = command[command.index('--output') + 1]
+        package.mkdir()
+        library.write(package / 'plan.json', dict(
+            success=True, executable=(mode == 'live'), model_identity=snapshot['model_identity'],
+            speed_percent=100 / 3, proof=dict(corner_ids=['upper']), sequence=[],
+            grasp_binding=dict(run_id=source.name, repeat_from_run_id=repeat.name,
+                               snapshot_sha256=library.sha(observed)),
+        ))
+
+    def stage(progress, result, bound_source, actual_settings, plan_path):
+        assert bound_source == source and actual_settings == status and plan_path.is_file()
+        stages.append(plan_path)
+        return dict(probe=dict(outcome='contact_confirmed'))
+
+    monkeypatch.setattr(library, 'logged_command', plan_corners)
+    monkeypatch.setattr(library, 'stage_and_run', stage)
+    args = SimpleNamespace(mode=mode, request=request_path, runs=tmp_path)
+    result = {}
+    library.run(args, library.Progress(tmp_path), result)
+    assert result['grasp_run'] == source.name and result['held_drawing_run'] == repeat.name
+    assert bool(stages) == (mode == 'live')
+    advertised = library.catalog(tmp_path, True)
+    assert advertised['grasp_run'] == source.name and advertised['held_drawing_run'] == repeat.name
+
+
+@pytest.mark.parametrize('repeat_available', [True, False])
+def test_corner_runner_rejects_stale_explicit_reference_before_observing(tmp_path, monkeypatch, repeat_available):
+    source, repeat = (tmp_path / name for name in ('a' * 32, 'b' * 32))
+    request = tmp_path / 'request.json'
+    request.write_text(json.dumps(dict(
+        held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run='c' * 32)))
+    monkeypatch.setattr(library, 'held_drawing_reference',
+                        lambda _: (repeat if repeat_available else None, source, {}))
+    monkeypatch.setattr(library, 'selected_runtime', lambda: 'current-runtime')
+    monkeypatch.setattr(library, 'observe', lambda _: pytest.fail('Must not observe a stale request'))
+    args = SimpleNamespace(mode='plan', request=request, runs=tmp_path)
+    with pytest.raises(ValueError, match='drawing reference changed'):
+        library.run(args, library.Progress(tmp_path), {})
+
+
+def test_live_corner_runner_rejects_a_different_snapshot_binding(tmp_path, monkeypatch):
+    source = tmp_path / ('a' * 32)
+    request = tmp_path / 'request.json'
+    request.write_text(json.dumps(dict(
+        held_carton_confirmed=True, left_grippers_empty=True, worker_gripper_closed=True)))
+    snapshot = dict(model_identity='test-model', arms={})
+    profile = tmp_path / 'tool.json'
+    profile.write_text('{}')
+    monkeypatch.setattr(library, 'TOOL_PROFILE', profile)
+    monkeypatch.setattr(library, 'held_drawing_reference', lambda _: (None, source, {}))
+    monkeypatch.setattr(library, 'selected_runtime', lambda: 'current-runtime')
+    monkeypatch.setattr(library, 'observe', lambda _: (snapshot, {}))
+    monkeypatch.setattr(library, 'task_status',
+                        lambda _: dict(area_released=True, settings=dict(speed_scope='task', speed_percent=100 / 3)))
+
+    def mismatched_plan(*args, **kwargs):
+        package = tmp_path / 'corners'
+        package.mkdir()
+        library.write(package / 'plan.json', dict(
+            success=True, executable=True, model_identity=snapshot['model_identity'], speed_percent=100 / 3,
+            proof=dict(corner_ids=['upper']), sequence=[],
+            grasp_binding=dict(run_id=source.name, snapshot_sha256='different-observation'),
+        ))
+
+    monkeypatch.setattr(library, 'logged_command', mismatched_plan)
+    monkeypatch.setattr(library, 'stage_and_run', lambda *args: pytest.fail('Snapshot mismatch must precede review'))
+    args = SimpleNamespace(mode='live', request=request, runs=tmp_path)
+    with pytest.raises(ValueError, match='currently bound'):
+        library.run(args, library.Progress(tmp_path), {})

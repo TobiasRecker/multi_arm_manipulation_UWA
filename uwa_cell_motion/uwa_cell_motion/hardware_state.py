@@ -11,7 +11,10 @@ import numpy as np
 from .common import ROBOT_IDS,sha
 
 
-from .native_stop import require_domain,dashboard_stop
+def require_domain(mode):
+    expected = {'hardware': '66', 'mock': '67'}.get(mode)
+    if expected is None or os.environ.get('ROS_DOMAIN_ID') != expected or os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST':
+        raise RuntimeError('Hardware motion requires explicit mode/domain: hardware66 or mock67, LOCALHOST')
 
 
 def signature(problem,mode):

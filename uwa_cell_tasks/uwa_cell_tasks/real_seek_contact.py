@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
+from numbers import Real
 from pathlib import Path
 import time
 
@@ -14,6 +15,12 @@ if __package__:
     from .carton_weighing import sample_arm
 else:
     from corner_carton_weighing import sample_arm
+
+
+DEFAULT_TRAVEL_M = .008
+MAX_TRAVEL_M = .030
+MAX_STEP_M = .0005
+MAX_STEPS = 60
 
 
 @dataclass(frozen=True)
@@ -176,27 +183,35 @@ class ProbeStep:
     distance_m: float
 
 
-def _validate_steps(steps):
+def _validate_steps(steps, max_travel_m):
+    if (not isinstance(max_travel_m, Real) or isinstance(max_travel_m, bool)
+            or not math.isfinite(max_travel_m) or not 0 < max_travel_m <= MAX_TRAVEL_M):
+        raise ValueError('The approved probe travel must be greater than 0 mm and at most 30 mm')
+    max_steps = min(MAX_STEPS, math.ceil(max_travel_m / MAX_STEP_M))
+    if not steps or len(steps) > max_steps:
+        raise ValueError(f'A probe must contain one to {max_steps} checked increments')
     previous = 0.
-    if not steps or len(steps) > 16:
-        raise ValueError('A probe must contain one to sixteen checked increments')
     for step in steps:
-        if (step.forward is None or step.reverse is None or not math.isfinite(step.distance_m)
-                or step.distance_m > .008 + 1e-10 or not 0 < step.distance_m - previous <= .0005 + 1e-10):
-            raise ValueError('Probe increments must advance by at most 0.5 mm over at most 8 mm')
-        previous = step.distance_m
+        distance = step.distance_m
+        if (step.forward is None or step.reverse is None or not isinstance(distance, Real)
+                or isinstance(distance, bool) or not math.isfinite(distance)
+                or distance > max_travel_m + 1e-10 or not 0 < distance - previous <= MAX_STEP_M + 1e-10):
+            raise ValueError(f'Probe increments must advance by at most 0.5 mm within the approved {max_travel_m * 1000:g} mm')
+        previous = distance
 
 
-def run_checked_probe(steps, *, send, check_start, force, contact_position, trace=None):
+def run_checked_probe(steps, *, send, check_start, force, contact_position, trace=None,
+                      max_travel_m=DEFAULT_TRAVEL_M):
     """Follow a checked prefix, observe at rest, then follow only its checked reverse.
 
     `check_start` raises unless the command matches fresh measured state.
     `send` waits for the command's successful controller result or raises.
     `contact_position(last_free_m, first_trigger_m)` returns geometry evidence
     with a boolean `within_tolerance` derived using the measured handoff.
+    `max_travel_m` is the maximum travel of the approved plan.
     """
     steps = tuple(steps)
-    _validate_steps(steps)
+    _validate_steps(steps, max_travel_m)
     report = dict(outcome='measurement_unavailable', distance_m=0., retracted=False,
                   at_preposition=False, trace=[])
 

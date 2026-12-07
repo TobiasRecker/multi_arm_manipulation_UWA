@@ -34,8 +34,8 @@ GUIDANCE = {
     'command_outcome_unknown': 'No command acknowledgement. Check the Teach Pendant.',
     'command_rejected': 'Dashboard rejected the command. Check the Teach Pendant.',
     'transition_timeout': 'The requested state was not confirmed. Check the Teach Pendant.',
-    'ros_driver_missing': 'Start the local ROS driver in UWA Arms.',
-    'ros_driver_start_failed': 'The ROS driver did not start. Check UWA Arms or the driver log.',
+    'ros_driver_missing': 'Start the local ROS driver using Start + ROS or Restart ROS driver.',
+    'ros_driver_start_failed': 'The ROS driver did not start. Check the driver log.',
     'ros_not_connected': 'Check the ROS driver and External Control settings.',
     'play_not_confirmed': 'Check ros.urp and the External Control node at the Teach Pendant.',
     'load_rejected': 'Check ros.urp and its installation at the Teach Pendant.',
@@ -489,8 +489,8 @@ class Window(QtWidgets.QWidget):
                 self.driver_arm.addItem(name, rid)
             self.driver_arm.setCurrentIndex(-1)
             self.driver_arm.currentIndexChanged.connect(self.controls)
-            self.driver_restart = QtWidgets.QPushButton('Restart ROS driver…')
-            self.driver_restart.setToolTip('Restart the selected arm’s ROS driver on the N100.')
+            self.driver_restart = QtWidgets.QPushButton('Restart ROS driver')
+            self.driver_restart.setToolTip('Restart the selected arm’s ROS driver on the N100 (causes no arm motion).')
             self.driver_restart.clicked.connect(self.confirm_driver_restart)
             driver_row.addWidget(self.driver_arm, 1)
             driver_row.addWidget(self.driver_restart)
@@ -592,25 +592,14 @@ class Window(QtWidgets.QWidget):
         if self.mode in ACTIONS or self.protection.pending:
             self.show_library_feedback('RESTART WAITING · Finish the current robot power or stop/resume action.')
             return
-        review = self.review
-        if review and (review.revoking or review.next_action or
-                       (review.current and review.current[0] not in ('status', 'export')) or
-                       (review.status or {}).get('pending')):
-            self.show_library_feedback('RESTART WAITING · Finish the current Motion Review.')
-            return
         try:
-            self.library_runs.mkdir(parents=True, exist_ok=True)
-            with (self.library_runs / '.run.lock').open('a') as lease:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.restart_port = self.library_url.port() if self.library_url else 0
-                self.show_library_feedback('RESTARTING · Closing the local window and program library…')
-                self.exiting = True
-                if self.close():
-                    QtCore.QCoreApplication.quit()
-                else:
-                    self.restart_port = None
-        except BlockingIOError:
-            self.show_library_feedback('RESTART WAITING · Finish the current Program Library run.')
+            self.restart_port = self.library_url.port() if self.library_url else 0
+            self.show_library_feedback('RESTARTING · Closing the local window and program library…')
+            self.exiting = True
+            if self.close():
+                QtCore.QCoreApplication.quit()
+            else:
+                self.restart_port = None
         except OSError as error:
             self.show_library_feedback(f'RESTART FAILED · {error}')
 
@@ -629,40 +618,7 @@ class Window(QtWidgets.QWidget):
         arm = self.driver_arm.currentData()
         if self.mode is not None or arm not in LABELS:
             return
-        dialog = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning,
-                                       'Restart ROS driver', f'Restart the {LABELS[arm]} ROS driver?', parent=self)
-        dialog.setInformativeText('This interrupts robot control for that arm. Finish active motion and '
-                                  'make sure any load is independently supported before restarting.')
-        cancel = dialog.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
-        restart = dialog.addButton('Restart driver', QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
-        dialog.setDefaultButton(cancel)
-        dialog.setEscapeButton(cancel)
-        self.refresh_timer.stop()
-        try:
-            dialog.exec()
-            if dialog.clickedButton() != restart:
-                return
-            if (self.review.status or {}).get('pending'):
-                self.feedback.setText('RESTART WAITING · Finish the current Motion Review.')
-                self.have_result = True
-                return
-            if hasattr(self, 'library_runs'):
-                try:
-                    self.library_runs.mkdir(parents=True, exist_ok=True)
-                    with (self.library_runs / '.run.lock').open('a') as lease:
-                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        self.driver_restart_lease = os.dup(lease.fileno())
-                except BlockingIOError:
-                    self.feedback.setText('RESTART WAITING · Finish the current Program Library run.')
-                    self.have_result = True
-                    return
-                except OSError as error:
-                    self.feedback.setText(f'RESTART FAILED · {error}')
-                    self.have_result = True
-                    return
-            self.launch('restart-driver', arm)
-        finally:
-            self.refresh_timer.start()
+        self.launch('restart-driver', arm)
 
     def confirm_controller_shutdown(self):
         if self.mock or self.mode is not None:
@@ -783,7 +739,7 @@ class Window(QtWidgets.QWidget):
                 self.have_result = True
                 if self.mode == 'restart-driver':
                     target = LABELS[self.action_arm]
-                    message = (f'RESTART DONE · {target} · Fresh joint positions confirmed.'
+                    message = (f'RESTART DONE · {target}.'
                                if packet['success'] else
                                f'RESTART INCOMPLETE · {target} · Check the driver message above.')
                 elif not packet['success']:

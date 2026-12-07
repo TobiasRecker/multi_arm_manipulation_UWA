@@ -156,13 +156,13 @@ def sha(value):
 
 
 def guard_signature(cfg):
-    keys=('rate_hz','state_timeout_s','heartbeat_timeout_s','stop_latency_s','braking_acceleration_rad_s2',
-          'velocity_limit_rad_s','model_margin_m','reset_hysteresis_m','standstill_velocity_rad_s',
-          'standstill_window_s','sphere_spacing_m')
-    bounds={k:cfg[k] for k in keys}
+    keys=('rate_hz','state_timeout_s','stop_latency_s','braking_acceleration_rad_s2',
+          'velocity_limit_rad_s','model_margin_m','sphere_spacing_m')
+    bounds={k:cfg[k] for k in keys if k in cfg}
     if 'arm_velocity_limits_rad_s' in cfg:bounds['arm_velocity_limits_rad_s']=dict(cfg['arm_velocity_limits_rad_s'])
-    for name in ('stopping_reserve_model','stopping_reserve_policy','joint_velocity_limits_rad_s','command_velocity_limit_rad_s',
-                 'measured_joint_speed_tolerance_ratio'):
+    for name in ('heartbeat_timeout_s','reset_hysteresis_m','standstill_velocity_rad_s','standstill_window_s',
+                 'stopping_reserve_model','stopping_reserve_policy','joint_velocity_limits_rad_s',
+                 'command_velocity_limit_rad_s','measured_joint_speed_tolerance_ratio'):
         if name in cfg:bounds[name]=cfg[name]
     return sha(json.dumps(dict(interlock_protocol=6 if 'stopping_reserve_model' in cfg else 5,check_timebase='steady_wall',
         tool_standstill_velocity_rule='operating_cap_and_tight_position_span',

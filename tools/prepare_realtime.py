@@ -93,7 +93,7 @@ def record(args):
                 value=dict(names=list(msg.name),positions=list(msg.position),velocities=list(msg.velocity),
                     source_stamp_s=msg.header.stamp.sec+msg.header.stamp.nanosec/1e9)
             stream.write(json.dumps(dict(topic=topic,receive_monotonic_s=now,value=value))+'\n')
-        for label,topic in [('guard','collision_guard/decision'),('supervisor','collision_supervisor/status')]:
+        for label,topic in [('status','protection/status'),('state','protection/state')]:
             node.create_subscription(String,root+'/'+topic,lambda m,k=label:callback(k,m),10)
         node.create_subscription(JointState,root+'/joint_states',lambda m:callback('joints',m),qos_profile_sensor_data)
         end=time.monotonic()+args.seconds

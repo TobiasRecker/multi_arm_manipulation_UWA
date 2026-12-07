@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "program_id": "carton-corners-contact-v1",
+  "worker": "left_rear",
+  "corner_order": [
+    "x_max_y_max_z_max", "x_min_y_max_z_max", "x_min_y_max_z_min", "x_max_y_max_z_min",
+    "x_max_y_min_z_min", "x_min_y_min_z_min", "x_min_y_min_z_max", "x_max_y_min_z_max"
+  ],
+  "corner_tolerance_m": 0.01,
+  "probe": {
+    "clearance_m": 0.027,
+    "maximum_travel_m": 0.03,
+    "maximum_depth_m": 0.003,
+    "maximum_step_m": 0.0005,
+    "maximum_speed_m_s": 0.005,
+    "threshold_n": 4.0
+  }
+}

@@ -358,7 +358,9 @@ function drawingConfirmationKey(program) {
   if (program?.kind === "carton_sync_grasp") {
     return `sync:${program.held_drawing_run ?? program.grasp_run ?? program.id}`;
   }
-  return program?.held_drawing_run;
+  if (program?.kind === "carton_corner_contact") {
+    return `corners:${program.held_drawing_run ?? program.grasp_run ?? program.id}`;
+  }
 }
 
 const homeArms = ["left_front", "left_rear", "right_front", "right_rear"];
@@ -526,15 +528,9 @@ function actions(program) {
   const corners = program.kind === "carton_corner_contact";
   const synchronizedGrasp = program.kind === "carton_sync_grasp";
   if (drawing || corners || synchronizedGrasp) {
-    if (drawing || synchronizedGrasp) {
-      const reference = program.held_drawing_run ?? program.grasp_run;
-      if (reference) section.append(element("p", "", `${drawing ? "Drawing" : "Held-carton"} reference ${reference.slice(0, 8)}.`));
-      section.append(element("p", "", "Confirm that both right grippers currently hold the carton at the saved grip points. You can confirm again after placing the carton back in the same position and orientation."));
-    } else if (program.held_drawing_run) {
-      section.append(element("p", "", `Drawing run ${program.held_drawing_run.slice(0, 8)} ended with the carton held upright. Confirm that both right grippers still hold it in the same grasp.`));
-    } else if (program.grasp_run) {
-      section.append(element("p", "", `Matched grasp record ${program.grasp_run.slice(0, 8)}. The actual start is checked from the N100.`));
-    }
+    const reference = program.held_drawing_run ?? program.grasp_run;
+    if (reference) section.append(element("p", "", `${drawing ? "Drawing" : "Held-carton"} reference ${reference.slice(0, 8)}.`));
+    section.append(element("p", "", "Confirm that both right grippers currently hold the carton at the saved grip points. You can confirm again after placing the carton back in the same position and orientation."));
     const confirmationKey = drawingConfirmationKey(program);
     if (confirmationKey) {
       const confirm = element("button", "button secondary", "Carton is still held");
@@ -542,7 +538,7 @@ function actions(program) {
       confirm.id = "confirm-held-drawing";
       confirm.addEventListener("click", () => {
         state.heldDrawingConfirmation = state.heldDrawingConfirmation === confirmationKey ? null : confirmationKey;
-        if (drawing || synchronizedGrasp) state.actionError = "";
+        state.actionError = "";
         updateActions();
       });
       section.append(confirm);
@@ -555,9 +551,7 @@ function actions(program) {
       if (corners) checkbox.addEventListener("change", updateActions);
       label.append(checkbox, document.createTextNode(synchronizedGrasp
         ? " Both left grippers are empty and Left rear is open."
-        : drawing || program.held_drawing_run
-        ? " Both left grippers are empty."
-        : " Both right arms have held the carton continuously since the grasp. Both left grippers are empty."));
+        : " Both left grippers are empty."));
       section.append(label);
     }
     if (corners && program.live_available) {
@@ -1167,13 +1161,11 @@ function updateActions() {
       button.disabled = false;
       continue;
     }
-    const confirmationNeeded = program.kind === "carton_corner_contact" &&
-      program.held_drawing_run && button.dataset.mode !== "demo" && !repeatConfirmed;
     const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode !== "demo" && (
-      document.querySelector("#held-carton-confirmed")?.checked !== true ||
+      !repeatConfirmed || document.querySelector("#held-carton-confirmed")?.checked !== true ||
       (button.dataset.mode === "live" && document.querySelector("#corner-gripper-closed")?.checked !== true)
     );
-    button.disabled = blocked || confirmationNeeded || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
+    button.disabled = blocked || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
   }
   const feedback = document.querySelector("#action-feedback");
   if (feedback) {
@@ -1343,6 +1335,7 @@ async function poll() {
 
 async function start(program, mode) {
   const heldStart = confirmedCartonStart(program, mode);
+  const cornerStart = program.kind === "carton_corner_contact" && mode !== "demo";
   const synchronizedPilot = program.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode);
   const busy = state.pending || state.run?.state === "running";
   if (busy || (!heldStart && !program[`${mode}_available`])) {
@@ -1358,20 +1351,19 @@ async function start(program, mode) {
   try {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
-    const corners = program.kind === "carton_corner_contact";
-    if (heldStart || (corners && mode !== "demo")) {
-      if ((heldStart || program.held_drawing_run) && state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
-        throw new Error(heldStart ? "Confirm the current carton grip above." : "Confirm that the carton is still held above.");
+    if (heldStart || cornerStart) {
+      if (state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
+        throw new Error("Confirm the current carton grip above.");
       }
       const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
       if (!confirmed) {
         throw new Error(synchronizedPilot ? "Confirm that the left grippers are empty and Left rear is open above."
-          : heldStart ? "Confirm that both left grippers are empty above." : "Confirm the held carton and empty left grippers above.");
+          : "Confirm that both left grippers are empty above.");
       }
       payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
       if (synchronizedPilot) payload.options.left_rear_open = true;
       if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
-      if (corners && mode === "live") {
+      if (cornerStart && mode === "live") {
         if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
           throw new Error("Confirm that the left-rear gripper is closed and empty.");
         }
@@ -1383,7 +1375,7 @@ async function start(program, mode) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
-    if (heldStart) state.heldDrawingConfirmation = null;
+    if (heldStart || cornerStart) state.heldDrawingConfirmation = null;
     state.connectionError = "";
     updateStatus();
     poll();

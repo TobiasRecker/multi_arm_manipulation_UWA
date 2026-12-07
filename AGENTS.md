@@ -96,6 +96,14 @@
   Kraftauswertung ist auf die konkrete Aufgabe begrenzt. Für den realen
   Greifer und die konkrete Kontaktecke gemessene Geometrie binden.
   [Bedienung und Profile](docs/carton_corner_contact.md)
+- Nutzerentscheidung 07.12.2026: Die Eckaufgabe übernimmt **Carton is still
+  held** und die jüngste abgeschlossene Griff- oder Zeichenreferenz wie
+  Zeichnen und Synchronisation. Bestätigten aktuellen Griff mit den
+  frischen Vierarm-Istwinkeln binden und den Einzelkontakt separat freigeben.
+- Nutzerwunsch 07.12.2026: Den physischen Suchweg auf bis zu 30 mm
+  auslegen. Die nachgewiesene Strecke hinter der frühestmöglichen
+  Kontaktstelle im Modell auf 3 mm begrenzen. Kraftdaten nach jedem
+  geprüften Teilstück auswerten.
 
 ## Objektbezogene Mehrarm-Bahnplanung, Nutzerauftrag 03.12.2026
 

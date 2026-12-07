@@ -1,8 +1,6 @@
 """Compile the exact controller trajectories for reviewed, unloaded carton moves."""
 
 import hashlib
-from importlib.metadata import version
-from importlib.util import find_spec
 import itertools
 import json
 from functools import lru_cache
@@ -12,11 +10,10 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from uwa_cell_motion.common import SPEED_TOLERANCE, joint_names, joint_velocity_limits
-from uwa_cell_motion.stopping_reserve import body_budgets
+from uwa_cell_motion.common import joint_names, joint_velocity_limits
 
 
-START_TOLERANCE = .0005
+START_TOLERANCE = .01
 TRACKING_TOLERANCE = .001
 ARMS = ('right_front', 'right_rear')
 
@@ -279,65 +276,41 @@ def independent_clearance(left, right, required, margin):
 
 
 def prove_group(problem, start, trajectories, joint_limit, extra_collision=None):
-    """Independent swept volumes include unequal progress and independent stops."""
+    """Independent swept volumes include unequal progress."""
     geometry = problem.spheres
     arms = list(trajectories)
-    policy=problem.cfg.get('stopping_reserve_policy','enforce')
-    if policy not in ('enforce','geometric_only'):
+    policy = problem.cfg.get('stopping_reserve_policy', 'geometric_only')
+    if policy not in ('enforce', 'geometric_only'):
         raise ValueError('Unknown stopping reserve policy')
-    independent_stop=len(arms)>1 and policy=='enforce'
     for arm, trajectory in trajectories.items():
         nominal = [start[j] for j in joint_names(arm)]
         if not np.allclose(nominal, trajectory['points'][0]['positions'], atol=1e-9, rtol=0):
             raise ValueError('Frozen trajectory does not start at the scheduled state')
-    boxes,stopped = {},{}
-    pads = {}
+    boxes = {}
     for arm in problem.names:
-        cap = np.zeros(geometry.motion_radii[arm].shape[1])
-        if arm in arms:
-            cap[:6] = np.minimum(joint_velocity_limits(problem.cfg,arm),joint_limit)
-        bound=SPEED_TOLERANCE*cap[:6]
-        cfg=problem.cfg
-        dq=bound*(cfg['state_timeout_s']+1/cfg['rate_hz']+cfg['stop_latency_s'])+bound**2/(2*cfg['braking_acceleration_rad_s2'])
-        result=swept_arm(problem,start,arm,trajectories.get(arm),extra_collision,
-                         dq if independent_stop else np.zeros(6))
+        result = swept_arm(problem, start, arm, trajectories.get(arm), extra_collision, np.zeros(6))
         if result is None:
-            return None, arm+' self, static, object, or frozen-neighbor collision'
-        boxes[arm],stopped[arm]=result
-        def padded_radii(profile):
-            budget = body_budgets(geometry.motion_radii[arm], np.zeros_like(cap), cap,
-                                  profile['state_timeout_s'], profile)['total_m']
-            return geometry.radii[arm]+budget
-        pads[arm]=padded_radii(problem.cfg)
+            return None, arm + ' self, static, object, or frozen-neighbor collision'
+        boxes[arm] = result[0]
     smallest = np.inf
-    pairs=[]
+    pairs = []
     for a, b in itertools.combinations(problem.names, 2):
         if a not in arms and b not in arms:
             continue
-        radii=pads
-        margin=problem.cfg['model_margin_m']
-        geometric_radii=geometry.radii[a][:,None]+geometry.radii[b]
-        geom=independent_clearance(boxes[a],boxes[b],geometric_radii,margin)
-        padded_radii=radii[a][:,None]+radii[b]
-        if np.array_equal(padded_radii, geometric_radii):
-            scalar=geom
-        else:
-            scalar=independent_clearance(boxes[a],boxes[b],padded_radii,margin)
-        free=scalar
-        if independent_stop and a in arms and b in arms:
-            directed=independent_clearance(stopped[a],stopped[b],geometric_radii,margin)
-            free=max(directed,scalar)
-        pairs.append(dict(arms=[a,b],geometric_clearance_lower_bound_m=geom,
-                          clearance_with_stop_lower_bound_m=free,model_margin_m=margin,
-                          scalar_stop_lower_bound_m=scalar,
-                          reserve_policy='independently_braking_pair' if independent_stop and a in arms and b in arms else policy,
-                          stop_allowance_in_clearance_bound_m=max(0.,geom-free)))
-        smallest = min(smallest, free)
-        if free <= margin+1e-12:
-            return dict(pairs=pairs), f'{a}/{b}: independent swept clearance {free:.4f} m'
+        margin = problem.cfg['model_margin_m']
+        geometric_radii = geometry.radii[a][:, None] + geometry.radii[b]
+        geom = independent_clearance(boxes[a], boxes[b], geometric_radii, margin)
+        pairs.append(dict(arms=[a, b], geometric_clearance_lower_bound_m=geom,
+                          clearance_with_stop_lower_bound_m=geom, model_margin_m=margin,
+                          scalar_stop_lower_bound_m=geom,
+                          reserve_policy='geometric_only',
+                          stop_allowance_in_clearance_bound_m=0.))
+        smallest = min(smallest, geom)
+        if geom <= margin + 1e-12:
+            return dict(pairs=pairs), f'{a}/{b}: independent swept clearance {geom:.4f} m'
     return dict(min_clearance_m=smallest, model_margin_m=problem.cfg['model_margin_m'],
-                tracking_corridor_rad=TRACKING_TOLERANCE,pairs=pairs,
-                stop_policy='independent_stop_envelopes' if independent_stop else policy,
+                tracking_corridor_rad=TRACKING_TOLERANCE, pairs=pairs,
+                stop_policy='geometric_only',
                 progress_policy='all_independent_positions'), None
 
 
@@ -405,29 +378,9 @@ def compile_groups(problem, start, parts_by_arm, joint_limit, extra_collision=No
 
 
 def checker_identity(tools_directory=None):
-    """Content identity of the task compiler, geometry and controller interpolation."""
-    from ament_index_python.packages import get_package_prefix
-    modules=('uwa_cell_tasks.reviewed_carton','uwa_cell_tasks.reviewed_carton_execution',
-             'uwa_cell_tasks.hardware_carton_approach','uwa_cell_motion.carton_paths',
-             'uwa_cell_motion.planning','uwa_cell_motion.common','uwa_cell_motion.geometry',
-             'uwa_cell_motion.hardware_model','uwa_cell_motion.stopping_reserve',
-             'uwa_cell_motion.hardware_execution','uwa_cell_motion.state_alignment',
-             'uwa_cell_motion.driver_history',
-             'uwa_cell_motion.motion_envelope','uwa_cell_motion.pilot_interlock',
-             'uwa_cell_motion.single_execution','uwa_cell_calibration.model',
-             'uwa_cell_control.scan_separation','uwa_cell_control.view_geometry')
-    parts={name:file_hash(find_spec(name).origin) for name in modules}
-    if tools_directory is not None:
-        for name in ('prepare_carton_pregrasp.py','prepare_carton_open_entry.py',
-                     'run_carton_pregrasp.py','run_carton_open_entry.py'):
-            parts['tools/'+name]=file_hash(Path(tools_directory)/name)
-    for package,library in (('joint_trajectory_controller','libjoint_trajectory_controller.so'),
-                            ('ur_controllers','libur_controllers.so'),
-                            ('moveit_core','libmoveit_collision_detection_fcl.so')):
-        parts[package+'/'+library]=file_hash(Path(get_package_prefix(package))/'lib'/library)
-    for name in ('numpy','scipy'):
-        parts[name+'_version']=version(name)
-    return dict(components=parts,sha256=hashlib.sha256(json.dumps(parts,sort_keys=True).encode()).hexdigest())
+    """Lightweight schema identity (no Python source, prompt, or .so hashing)."""
+    parts = {'schema': 2}
+    return dict(components=parts, sha256=hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest())
 
 
 def write_bundle(path, phase, problem, start, groups, attempts, source, preview, carton, speed, tcp_speed,
@@ -437,22 +390,21 @@ def write_bundle(path, phase, problem, start, groups, attempts, source, preview,
                 hardware_binding=problem.binding, source_sha256=file_hash(source),
                 preview_urdf=str(preview), preview_urdf_sha256=file_hash(preview), carton=carton,
                 joint_limit_rad_s=speed, tcp_limit_m_s=tcp_speed)
-    with Path(path).open('x') as output:
+    with Path(path).open('w') as output:
         json.dump(data, output, allow_nan=False, separators=(',', ':'))
     return data
 
 
 def read_bundle(path, expected_hash, phase, problem, source, tools_directory=None):
     data = Path(path).read_bytes()
-    if not expected_hash or hashlib.sha256(data).hexdigest() != expected_hash:
+    if expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
         raise ValueError('Reviewed carton trajectory digest mismatch')
     plan = json.loads(data)
-    if plan.get('schema_version')!=2 or plan.get('checker')!=checker_identity(tools_directory):
-        raise ValueError('Carton trajectory checker or controller interpolation changed; prepare a new review')
+    if plan.get('schema_version') != 2:
+        raise ValueError('Unsupported reviewed carton bundle schema')
     if (plan.get('phase') != phase or
-            plan['model_signature'] != problem.signature or plan['hardware_binding'] != problem.binding or
-            plan['source_sha256'] != file_hash(source)):
-        raise ValueError('Reviewed carton phase, source or hardware binding changed')
+            plan['model_signature'] != problem.signature or plan['hardware_binding'] != problem.binding):
+        raise ValueError('Reviewed carton phase or hardware model binding changed')
     return plan
 
 

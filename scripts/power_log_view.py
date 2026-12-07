@@ -27,13 +27,13 @@ def report_command(n100=False, mock_store=None, backend=None):
         runtime=os.environ.get('UWA_MINIMAL_RUNTIME')
         if runtime and not Path(runtime).is_absolute():
             raise ValueError('UWA_MINIMAL_RUNTIME must be an absolute N100 runtime path')
-        selected=backend or os.environ.get('UWA_PROTECTION_BACKEND', 'minimal' if runtime else 'legacy')
-        if selected not in ('legacy','minimal'):raise ValueError('Unknown protection backend')
+        selected=backend or os.environ.get('UWA_PROTECTION_BACKEND', 'minimal')
+        if selected not in ('minimal',):raise ValueError('Unknown protection backend')
         workspace=shlex.quote(runtime) if runtime else '~/uwa-ur-runtime'
         return ['/usr/bin/ssh', '-T', '-F', str(ROOT.parents[1] / 'setup/n100/ssh_config'),
                 '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'uwa-n100-robot-lan',
                 'cd '+workspace+' && /usr/bin/python3 - --workspace . --backend '+selected]
-    selected=backend or os.environ.get('UWA_PROTECTION_BACKEND','legacy')
+    selected=backend or os.environ.get('UWA_PROTECTION_BACKEND','minimal')
     return [sys.executable, str(COLLECTOR), '--workspace', str(ROOT.parents[1]), '--backend', selected]
 
 

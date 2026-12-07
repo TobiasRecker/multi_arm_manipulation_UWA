@@ -31,7 +31,7 @@ def stop_for_standby(arm, *, dashboard=Dashboard, timeout=18):
             state.playback_program not in (arm.program, PurePosixPath(arm.program).name)
         ):
             raise Blocked('program_in_use', 'Another program is running or paused.')
-        if state.mode not in ('POWER_OFF', 'IDLE', 'RUNNING'):
+        if state.mode not in ('POWER_OFF', 'IDLE', 'RUNNING', 'POWER_ON', 'BACKDRIVE', 'CONFIRM_SAFETY'):
             raise Blocked('robot_mode_blocked', f'Robot is in {state.mode}.')
 
     def issue(dash, command, expected):
@@ -113,16 +113,11 @@ def driver_service(unit):
 
 
 def restart_driver(arm):
-    from uwa_cell_tasks.minimal_snapshot import observe
-
     unit = driver_unit(arm)
     report = {'arm': arm.id, 'unit': unit, 'commands': []}
     try:
         before = driver_service(unit)
-        if before.get('ActiveState') != 'active' or not before.get('InvocationID'):
-            return dict(report, code='driver_restart_failed',
-                        detail='ROS driver service is inactive. Use Start + ROS to start it.')
-        command = ['systemctl', '--user', 'try-restart', unit]
+        command = ['systemctl', '--user', 'restart', unit]
         report['commands'].append(command)
         subprocess.run(command, capture_output=True, text=True, timeout=45, check=True)
         after = driver_service(unit)
@@ -131,18 +126,16 @@ def restart_driver(arm):
         return dict(report, code='driver_restart_failed',
                     detail='N100 driver restart unconfirmed. ' + (detail or str(error)))
     if (after.get('ActiveState') != 'active' or not after.get('InvocationID')
-            or before['InvocationID'] == after['InvocationID']):
+            or before.get('InvocationID') == after['InvocationID']):
         return dict(report, code='driver_restart_failed',
                     detail='N100 did not confirm a new active driver instance.')
     report['invocation_id'] = after['InvocationID']
     try:
-        observe(arm=arm.id, received_after=time.monotonic())
-    except (RuntimeError, ValueError) as error:
-        return dict(report, code='driver_restart_no_rtde',
-                    detail=f'Driver restarted. Joint position check failed: {error}')
-    except TimeoutError:
-        return dict(report, code='driver_restart_no_rtde',
-                    detail='Driver restarted, but no fresh RTDE joint positions arrived.')
+        from uwa_cell_tasks.minimal_snapshot import observe
+        observe(arm=arm.id, received_after=time.monotonic(), timeout=3.)
+    except Exception as error:
+        return dict(report, code='driver_restarted',
+                    detail=f'N100 driver restarted (live RTDE readback unconfirmed: {error or "timeout"}).')
     return dict(report, code='driver_restarted',
                 detail='N100 driver restarted and fresh RTDE joint positions confirmed.')
 

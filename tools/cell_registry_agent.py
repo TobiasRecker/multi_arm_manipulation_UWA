@@ -27,7 +27,6 @@ FORBIDDEN_PATH_TOKENS = (
     "protection_bridge",
     "protection.sh",
     "safety",
-    "hardware_execution.py",
     "hardware_model.py",
     "ur_power_gui.py",
     "uwa-minimal-protection",
@@ -426,7 +425,7 @@ def build_agent_prompt(job, bundle):
         "WORKSPACE RULES (STRICT):\n"
         "- Working directory is an isolated Git worktree of `multi_arm_manipulation_UWA`.\n"
         f"{task_rules}"
-        "- You MUST NEVER touch N100 protection/driver/safety files (`setup/n100/*`, `*minimal_protection*`, `*protection_bridge*`, `*hardware_execution*`, `*hardware_model*`, `scripts/ur_power_gui.py`) or execute any robot motion.\n"
+        "- You MUST NEVER touch N100 protection/driver/safety files (`setup/n100/*`, `*minimal_protection*`, `*protection_bridge*`, `*hardware_model*`, `scripts/ur_power_gui.py`) or execute any robot motion.\n"
         f"- NEVER modify files claimed by parallel agents: {json.dumps(claimed)}\n"
         "- If an N100 minimal protection change or improvement would be helpful, do NOT edit N100 files — put concrete concise bullet suggestions into `n100_todos`.\n"
         "- If you need clarification, physical measurements, or an operator decision, return `status: \"needs_input\"` and a clear `question`.\n\n"

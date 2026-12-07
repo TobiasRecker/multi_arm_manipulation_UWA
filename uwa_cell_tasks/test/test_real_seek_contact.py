@@ -82,9 +82,13 @@ def test_force_failure_preserves_raw_window(monkeypatch, problem):
         assert 'RTDE capture timeout' in events[-1]['errors']['right_rear']
 
 
+def checked_steps(count, increment=.0005):
+    return tuple(probe.ProbeStep((index - 1, index), (index, index - 1), index * increment)
+                 for index in range(1, count + 1))
+
+
 class MeasuredProbe:
-    steps = tuple(probe.ProbeStep((index - 1, index), (index, index - 1), index * .0005)
-                  for index in range(1, 4))
+    steps = checked_steps(3)
 
     def __init__(self, decisions, *, within=True, controller_error=None, measured_error=None):
         self.decisions = iter(decisions)
@@ -117,9 +121,10 @@ class MeasuredProbe:
     def contact_position(self, lower, upper):
         return {'within_tolerance': self.within, 'interval_m': [lower, upper]}
 
-    def run(self):
+    def run(self, **settings):
         return probe.run_checked_probe(self.steps, send=self.send, check_start=self.check_start,
-                                       force=self, contact_position=self.contact_position, trace=self.events.append)
+                                       force=self, contact_position=self.contact_position, trace=self.events.append,
+                                       **settings)
 
 
 @pytest.mark.parametrize(('decisions', 'within', 'outcome'), [
@@ -145,6 +150,33 @@ def test_exhausting_travel_has_no_hit_and_retracts_all_steps():
     assert result['outcome'] == 'travel_exhausted'
     assert result['retracted']
     assert execution.motions == [(0, 1), (1, 2), (2, 3), (3, 2), (2, 1), (1, 0)]
+
+
+def test_approved_30_mm_travel_retracts_all_sixty_checked_steps():
+    execution = MeasuredProbe(['continue'] * 60)
+    execution.steps = checked_steps(60)
+    result = execution.run(max_travel_m=.03)
+    assert result['outcome'] == 'travel_exhausted' and result['distance_m'] == pytest.approx(.03)
+    assert result['retracted'] and execution.state == 0
+    assert execution.motions == ([step.forward for step in execution.steps]
+                                 + [step.reverse for step in reversed(execution.steps)])
+
+
+@pytest.mark.parametrize(('steps', 'settings', 'reason'), [
+    (checked_steps(17), {}, 'one to 16'),
+    (checked_steps(61, .0004), {'max_travel_m': .03}, 'one to 60'),
+    (checked_steps(60), {'max_travel_m': .0299}, 'approved 29.9 mm'),
+    (checked_steps(3, 0.), {'max_travel_m': .03}, 'must advance'),
+    (checked_steps(3, float('nan')), {'max_travel_m': .03}, 'must advance'),
+    (checked_steps(3), {'max_travel_m': .0301}, 'at most 30 mm'),
+    (checked_steps(3), {'max_travel_m': float('inf')}, 'at most 30 mm'),
+])
+def test_rejects_unapproved_long_probe_before_execution(steps, settings, reason):
+    execution = MeasuredProbe([])
+    execution.steps = steps
+    with pytest.raises(ValueError, match=reason):
+        execution.run(**settings)
+    assert not execution.motions and not execution.events
 
 
 @pytest.mark.parametrize(('controller_error', 'measured_error', 'expected', 'outcome'), [

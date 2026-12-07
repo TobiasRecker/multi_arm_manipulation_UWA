@@ -26,6 +26,8 @@ from carton_corner_geometry import (
 ROOT = HERE.parents[1]
 DEFAULT_REFERENCE = ROOT / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
 DEFAULT_RECIPE = HERE / 'config/carton_programs/carton-corners-v1.json'
+DEFAULT_PHYSICAL_RECIPE = HERE / 'config/carton_programs/carton-corners-contact-v1.json'
+AXIAL_NUMERICAL_TOLERANCE_M = 1e-6
 NAMES = tuple(joint for arm in drawing.ROBOT_IDS for joint in drawing.joint_names(arm))
 WORKER_NAMES = tuple(drawing.joint_names(drawing.WORKER))
 
@@ -148,15 +150,16 @@ class CornerPlanner:
             self._allow_tip(False)
         return bound
 
-    def audit(self, label, start, samples, approach=None, permitted_after=None, feature_line=None):
+    def audit(self, label, start, samples, approach=None, permitted_after=None, feature_line=None, axial_endpoints=None):
         scene, teacher = self.scene, self.teacher
         minimum_gap, maximum_closure, maximum_angle = math.inf, 0., 0.
         contact_bounds = []
+        axial_minimum, axial_maximum = math.inf, -math.inf
         maximum_feature_deviation = 0.
         stationary_feature = (feature_line is not None
                               and np.linalg.norm(feature_line[1] - feature_line[0]) < 1e-10)
         state = dict(start)
-        for q in samples:
+        for index, q in enumerate(samples):
             state.update(zip(NAMES, q))
             pose = self.object_pose(state)
             if feature_line is not None:
@@ -171,7 +174,14 @@ class CornerPlanner:
             if approach is not None and permitted_after is not None:
                 fk = self.worker_chain.forward(state)
                 point = fk[:3, :3] @ self.tool_point + fk[:3, 3]
-                allowed = (approach.pre - point) @ approach.outward >= permitted_after
+                axial = float((approach.pre - point) @ approach.outward)
+                axial_minimum = min(axial_minimum, axial)
+                axial_maximum = max(axial_maximum, axial)
+                if axial_endpoints is not None and index in (0, len(samples) - 1):
+                    expected = axial_endpoints[0 if index == 0 else 1]
+                    if abs(axial - expected) > AXIAL_NUMERICAL_TOLERANCE_M:
+                        raise ValueError(f'{label}: controller rest endpoint differs from the checked axial target')
+                allowed = axial >= permitted_after
             contact_bound = self.check(state, approach, intersect_allowed=allowed)
             if allowed:
                 contact_bounds.append(contact_bound)
@@ -187,13 +197,23 @@ class CornerPlanner:
         self.audit_samples += len(samples)
         if maximum_closure > .0001 or maximum_angle > .001:
             raise ValueError(f'{label}: held grasp closure exceeds the existing Cartesian bounds')
+        if axial_endpoints is not None:
+            lower, upper = sorted(axial_endpoints)
+            tolerance = AXIAL_NUMERICAL_TOLERANCE_M
+            if (not math.isfinite(axial_minimum) or not math.isfinite(axial_maximum)
+                    or abs(axial_minimum - lower) > tolerance or abs(axial_maximum - upper) > tolerance):
+                raise ValueError(f'{label}: controller feature leaves or misses the checked axial interval')
         return dict(checked_samples=len(samples), minimum_neighbor_gap_m=minimum_gap,
                     closure_error_m=maximum_closure, closure_error_rad=maximum_angle,
                     possible_contact_bound_mm=1000 * max(contact_bounds) if contact_bounds else None,
                     **(dict(connector='cartesian_feature_line', feature_line_deviation_m=maximum_feature_deviation)
-                       if feature_line is not None else {}))
+                       if feature_line is not None else {}),
+                    **(dict(first_possible_contact_m=self.probe['clearance_m'],
+                             minimum_axial_travel_m=axial_minimum, maximum_axial_travel_m=axial_maximum)
+                       if axial_endpoints is not None else {}))
 
-    def group(self, name, states, *, approach=None, permitted_after=None, search=False, feature_line=None):
+    def group(self, name, states, *, approach=None, permitted_after=None, search=False, feature_line=None,
+              axial_endpoints=None):
         start, end = states[0], states[-1]
         record, _ = drawing.qualify_controller_phase(
             self.teacher, name, states, start, envelope=self.scene.envelope, audit=False)
@@ -221,7 +241,7 @@ class CornerPlanner:
             self.probe_envelope.check_trajectory(drawing.WORKER, record['trajectories'][drawing.WORKER]['points'])
         times, values = drawing.phase_controller_arrays(record, NAMES)
         samples = drawing.interpolated_samples(times, values)
-        evidence = self.audit(name, start, samples, approach, permitted_after, feature_line)
+        evidence = self.audit(name, start, samples, approach, permitted_after, feature_line, axial_endpoints)
         arms = [arm for arm in drawing.ROBOT_IDS if any(
             abs(point['positions'][i] - start[joint]) > 1e-10
             for point in record['trajectories'][arm]['points']
@@ -242,6 +262,7 @@ class CornerPlanner:
             if measurement is None:
                 return []
             corner = np.asarray(measurement['centered_carton_m'])
+            # Position uncertainty radii bound the error along any unit search axis.
             uncertainty = measurement['uncertainty_m'] + self.scene.tool['tool_uncertainty_m']
             available = min(self.probe['maximum_depth_m'],
                             self.probe['maximum_travel_m'] - self.probe['clearance_m'])
@@ -478,17 +499,21 @@ class CornerPlanner:
             target = point_for_tool(approach.rotation, position, self.tool_point)
             states.append(self.worker_ik(target, states[-1]))
             label = f'{corner_id}_{i:02d}'
+            axial = (float(distances[i - 1]), float(distance)) if self.physical else None
             forward = self.group('probe_' + label, states[-2:], approach=approach,
-                                 permitted_after=clearance - 1e-6, search=True)
+                                 permitted_after=clearance - AXIAL_NUMERICAL_TOLERANCE_M,
+                                 search=True, axial_endpoints=axial)
             reverse = self.group('reverse_' + label, states[-2:][::-1], approach=approach,
-                                 permitted_after=clearance - 1e-6, search=True)
+                                 permitted_after=clearance - AXIAL_NUMERICAL_TOLERANCE_M,
+                                 search=True, axial_endpoints=None if axial is None else axial[::-1])
             steps.append(dict(forward=forward, reverse=reverse, distance_m=float(distance)))
             bounds.append(forward['qualification']['possible_contact_bound_mm'])
         if not any(bound is not None for bound in bounds):
             raise ValueError('The checked probe does not reach a qualifying corner interval')
         probe = dict(kind='probe', corner_id=corner_id, axis_world=(-approach.outward).tolist(),
                      steps=steps, corner_bounds_mm=bounds, corner_carton_m=approach.corner.tolist(),
-                     T_world_carton=approach.pose.tolist(), feature_pre_world_m=approach.pre.tolist())
+                     T_world_carton=approach.pose.tolist(), feature_pre_world_m=approach.pre.tolist(),
+                     first_possible_contact_m=clearance)
         if approach.roll_rad is not None:
             probe['tool_roll_rad'] = approach.roll_rad
         return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
@@ -665,7 +690,7 @@ def preview_model(scene, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--recipe', type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument('--recipe', type=Path, help='Use the default recipe for the selected tool unless overridden')
     parser.add_argument('--reference', type=Path, default=DEFAULT_REFERENCE)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--scope', choices=('all', 'first'), default='all')
@@ -687,7 +712,11 @@ def main():
         parser.error('Supply the qualified route and its SHA-256 together')
     if args.qualified_route and (args.scope != 'all' or args.bind_held_run or args.snapshot_file or args.tool_profile):
         parser.error('A qualified route replay requires the archived virtual eight-corner case')
-    recipe, tool = read_recipe(args.recipe), read_tool(args.tool_profile)
+    tool = read_tool(args.tool_profile)
+    physical = tool['kind'] == 'closed_gripper'
+    if args.recipe is None:
+        args.recipe = DEFAULT_PHYSICAL_RECIPE if physical else DEFAULT_RECIPE
+    recipe = read_recipe(args.recipe, physical=physical)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     scene = build_scene(out, args.reference, tool, args.speed_percent, lift=args.bind_held_run,

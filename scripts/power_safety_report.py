@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Read existing UWA guard, carton workflow and motion review diagnostics."""
+"""Read UWA minimal protection, carton workflow and motion review diagnostics."""
 import argparse
-import ast
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -15,11 +14,8 @@ import sqlite3
 import subprocess
 import time
 
-UNIT = 'uwa-hardware-motion.service'
 MINIMAL_UNIT = 'uwa-minimal-protection.service'
 ARM = re.compile(r'\b(?:left|right)_(?:front|rear)\b')
-LATCH = re.compile(r'(STOP LATCHED|MONITOR WOULD STOP|MONITOR HELD CONDITION|HELD CONDITION):\s*(.*)')
-NATIVE = re.compile(r'NATIVE STOP REQUESTED (\w+):\s*(.*)')
 LOG_ROWS = 600
 FILE_LIMIT = 4 * 1024 * 1024
 
@@ -53,7 +49,7 @@ def event(kind, origin, stamp, reason, arms=(), **extra):
                 arms=sorted(set(arms)), count=1, **extra)
 
 
-def journal_rows(since, end, pattern=None, *, unit=UNIT):
+def journal_rows(since, end, pattern=None, *, unit=MINIMAL_UNIT):
     # Keep a bound even when journalctl takes time searching older entries or
     # a single journal record contains a large traceback.
     command = ['journalctl', '--user', '-u', unit, '--no-pager', '-q', '-o', 'json',
@@ -90,125 +86,8 @@ def journal_rows(since, end, pattern=None, *, unit=UNIT):
     return rows[-LOG_ROWS:], len(rows) > LOG_ROWS
 
 
-def native_reason(text):
-    reason = text.split('; guard_fresh=', 1)[0]
-    measurements = {}
-    if reason.startswith('Blocked interlock: native hardware verification unavailable, age_s='):
-        reason, value = reason.rsplit(', age_s=', 1)
-        measurements['age_s'] = measurement(float(value))
-    elif reason.startswith('Blocked interlock: manager_fresh='):
-        fields = re.findall(r'(manager_fresh|hold_config_verified|held|controller_error|list_age_s|parameter_age_s)='
-                            r'(.*?)(?=, (?:hold_config_verified|held|controller_error|list_age_s|parameter_age_s)=|$)', reason)
-        for k,value in fields:
-            if k.endswith('_s'):
-                measurements[k] = measurement(float(value))
-            else:
-                measurements[k] = {'True':True, 'False':False, 'None':None}.get(value,compact(value))
-        reason = 'Blocked interlock: ' + ', '.join(f'{k}={measurements[k]}' for k in
-                 ('manager_fresh','hold_config_verified','held','controller_error') if k in measurements)
-    if '; guard_fresh=' in text:
-        measurements['guard_fresh'] = text.split('; guard_fresh=', 1)[1].split(';')[0] == 'True'
-    if '; evidence=' in text:
-        try:
-            detail = ast.literal_eval(text.split('; evidence=', 1)[1][:4096])
-            if isinstance(detail, dict):
-                measurements['stationarity'] = measurement(detail)
-        except (ValueError, SyntaxError, RecursionError):
-            pass
-    return reason, measurements
-
-
-def guard_events(rows, issues):
-    events, seen, native = [], set(), {}
-    for row in sorted(rows, key=lambda row: int(row['__REALTIME_TIMESTAMP'])):
-        stamp = int(row['__REALTIME_TIMESTAMP']) / 1e6
-        msg = row.get('MESSAGE')
-        if not isinstance(msg, str):
-            issues.append('Unreadable journal message')
-            continue
-        process = (row.get('_BOOT_ID'), row.get('_SYSTEMD_INVOCATION_ID'), row.get('_PID'))
-        if match := LATCH.search(msg):
-            label, data = match.groups()
-            kind = {'STOP LATCHED': 'Guard latch', 'HELD CONDITION': 'Condition while held',
-                    'MONITOR WOULD STOP': 'Monitor observation',
-                    'MONITOR HELD CONDITION': 'Monitor observation'}[label]
-            try:
-                causes = json.loads(data)
-            except ValueError:
-                issues.append('Malformed latch cause list')
-                continue
-            if not isinstance(causes, list):
-                issues.append('Malformed latch cause list')
-                continue
-            for cause in causes or [dict(reason='Latch cause unavailable')]:
-                if not isinstance(cause,dict) or not isinstance(cause.get('reason'),str):
-                    issues.append('Unavailable latch cause')
-                    continue
-                reason = cause['reason']
-                arms = tuple(sorted(cause.get('arms', [])))
-                # Older services repeated the cumulative latch history when
-                # another arm blocked. A fresh device observation has a new stamp.
-                key = process, kind, arms, reason, cause.get('source_time_s', stamp)
-                if key in seen:
-                    continue
-                seen.add(key)
-                values = measurement({k:v for k,v in cause.items() if k not in ('source_time_s', 'reason', 'arms')})
-                events.append(event(kind, UNIT, stamp, reason, arms, measurements=values))
-        elif match := NATIVE.search(msg):
-            arm, text = match.groups()
-            try:
-                reason, measurements = native_reason(text)
-            except ValueError:
-                reason, measurements = text, {}
-            previous = native.get((process, arm, reason))
-            if previous and 0 <= stamp-previous[0] <= 2:
-                item = previous[1]
-                item.setdefault('first_measurements',item['measurements'])
-                item.update(count=item['count']+1, last_at=utc(stamp), measurements=measurements,
-                            latest_message=compact(text))
-            else:
-                item = event('Native STOP request', UNIT, stamp, reason, [arm],
-                             message=compact(text), measurements=measurements)
-                events.append(item)
-            native[(process, arm, reason)] = stamp, item
-    return events
-
-
-def read_guard(since, end, events):
-    notes = []
-    for pattern in ('STOP LATCHED|MONITOR WOULD STOP|HELD CONDITION', 'NATIVE STOP REQUESTED'):
-        try:
-            try:
-                rows, clipped = journal_rows(since, end, pattern)
-            except (ValueError, subprocess.TimeoutExpired) as exc:
-                # A long search can time out before journalctl flushes even
-                # the newest latch. Preserve the latest incident in that case.
-                recent = max(since, end-3600)
-                if recent == since:
-                    raise
-                notes.append(f'{pattern}: {compact(exc)}. Reading the latest hour')
-                rows, clipped = journal_rows(recent, end, pattern)
-            window_rows = [row for row in rows if since <= int(row['__REALTIME_TIMESTAMP'])/1e6 <= end]
-            events.extend(guard_events(window_rows, notes))
-            if clipped:
-                notes.append(f'{pattern} limited to newest {LOG_ROWS} records')
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
-            notes.append(compact(exc))
-    if notes:
-        return source('Guard journal', 'partial' if events else 'unavailable',
-                      f'{UNIT}: '+'. '.join(dict.fromkeys(notes)))
-    if not events:
-        try:
-            rows, _ = journal_rows(since, end)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
-            return source('Guard journal', 'unavailable', compact(exc))
-        if not rows:
-            return source('Guard journal', 'missing', f'No unit records accessible for {UNIT} in this period')
-    return source('Guard journal', 'ok', f'{UNIT}, guard transitions and native STOP requests')
-
-
 def read_minimal(since,end,events):
-    """Read the existing new-core journal; never query a robot or ROS endpoint."""
+    """Read the minimal protection journal; never query a robot or ROS endpoint."""
     pattern='All-arm software pause requested|Collision data unavailable|Minimal collision protection in'
     try:
         rows,clipped=journal_rows(since,end,pattern,unit=MINIMAL_UNIT)
@@ -219,7 +98,7 @@ def read_minimal(since,end,events):
             if 'All-arm software pause requested:' in text:
                 reason=text.split('All-arm software pause requested:',1)[1].strip()
                 events.append(event('Software pause requested',MINIMAL_UNIT,stamp,reason,
-                    ('left_front','left_rear','right_front','right_rear'),standstill_confirmed=False))
+                    ('left_front','left_rear','right_front','right_rear')))
             elif 'Collision data unavailable' in text:
                 events.append(event('Collision data unavailable',MINIMAL_UNIT,stamp,text))
             elif 'Minimal collision protection in' in text:
@@ -249,36 +128,6 @@ def workflow_failure(record, result, failed_event):
     reason = compact(result.get('error') or record.get('error') or record.get('last_image_error') or record.get('phase'))
     arms = ARM.findall(reason)
     measures = {}
-    evidence = result.get('alignment_evidence') or {}
-    if 'native robot/program is not ready' in reason:
-        records = evidence.get('native_records', {})
-        for arm in arms:
-            native = records.get(arm, {}).get('status')
-            if native:
-                measures.setdefault('native_status', {})[arm] = measurement(native)
-    if reason.startswith('Device epoch changed'):
-        reason = reason.partition(':')[0]
-        clocks = evidence.get('clock_fault_events') or []
-        if clocks:
-            measures['clock_fault_events'] = measurement(clocks[-4:])
-            arms.extend(x['arm'] for x in clocks if x.get('arm'))
-        epochs = {arm:r['epoch'] for arm,r in evidence.get('native_records',{}).items() if 'epoch' in r}
-        if epochs:
-            measures['observed_native_epochs'] = measurement(epochs)
-        if evidence.get('native_epoch_baseline'):
-            measures['native_epoch_baseline'] = measurement(evidence['native_epoch_baseline'])
-        if not clocks:
-            measures['clock_fault_detail'] = 'Not recorded in this result'
-    if 'time-aligned driver cache' in reason:
-        for arm in arms:
-            values = result.get('state_alignment', {}).get(arm, {})
-            for field in ('difference_rad', 'conservative_difference_rad', 'uncertainty_rad'):
-                if values.get(field):
-                    measures['max_'+field] = max(map(abs, values[field]))
-    stop = result.get('stop_result') or {}
-    for key in ('resource_holds_confirmed', 'latches_confirmed', 'standstill_confirmed'):
-        if key in stop:
-            measures[key] = stop[key]
     motion = failed_event.get('native_motion') or {}
     durations = motion.get('observed_motion_s') or {}
     if motion.get('available') and durations:
@@ -400,12 +249,12 @@ def reviews(directory, since, end, covered, runs, events):
                   f'{path}, '+('newest 160 tickets only' if len(rows)>160 else 'read-only'))
 
 
-def build_report(workspace, mock_store=None, hours=24, now=None, backend='legacy'):
+def build_report(workspace, mock_store=None, hours=24, now=None, backend='minimal'):
     end = time.time() if now is None else now
     since = end-hours*3600
     events, sources, covered, runs = [], [], set(), set()
     if mock_store is None:
-        sources.append(read_minimal(since,end,events) if backend=='minimal' else read_guard(since,end,events))
+        sources.append(read_minimal(since,end,events))
         status, covered, runs = workflows(workspace, since, end, events)
         sources.append(status)
     directory = mock_store if mock_store is not None else Path.home()/'.local/state/uwa-motion-review'
@@ -441,11 +290,6 @@ def build_report(workspace, mock_store=None, hours=24, now=None, backend='legacy
     else:
         lines.append('No matching events in the available sources.')
     lines += ['', 'Sources']+[f"{s['name']} · {s['status'].upper()} · {s['detail']}" for s in sources]
-    if any(e['kind']=='Guard latch' for e in events):
-        lines.append('Guard latch counts refer to individual reported causes and arm sets.')
-    if any(e['kind']=='Native STOP request' for e in events):
-        lines += ['', 'Native STOP retries from the same process and arm up to 2 s apart form one episode. '
-                     'A request alone does not confirm a moving arm stopped.']
     # Keep the exported JSON within the GUI transport budget. The full-source
     # occurrence counts are calculated before trimming individual records.
     records, size = [], 0
@@ -471,8 +315,8 @@ def main():
     roots.add_argument('--workspace', type=Path)
     roots.add_argument('--mock-store', type=Path)
     parser.add_argument('--hours',type=float,default=24)
-    parser.add_argument('--backend',choices=('legacy','minimal'),
-                        default=os.environ.get('UWA_PROTECTION_BACKEND','legacy'))
+    parser.add_argument('--backend',choices=('minimal',),
+                        default='minimal')
     args = parser.parse_args()
     if not math.isfinite(args.hours) or not 0 < args.hours <= 168:
         parser.error('--hours must be between 0 (exclusive) and 168')

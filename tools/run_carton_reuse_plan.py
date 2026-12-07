@@ -27,7 +27,6 @@ from uwa_cell_motion.carton_paths import joint_segment, solve_near
 from uwa_cell_motion.common import config, joint_names
 from uwa_cell_motion.geometry import SphereModel, aabb_separated, sphere_aabb
 from uwa_cell_motion.hardware_model import HardwareProblem
-from uwa_cell_motion.pilot_interlock import validate_operating_point
 from uwa_cell_tasks.hardware_carton_approach import open_carton_collision
 from uwa_cell_tasks.hardware_posture import branch_allowed
 from uwa_cell_tasks.hardware_registration import validate_per_arm_binding
@@ -366,7 +365,6 @@ def prepare_reused_high(flow, args, recipe, pregrasp, refs, joint, tcp, rejected
     scope = scene_scope(problem, binding, scene, inputs, checker, joint, tcp, open_meshes)
     object_box = carton_box(poses, scene)
     envelope = speed_envelope(problem, ARMS, joint, tcp)
-    validate_operating_point(problem, 'hardware', envelope)
     qualified_groups = {}
     target_pose = rigid(binding['T_world_object_candidate'])
     for _, ref, nominal, archive in saved_prefixes(candidates, target_pose=target_pose):

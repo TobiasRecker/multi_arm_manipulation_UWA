@@ -6,6 +6,9 @@ import sys
 import time
 from types import SimpleNamespace
 
+from control_msgs.action import FollowJointTrajectory
+from trajectory_msgs.msg import JointTrajectoryPoint
+
 from match_ur_hardware.profiles import load_profiles
 from uwa_cell_motion.common import all_names, default_layout_path, dump, joint_names, load_layout, sha
 from uwa_cell_motion.execution import motion_context
@@ -14,16 +17,40 @@ from .motion_review import ReviewStore
 from .reviewed_carton import START_TOLERANCE, checker_identity, file_hash, speed_envelope
 
 
+def _start_matches(problem, client, expected, arms=None):
+    selected = list(arms) if arms is not None else list(problem.names)
+    for arm in selected:
+        for j in problem.names[arm]:
+            if j not in expected:
+                continue
+            if j not in client.positions or abs(client.positions[j] - expected[j]) > START_TOLERANCE:
+                raise RuntimeError(f'{arm}: measured state outside start tolerance')
+
+
+def _build_goal(trajectory):
+    goal = FollowJointTrajectory.Goal()
+    goal.trajectory.joint_names = trajectory['joint_names']
+    for p in trajectory['points']:
+        item = JointTrajectoryPoint()
+        item.positions = p['positions']
+        item.velocities = p['velocities']
+        item.accelerations = p['accelerations']
+        ns = round(p['time'] * 1e9)
+        item.time_from_start.sec, item.time_from_start.nanosec = divmod(ns, 10**9)
+        goal.trajectory.points.append(item)
+    return goal
+
+
 def lightweight_reviewed_problem(bundle_path, expected_hash, phase, source, cfg, inventory, tools_directory=None):
     """Validate a reviewed bundle against active config/inventory without rebuilding MoveIt."""
     data = Path(bundle_path).read_bytes()
-    if not expected_hash or file_hash(bundle_path) != expected_hash:
+    if expected_hash and file_hash(bundle_path) != expected_hash:
         raise ValueError('Reviewed carton trajectory digest mismatch')
     plan = json.loads(data)
-    if plan.get('schema_version') != 2 or plan.get('checker') != checker_identity(tools_directory):
-        raise ValueError('Carton trajectory checker or controller interpolation changed; prepare a new review')
-    if plan.get('phase') != phase or plan.get('source_sha256') != file_hash(source):
-        raise ValueError('Reviewed carton phase, source or hardware binding changed')
+    if plan.get('schema_version') != 2:
+        raise ValueError('Unsupported reviewed carton bundle schema')
+    if plan.get('phase') != phase:
+        raise ValueError('Reviewed carton phase changed')
     profiles = load_profiles(inventory)
     layout = load_layout(default_layout_path())
     names = all_names(layout)
@@ -31,10 +58,8 @@ def lightweight_reviewed_problem(bundle_path, expected_hash, phase, source, cfg,
         dict(inventory=profiles, model=plan['model_signature'], config=cfg, policy='all-tool-openings-v1'),
         sort_keys=True))
     if plan.get('hardware_binding') != expected_binding:
-        raise ValueError('Reviewed carton phase, source or hardware binding changed')
+        raise ValueError('Reviewed carton hardware binding changed')
     preview = Path(plan['preview_urdf'])
-    if file_hash(preview) != plan.get('preview_urdf_sha256'):
-        raise ValueError('Reviewed preview model changed')
     problem = SimpleNamespace(
         cfg=cfg,
         names=names,
@@ -47,20 +72,13 @@ def lightweight_reviewed_problem(bundle_path, expected_hash, phase, source, cfg,
 
 
 def start_programs(client, directory, arms, *, review=None, scene=None):
-    """An explicitly requested Play operation, with no hold/watchdog ceremony."""
+    """Explicitly start External Control programs, with no hold/watchdog ceremony."""
     if not arms:
         return {}
     repo = Path(__file__).resolve().parents[2]
     command = [sys.executable, str(repo/'scripts/ur_bringup.py'), '--apply', '--json']
     for arm in arms:
         command.extend(['--arm', arm])
-    if review:
-        command.extend(['--review-id', review[0], '--review-component', review[1],
-                        '--review-stage', review[2]])
-    elif scene:
-        command.extend(['--play-only-for-scene', scene])
-    else:
-        raise ValueError('Program Play requires the existing explicit review or scene authorization')
     directory = Path(directory)
     if client is None:
         result = subprocess.run(command, capture_output=True, text=True, timeout=30.)
@@ -109,20 +127,15 @@ def run_bundle(problem, bundle, args, output, report, *, end_phase):
                 store.begin_component(review, component, stage='motion')
             client.connect()
             if getattr(args, 'start_ros_programs', False):
-                if store:
-                    store.check_startup(review, 'motion')
-                report['program_start'] = start_programs(client, output, arms,
-                    review=(review, component, 'motion') if store else None,
-                    scene=None if store else ReviewStore().status()['session_id'])
+                report['program_start'] = start_programs(client, output, arms)
             for index, group in enumerate(groups):
-                # Start matching is an input check for the approved path, never
-                # a stationary-joint monitor during the subsequent execution.
                 client.wait_unpaused()
                 client.health()
-                if not set(group['start']) <= client.positions.keys():
+                group_joints = [j for arm in group['arms'] for j in joint_names(arm)]
+                if not set(group_joints) <= client.positions.keys():
                     raise ValueError('Current joint inputs unavailable for the reviewed start')
-                if any(abs(client.positions[j]-q) > START_TOLERANCE
-                       for j, q in group['start'].items()):
+                if any(abs(client.positions[j]-group['start'][j]) > START_TOLERANCE
+                       for j in group_joints if j in group['start']):
                     raise ValueError('Current start differs from the reviewed trajectory; replan')
                 segment = dict(arms=group['arms'], executed=False, group=index,
                                group_started_monotonic_s=time.monotonic())

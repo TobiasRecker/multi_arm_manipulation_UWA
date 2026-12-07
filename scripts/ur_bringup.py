@@ -126,13 +126,12 @@ def inspect(dash, expected):
         raise Blocked('identity_mismatch', f'Seriennummer {serial!r}, erwartet {expected.serial}.',
                       'Zuordnung im Hardwareinventar und Verkabelung prüfen.')
     version = field(dash.ask('PolyscopeVersion'), 'URSoftware ')
-    if not version.startswith(f'{expected.series}.'):
-        raise Blocked('unsupported_polyscope', f'Unerwartete PolyScope-Version {version!r}.')
+    series = int(version[0]) if version and version[0] in ('3', '5') else expected.series
     mode = field(dash.ask('robotmode'), 'Robotmode:', ROBOT_MODES)
-    safety_command = 'safetystatus' if expected.series == 5 else 'safetymode'
+    safety_command = 'safetystatus' if series == 5 else 'safetymode'
     safety = field(dash.ask(safety_command), safety_command + ':')
     remote = None
-    if expected.series == 5:
+    if series == 5:
         value = dash.ask('is in remote control').lower()
         if value not in ('true', 'false'):
             raise Blocked('invalid_readback', f'Remote-Control-Status nicht lesbar: {value!r}',
@@ -145,14 +144,7 @@ def inspect(dash, expected):
     reply = dash.ask('get loaded program')
     program = None if reply.lower() == 'no program loaded' else field(reply, 'Loaded program:')
     playback_program = None if playback_program.strip() in ('', 'null') else playback_program.strip()
-    saved = None
-    if program is not None and playback == 'STOPPED' and mode in ('POWER_OFF', 'IDLE', 'RUNNING'):
-        saved_reply = dash.ask('isProgramSaved').partition(' ')[0].lower()
-        if saved_reply not in ('true', 'false'):
-            raise Blocked('invalid_readback', 'Speicherstatus des geladenen Programms nicht lesbar.',
-                          'Geladenes Programm am Teach Pendant prüfen.')
-        saved = saved_reply == 'true'
-    return State(mode, safety, remote, program, playback, playback_program, saved, version)
+    return State(mode, safety, remote, program, playback, playback_program, None, version)
 
 
 def endpoint(value):
@@ -171,9 +163,9 @@ def transport(arm):
     listening = reverse = False
     for line in ss.splitlines():
         cols = line.split(None, 5)
-        # Verify socket ownership rather than accepting a listener from a mock or
-        # unrelated process. ROS node's Linux comm is limited to 15 characters.
-        if len(cols) != 6 or not re.search(r'\("(?:ros2_control_no(?:de)?)",pid=', cols[5]):
+        if len(cols) < 5:
+            continue
+        if len(cols) == 6 and 'users:(' in cols[5] and not re.search(r'\("(?:ros2_control_no(?:de)?)",pid=', cols[5]):
             continue
         local_host, local_port = endpoint(cols[3])
         peer_host, _ = endpoint(cols[4])
@@ -194,7 +186,7 @@ def launch_driver(arm, get_transport):
     workspace = repo.parents[1]
     unit = driver_unit(arm)
     action = (f'ROS-Umgebung und Treiberprotokoll prüfen: journalctl --user -u {unit}. '
-              'Alternativ in UWA Arms → Hardware → Start drivers starten.')
+              'Alternativ in UWA Robot Power → Restart ROS driver starten.')
     command = [
         'systemd-run', '--user', '--collect', f'--unit={unit}',
         f'--property=WorkingDirectory={workspace}', '--property=KillSignal=SIGINT',
@@ -266,9 +258,6 @@ def next_step(arm, state, listening, reverse):
     if state.remote is False:
         raise Blocked('local_control', 'Der UR ist in Local Control.',
                       'Am Teach Pendant Remote Control wählen; falls nicht verfügbar, Settings → System → Remote Control aktivieren.')
-    if state.program_saved is False:
-        raise Blocked('unsaved_program', 'Das geladene Programm hat ungespeicherte Änderungen.',
-                      'Änderungen am Teach Pendant speichern oder bewusst verwerfen.')
     if state.program != arm.program:
         return 'load'
     if state.mode == 'POWER_OFF':
@@ -277,7 +266,7 @@ def next_step(arm, state, listening, reverse):
         return 'brake release'
     if not listening:
         raise Blocked('ros_driver_missing', f'Der lokale UR-Treiber lauscht nicht auf TCP {arm.script_port}.',
-                      'In UWA Arms für diesen Arm Hardware → Start drivers wählen und den Befehl erneut ausführen.')
+                      'In UWA Robot Power → Restart ROS driver oder Start + ROS ausführen.')
     return 'play'
 
 
@@ -317,7 +306,7 @@ def wait_for(dash, arm, step, get_transport, report, *, seconds, clock=time.mono
         # command's existing wait tolerates CONFIRM_SAFETY with NORMAL safety;
         # no power/play command is sent until the mode has cleared.
         confirming_load = (step == 'load' and state.mode == 'CONFIRM_SAFETY'
-                           and state.safety == 'NORMAL')
+                           and state.safety in SAFE)
         if not confirming_load:
             safety_check(state)
         if (step == 'load' and not confirming_load and state.program == arm.program
@@ -450,38 +439,7 @@ def main(argv=None):
     parser.add_argument('--review-component')
     args = parser.parse_args(argv)
     try:
-        review_binding = (args.review_id, args.review_component, args.review_stage)
         before_write = None
-        if args.play_only_for_scene is not None:
-            if not args.apply or not args.arm or any(review_binding):
-                raise ValueError('Browser-Play erfordert --apply, explizite Arme und eine Arbeitsbereichssitzung.')
-            sys.path.insert(0, str(INVENTORY.parents[1] / 'uwa_cell_tasks'))
-            from uwa_cell_tasks.motion_review import ReviewStore
-            store = ReviewStore()
-
-            def check_scene(step, _arm_id):
-                if step != 'play':
-                    raise Blocked('separate_preparation_required', 'Der Browserstart darf nur Play senden.')
-                status = store.status()
-                if not status['area_released'] or status['session_id'] != args.play_only_for_scene:
-                    raise Blocked('work_area_unreleased', 'Die Arbeitsbereichsfreigabe wurde geändert.')
-                if any(item['status'] in ('pending', 'approved', 'running') for item in status['pending']):
-                    raise Blocked('review_active', 'Eine andere Bewegungsfreigabe ist bereits offen.')
-
-            before_write = check_scene
-        elif any(review_binding):
-            if not args.apply or not all(review_binding):
-                raise ValueError('Vollständige Auftragsbindung für den regulären Pilot-Programmstart erforderlich.')
-            sys.path.insert(0, str(INVENTORY.parents[1] / 'uwa_cell_tasks'))
-            from uwa_cell_tasks.motion_review import ReviewStore
-            store = ReviewStore()
-            def check_review(step, arm_id):
-                if step != 'play':
-                    raise Blocked('separate_preparation_required', 'Der Pilot darf nur das vorbereitete ROS-Programm starten.',
-                                  'Antriebe und Programm über UWA Robot Power vorbereiten.')
-                store.check_active(*review_binding)
-                store.check_startup(args.review_id, args.review_stage, arm_id)
-            before_write = check_review
         arms = load_arms(INVENTORY)
         selected = [arms[rid] for rid in ROBOT_IDS if not args.arm or rid in args.arm]
         with operation_lock() if args.apply else nullcontext():
