@@ -36,7 +36,8 @@ def test_catalog_programs_have_valid_preview_media(tmp_path, monkeypatch):
     assert not corners["live_available"] and corners["live_blocker"]
     assert synchronized["kind"] == "carton_sync_grasp"
     assert not synchronized["live_available"]
-    assert synchronized["pilot_standoffs_mm"] == (100, 65, 30)
+    assert synchronized["pilot_standoffs_mm"] == (100, 65, 30, 20, 10, 0)
+    assert synchronized["pilot_near_grasp_standoffs_mm"] == (20, 10, 0)
     for program in programs:
         if program in (corners, synchronized, wood):
             continue
@@ -143,11 +144,11 @@ def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path,
     assert library.read_json(Path(command[command.index("--request") + 1])) == request
 
 
-@pytest.mark.parametrize("value", [0, 29, 66, 30.0, "30", True, None])
+@pytest.mark.parametrize("value", [-1, 29, 66, 30.0, "30", True, None])
 def test_synchronization_pilot_requires_a_supported_standoff(value):
     from run_carton_sync_grasp import validate_pilot_request
 
-    with pytest.raises(ValueError, match=r"Choose .*30 mm"):
+    with pytest.raises(ValueError, match=r"Choose .* for the contact-free pilot"):
         validate_pilot_request({"pilot_standoff_mm": value}, mode="plan")
 
 
@@ -159,7 +160,35 @@ def test_synchronization_pilot_requires_an_explicit_raise_at_30_mm(distance, rai
         validate_pilot_request({"pilot_standoff_mm": distance, "raise_carton": raise_carton}, mode="plan")
 
 
-@pytest.mark.parametrize(("requested_standoff", "raise_carton"), [(None, False), (65, False), (30, False), (30, True)])
+def test_synchronization_preview_displays_the_open_grasp_position(monkeypatch):
+    import numpy as np
+    import export_carton_sync_preview as preview
+
+    arms = (preview.LEFT, *preview.RIGHT)
+    frame = np.eye(4)
+    link_frames = {f"{arm}_tool0": frame for arm in arms}
+    for part in ("base", "left_finger_tip", "right_finger_tip"):
+        link_frames[f"{preview.LEFT}_robotiq_85_{part}_link"] = frame
+    model = SimpleNamespace(names=arms, radii={arm: [0.1] for arm in arms},
+                            geometry=SimpleNamespace(fk=SimpleNamespace(frames=lambda _: link_frames)),
+                            planning_world=lambda _: ({arm: [[0, 0, 0]] for arm in arms}, None))
+    monkeypatch.setattr(preview, "_model", lambda _: model)
+    monkeypatch.setattr(preview, "_table_boxes", lambda *_: [])
+    point = dict(positions=[0.], velocities=[0.], accelerations=[0.], finger_positions={},
+                 carton_pose=frame, left_grip_world_m=[0., 0., 0.],
+                 holder_grip_world_m={arm: [0., 0., 0.] for arm in preview.RIGHT})
+    replay = preview.model_replay(dict(
+        joint_names=["joint"], carton_dimensions_m=[0.4, 0.3, 0.2], grip_feature_carton_m=[0., 0., 0.],
+        stages=[dict(id="enter_standoff", start_s=0.), dict(id="track_at_0_mm", start_s=1.)],
+        points=[dict(point, time_s=0., phase_rad=0., gap_m=None), dict(point, time_s=1., phase_rad=1., gap_m=0.)],
+    ), "fixture")
+    assert replay["initial_gap_m"] == 0.
+    assert replay["stages"][0]["label"] == "Enter the open grasp position"
+    assert replay["schedule"][-1][-1] == 0.
+
+
+@pytest.mark.parametrize(("requested_standoff", "raise_carton"),
+                         [(None, False), (65, False), (30, False), (30, True), (20, False), (10, False), (0, False)])
 @pytest.mark.parametrize(("mode", "confirmations", "expected_confirmations"), (
     ("plan", {}, dict(held_carton=False, left_grippers_empty=False, left_rear_open=False)),
     ("plan", dict(held_carton_confirmed=True),
@@ -181,8 +210,9 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
     arms = {arm: {"samples": [{"actual_q": [0.] * 6}]}
             for arm in ("left_front", "left_rear", "right_front", "right_rear")}
     speed_percent = 27.5
-    distance = requested_standoff or 100
+    distance = 100 if requested_standoff is None else requested_standoff
     lift_mm = 40 if raise_carton else 0
+    amplitude = 10 if raise_carton or distance in (20, 10, 0) else 5
     status = {"settings": {"speed_percent": speed_percent}}
     observe = Mock(return_value=({"commands_sent": [], "model_identity": "fixture", "arms": arms}, status))
     monkeypatch.setattr(synchronization, "observe", observe)
@@ -206,7 +236,7 @@ def test_synchronization_pilot_binds_the_start_settings_and_review(
             synchronization.write(destination / "proof.json", dict(
                 success=True, executable=False, robot_commands_sent=False, profile="pilot",
                 approach_offsets_m=[distance / 1000], controller_sha256="controller", speed_percent=speed_percent,
-                pilot_carton_raise_mm=lift_mm, rotation_amplitudes_deg=[10, 10] if raise_carton else [5, 5],
+                pilot_carton_raise_mm=lift_mm, rotation_amplitudes_deg=[amplitude, amplitude],
                 bound_held_run={"snapshot_sha256": synchronization.sha(snapshot)}))
         elif tool == "run_carton_sync_mock.py":
             assert mode == "live" and "--cartesian-holders" in command

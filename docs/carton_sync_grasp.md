@@ -42,6 +42,12 @@ generates the checked preview. **Review raised 30 mm pilot** also rehearses
 the path in Mock and submits it for approval. Each run plans the requested
 lift from the current height.
 
+**20 mm**, **10 mm**, and **Open grasp position (0 mm)** follow the carton
+through the ±10° cycle at its current height. At 0 mm the two open fingers
+straddle the rim. The gripper stays open through entry, rotation and the
+final upright hold. The complete path and the geometry of the open gripper
+are checked from the measured start for each distance.
+
 The preparation saves the four-arm snapshot, the qualified model replay
 and a current OAK4 photo. Before choosing **Review … pilot**, click
 **Carton is still held** and confirm that both left grippers are empty and

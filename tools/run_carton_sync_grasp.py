@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from shutil import copyfile
 
-from carton_sync_standoff import (DEFAULT_STANDOFF_MM, PILOT_CARTON_RAISE_MM, PILOT_STANDOFFS_MM,
+from carton_sync_standoff import (DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM, PILOT_STANDOFFS_MM,
                                   RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM, pilot_standoff_mm)
 from run_carton_drawing_continuation import RUN_ID, held_drawing_reference, validate_request
 from run_carton_program import Progress, WORKSPACE, load_json, logged_command, offline_tool
@@ -47,6 +47,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         live_available=live and available,
         pilot_standoffs_mm=PILOT_STANDOFFS_MM,
         pilot_carton_raise_available=live,
+        pilot_near_grasp_standoffs_mm=NEAR_GRASP_STANDOFFS_MM,
         plan_blocker=plan_blocker,
         grasp_run=source.name if source else None,
         held_drawing_run=repeat.name if repeat else None,
@@ -212,6 +213,9 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
         if carton_raise:
             message = (f"Checking a {carton_raise} mm vertical lift and ±{RAISED_PILOT_AMPLITUDE_DEG}° rotation "
                        f"at {distance} mm stand-off from the measured start.")
+        elif distance in NEAR_GRASP_STANDOFFS_MM:
+            message = (f"Checking the open gripper at {distance} mm stand-off through ±{RAISED_PILOT_AMPLITUDE_DEG}° "
+                       "rotation at the current carton height.")
         else:
             message = f"Checking entry and one contact-free cycle at {distance} mm from the measured start."
     elif mode == "video":
@@ -241,8 +245,9 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
                            or proof["bound_held_run"].get("snapshot_sha256") != sha(snapshot)):
         raise ValueError(f"The pilot proof must bind the measured start and fixed {distance} mm stand-off.")
     if real_start:
+        fixed_rotation = carton_raise > 0 or distance in NEAR_GRASP_STANDOFFS_MM
         if (proof.get("pilot_carton_raise_mm", 0) != carton_raise or
-                (carton_raise and proof.get("rotation_amplitudes_deg") != [RAISED_PILOT_AMPLITUDE_DEG] * 2)):
+                (fixed_rotation and proof.get("rotation_amplitudes_deg") != [RAISED_PILOT_AMPLITUDE_DEG] * 2)):
             raise ValueError("The pilot proof must match the selected carton lift and rotation.")
         result["pilot_carton_raise_mm"] = carton_raise
     result["sync_qualified"] = True

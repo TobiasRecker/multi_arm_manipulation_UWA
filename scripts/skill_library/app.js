@@ -51,6 +51,7 @@ const state = {
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
+const syncCurrentHeightStandoffs = [20, 10, 0];
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -375,8 +376,11 @@ function syncCartonRaiseAvailable(program) {
 }
 
 function syncPilotLabel(program, mode) {
+  const action = mode === "live" ? "Review" : "Prepare";
+  const distance = syncStandoff(program);
+  if (distance === 0) return `${action} open grasp position (0 mm)`;
   const raised = syncCartonRaiseAvailable(program) && state.syncCartonRaise ? "raised " : "";
-  return `${mode === "live" ? "Review" : "Prepare"} ${raised}${syncStandoff(program)} mm pilot`;
+  return `${action} ${raised}${distance} mm pilot`;
 }
 
 function startBlocked(program, mode) {
@@ -610,16 +614,22 @@ function actions(program) {
       section.append(element("p", "", "Prepare a contact-free cycle from the recorded grip and current arm positions. Confirm the physical grip and gripper state before requesting Motion Review of the checked path and current photo."));
       if (program.plan_available && program.pilot_standoffs_mm?.length > 1) {
         const label = homeSelect("sync-pilot-standoff", "Pilot stand-off ",
-          program.pilot_standoffs_mm.map(distance => [distance, `${distance} mm`]));
+          program.pilot_standoffs_mm.map(distance => [distance, distance === 0 ? "Open grasp position (0 mm)" : `${distance} mm`]));
         label.className = "home-check";
         const select = label.querySelector("select");
         select.value = String(syncStandoff(program));
         select.addEventListener("change", () => {
-          state.syncStandoffMm = Number(select.value);
+          state.syncStandoffMm = program.pilot_standoffs_mm[select.selectedIndex];
           state.syncCartonRaise = false;
           updateActions();
         });
         section.append(label);
+      }
+      if (program.plan_available && program.pilot_standoffs_mm?.some(distance => syncCurrentHeightStandoffs.includes(distance))) {
+        const note = element("p", "", "The carton stays at its current height and rotates ±10°. Left rear keeps its jaws open.");
+        note.id = "sync-current-height";
+        note.hidden = true;
+        section.append(note);
       }
       if (program.plan_available && program.pilot_carton_raise_available) {
         const label = element("label", "home-check");
@@ -1222,9 +1232,13 @@ function updateActions() {
     confirm.setAttribute("aria-pressed", String(repeatConfirmed));
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
+  const atCurrentHeight = program?.kind === "carton_sync_grasp" && syncCurrentHeightStandoffs.includes(syncStandoff(program));
+  const currentHeightNote = document.querySelector("#sync-current-height");
+  if (currentHeightNote) currentHeightNote.hidden = !atCurrentHeight;
   const raiseCarton = document.querySelector("#sync-carton-raise");
   if (raiseCarton) {
     const available = syncCartonRaiseAvailable(program);
+    raiseCarton.parentElement.hidden = atCurrentHeight;
     raiseCarton.disabled = !available;
     raiseCarton.checked = available && state.syncCartonRaise;
     document.querySelector("#sync-carton-raise-availability").textContent = available ? "" : " (select 30 mm)";

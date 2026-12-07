@@ -20,7 +20,7 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
-from carton_sync_standoff import DEFAULT_STANDOFF_MM, pilot_tracking_phase
+from carton_sync_standoff import DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, pilot_tracking_phase
 from carton_sync_tracking import ARMS, HOLDERS, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
@@ -169,17 +169,22 @@ def run(args):
         if (minimum_offset := mock.get('minimum_projected_tcp_offset_m')) is not None:
             mock_note += f' Minimum projected TCP stand-off {minimum_offset * 1000:.2f} mm.'
         summary = f'Synchronize held carton · {standoff_mm} mm pilot'
-        lift_note = ''
+        motion_note = ''
         if carton_raise:
             x_angle, z_angle = plan['rotation_amplitudes_deg']
             summary += f' · raise {carton_raise} mm'
-            lift_note = (f'Both right arms first raise the carton vertically by {carton_raise} mm. '
-                         f'The carton turns ±{x_angle:g}° about X and ±{z_angle:g}° about Z, then stays upright at the raised height. ')
+            motion_note = (f'Both right arms first raise the carton vertically by {carton_raise} mm. '
+                           f'The carton turns ±{x_angle:g}° about X and ±{z_angle:g}° about Z, then stays upright at the raised height. ')
+        elif standoff_mm in NEAR_GRASP_STANDOFFS_MM:
+            if standoff_mm == 0:
+                summary = 'Synchronize held carton · open grasp position'
+            x_angle, z_angle = plan['rotation_amplitudes_deg']
+            motion_note = (f'The carton turns ±{x_angle:g}° about X and ±{z_angle:g}° about Z at the current height. '
+                           'Left rear stays open through the entry, rotation and upright hold. ')
         meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary=summary,
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
                             f'transfer and entry, one steady rotation at a {standoff_mm} mm stand-off, and the return upright. '
-                            + lift_note +
-                            'Only Left rear moves during its entry while the right holders stay in place. '
+                            f'{motion_note}Only Left rear moves during its entry while the right holders stay in place. '
                             'A common stop during Cartesian following ends the run. A fresh start requires a new review.\n'
                             + mock_note),
                     arms=list(ARMS), components=[component], duration_s=plan['duration_s'],

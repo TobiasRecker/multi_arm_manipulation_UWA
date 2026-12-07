@@ -209,7 +209,9 @@ function drawSchedule() {
   const [w, h, px] = size(schedule);
   const ctx = schedule.getContext('2d');
   const x = elapsed => (11 + (w/px - 22) * elapsed / data.duration_s) * px;
-  const yGap = distance => (13 + 33 * (1 - distance/data.initial_gap_m)) * px;
+  const zeroStandOff = data.initial_gap_m === 0;
+  const gapScale = zeroStandOff ? Math.max(.005, ...(data.mock?.offsets ?? []).map(([, gap]) => Math.abs(gap))) : data.initial_gap_m;
+  const yGap = distance => (zeroStandOff ? 30 - 16 * distance/gapScale : 46 - 33 * distance/gapScale) * px;
   const maxPhase = data.schedule.at(-1)[1];
   const yPhase = phase => h - (14 + phase / maxPhase * 36) * px;
   ctx.clearRect(0, 0, w, h);
@@ -272,7 +274,8 @@ function initialize(payload) {
   if (data.profile === 'video') {
     el('subtitle').textContent = (1000 * data.initial_gap_m).toFixed(0) + ' mm stand-off · Offline model';
   } else if (data.profile === 'pilot') {
-    el('subtitle').textContent = 'Contact-free pilot preparation · 100 mm stand-off';
+    const position = data.initial_gap_m === 0 ? 'Open grasp position' : `${(1000 * data.initial_gap_m).toFixed(0)} mm stand-off`;
+    el('subtitle').textContent = `Contact-free pilot preparation · ${position}`;
   }
   el('qualification').textContent = 'All stages qualified offline';
   metric(el('metrics'), 'Cycle period', proof.cycle_period_s.toFixed(2) + ' s');

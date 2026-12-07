@@ -1,5 +1,11 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## N100 Minimal-Runtime `minimal.f3OttJVo` & GUI-Neustart, 07.12.2026
+
+- Neue N100-Minimal-Runtime `/home/rosmatch/uwa-ur-runtime/minimal-candidates/minimal.f3OttJVo` mit allen Safety-Theater-Bereinigungen (inkl. Stale-Collision-Latch-Bereinigung in `uwa_cell_protection` und direktem `power.sh`/Treiberneustart) gestaged, 8 Overlay-Pakete gebaut (verwaiste `launch`-Installationszeile in `uwa_cell_motion/CMakeLists.txt` entfernt) und **7/7** `ctest`-Tests auf dem N100 bestanden.
+- `uwa-minimal-protection.service` umgeschaltet (`InvocationID` `fdc5c5422782462c8f28ec46eede92a2`, `model_signature` `e82278cbff1098099a0249f0e9844a903da1c50f4fad5c5715a14adb41f3d924`), alle 4 `uwa-ur-driver-*.service` und `uwa-grippers.service` blieben aktiv; Rückrollziel `ros-joint.t7QsG7Bj` erhalten.
+- Desktop-Starter auf ROSmini auf `minimal.f3OttJVo` aktualisiert und `UWA Robot Power` (`ur_power_gui.py` PID `180884`, `skill_library_server.py` PID `180939`, Port `41641`) neu gestartet. [Arbeitsprotokoll](../../work/n100-minimal-cutover-20261207.md)
+
 ## Rechte URs nach ROS-Treiberneustart, 07.12.2026
 
 - Um 12:49 AWST empfingen beide rechten N100-Treiber wieder laufend

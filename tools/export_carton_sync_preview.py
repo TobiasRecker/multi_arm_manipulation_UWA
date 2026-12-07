@@ -46,6 +46,8 @@ def pack_array(values):
 
 def stage_label(stage_id, initial_gap_m):
     if stage_id == 'enter_standoff':
+        if initial_gap_m == 0.:
+            return 'Enter the open grasp position'
         return f'Enter at {1000 * initial_gap_m:g} mm'
     for prefix, verb in (('track_at_', 'Follow at'), ('advance_to_', 'Advance to')):
         if stage_id.startswith(prefix) and stage_id.endswith('_mm'):
@@ -79,9 +81,9 @@ def model_replay(controller, description):
                for name in points[0]['finger_positions']}
     chart = [[round(float(t), 5), point['phase_rad'], point['gap_m']]
              for t, point in zip(times, points, strict=True)]
-    initial_gap = next((gap for _, _, gap in chart if gap is not None), 0.)
-    if not 0. < initial_gap or not np.isfinite(initial_gap):
-        raise ValueError('The synchronized replay requires a positive initial stand-off')
+    initial_gap = next((gap for _, _, gap in chart if gap is not None), None)
+    if initial_gap is None or not np.isfinite(initial_gap) or initial_gap < 0.:
+        raise ValueError('The synchronized replay requires a non-negative initial stand-off')
     stages = [dict(stage, label=stage_label(stage['id'], initial_gap)) for stage in controller['stages']]
 
     # Sample the exact quintic and retain every phase boundary in the display.

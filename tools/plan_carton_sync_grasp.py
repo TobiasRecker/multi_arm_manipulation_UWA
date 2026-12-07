@@ -17,9 +17,9 @@ from scipy.spatial.transform import Rotation
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
-from carton_sync_standoff import (DEFAULT_STANDOFF_MM, PILOT_CARTON_RAISE_MM, PILOT_STANDOFFS_MM,
-                                   RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM, pilot_standoff_mm,
-                                   pilot_tracking_phase)
+from carton_sync_standoff import (DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM,
+                                   PILOT_STANDOFFS_MM, RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM,
+                                   pilot_standoff_mm, pilot_tracking_phase)
 from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
@@ -515,12 +515,14 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
 
 def select_path(scene, limits, profile, attempts, previous=None, *, raise_carton=False):
     previous_center = previous['center'] if previous and not raise_carton else None
+    near_grasp = not profile.contact and pilot_standoff_mm(list(profile.offsets_m)) in NEAR_GRASP_STANDOFFS_MM
+    amplitudes = (RAISED_PILOT_AMPLITUDE_DEG,) if raise_carton or near_grasp else AMPLITUDE_CANDIDATES_DEG
     if raise_carton:
         centers = (presentation_transfer(scene, np.array([0., 0., PILOT_CARTON_RAISE_MM / 1000]), limits),)
-        amplitudes = (RAISED_PILOT_AMPLITUDE_DEG,)
+    elif near_grasp:
+        centers = ((scene, None),)
     else:
         centers = pilot_centers(scene, profile, limits, previous_center)
-        amplitudes = AMPLITUDE_CANDIDATES_DEG
     for presentation, connector in centers:
         try:
             exact = previous if previous_center is not None and np.linalg.norm(
