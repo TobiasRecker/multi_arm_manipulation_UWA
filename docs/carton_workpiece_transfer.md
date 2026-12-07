@@ -53,3 +53,30 @@ der Archivbahn dienen als Startwerte. Die drei Kreise und das Haus bleiben
 metrisch auf den benannten Flächen verankert. Für einen realen Lauf müssen
 Maße, Lage, Padauflage und Lastverteilung am konkreten Karton erfasst und die
 tatsächliche Bahn über Motion Review geprüft werden.
+
+## Ein Motiv auf der zugewandten Seite ändern
+
+Der [Weihnachtsbaum](examples/christmas_tree_surface_path.json) ist ein
+geschlossener metrischer Linienzug auf `y_max`. In der Flächenkoordinate
+`v` liegen höhere Punkte bei kleineren Werten. Der Baum ist 50 mm breit und
+48 mm hoch. Seine rechte Astspitze trifft den bisherigen Kontaktpunkt des
+Kreises. Dadurch können die Anfahrt und der Rückzug an derselben Stelle
+anschließen.
+
+```bash
+cell=src/multi_arm_manipulation_UWA
+source "$cell/scripts/env.bash"
+run=setup/tasks/carton-workpiece-transfer-20261207/verified-main/seeded
+python3 "$cell/tools/compare_carton_motif.py" \
+  --reference "$run/drawing" \
+  --hold "$run/grasp/hold.json" \
+  --motif "$cell/docs/examples/christmas_tree_surface_path.json" \
+  --output setup/tasks/carton-motif-example
+```
+
+Der Lauf plant die Kanten des Motivs und prüft den interpolierten Pfad im
+archivierten Kollisionsmodell. Der Arbeitsarm kehrt an dieselben
+Gelenkstellungen in Ruhe zurück. Die übrigen Phasen können ihren Beleg beim
+passenden Modell, Werkzeug und Griff behalten. Bei einem anderen
+Kontaktpunkt gehören Anfahrt und Rückzug zur Anpassung. Die Messung
+unterscheidet Bearbeitungs-, Planungs- und Sollfahrzeit.
