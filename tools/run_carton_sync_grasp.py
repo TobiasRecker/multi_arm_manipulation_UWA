@@ -48,6 +48,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         pilot_standoffs_mm=PILOT_STANDOFFS_MM,
         pilot_carton_raise_available=live,
         pilot_near_grasp_standoffs_mm=NEAR_GRASP_STANDOFFS_MM,
+        pilot_close_on_return_available=live,
         plan_blocker=plan_blocker,
         grasp_run=source.name if source else None,
         held_drawing_run=repeat.name if repeat else None,
@@ -106,8 +107,12 @@ def validate_pilot_request(request, mode='live'):
     raise_carton = request.get("raise_carton", False)
     if type(raise_carton) is not bool or (raise_carton and distance != RAISED_PILOT_STANDOFF_MM):
         raise ValueError(f"The {PILOT_CARTON_RAISE_MM} mm carton raise requires the {RAISED_PILOT_STANDOFF_MM} mm pilot.")
+    close_on_return = request.get("close_on_return", False)
+    if type(close_on_return) is not bool or (close_on_return and distance != 0):
+        raise ValueError("Closing on the return requires the open grasp position (0 mm).")
     validate_request({key: value for key, value in request.items()
-                      if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm", "raise_carton"}}, mode=mode)
+                      if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm", "raise_carton",
+                                     "close_on_return"}}, mode=mode)
 
 
 def recent_pilot_presentation(runs, source):
@@ -148,6 +153,8 @@ def pilot_inputs(progress, result, runs, request, *, mode='live'):
             "--held-run", source, "--snapshot-file", snapshot_path]
     if repeat:
         args.extend(("--repeat-from", repeat))
+    if request.get("close_on_return"):
+        args.append("--close-on-return")
     if request.get("raise_carton"):
         args.append("--raise-carton")
         return source, snapshot_path, args, status, distance
@@ -170,8 +177,10 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     proof = load_json(proof_path)
     distance = pilot_standoff_mm(proof.get("approach_offsets_m"))
     carton_raise = proof.get("pilot_carton_raise_mm", 0)
+    close_on_return = proof.get("close_on_return") is True
     variant = " raised" if carton_raise else ""
-    progress.update("pilot_review", f"Capturing the held carton for the {distance} mm{variant} pilot review package.", result=result)
+    subject = "first moving grasp" if close_on_return else f"{distance} mm{variant} pilot"
+    progress.update("pilot_review", f"Capturing the held carton for the {subject} review package.", result=result)
     capture = capture_review_photo(out, source)
     photo = out / "pilot-photo.jpg"
     copyfile(capture["display"] or capture["photo"], photo)
@@ -179,8 +188,8 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     request = request or {}
     review = dict(
         schema_version=1, kind="carton_sync_pilot_preparation",
-        profile=f"{distance}_mm_contact_free" + ("_raised" if carton_raise else ""),
-        pilot_standoff_mm=distance, pilot_carton_raise_mm=carton_raise, risk="medium",
+        profile="close_on_return" if close_on_return else f"{distance}_mm_contact_free" + ("_raised" if carton_raise else ""),
+        pilot_standoff_mm=distance, pilot_carton_raise_mm=carton_raise, risk="high" if close_on_return else "medium",
         operator_confirmed=dict(held_carton=request.get("held_carton_confirmed") is True,
                                 left_grippers_empty=request.get("left_grippers_empty") is True,
                                 left_rear_open=request.get("left_rear_open") is True),
@@ -210,7 +219,10 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
         planner.extend(args)
         planner.extend(("--speed-percent", status["settings"]["speed_percent"]))
         carton_raise = PILOT_CARTON_RAISE_MM if (request or {}).get("raise_carton") else 0
-        if carton_raise:
+        close_on_return = (request or {}).get("close_on_return", False)
+        if close_on_return:
+            message = "Checking the entry, moving close and upright hold from the measured start."
+        elif carton_raise:
             message = (f"Checking a {carton_raise} mm vertical lift and ±{RAISED_PILOT_AMPLITUDE_DEG}° rotation "
                        f"at {distance} mm stand-off from the measured start.")
         elif distance in NEAR_GRASP_STANDOFFS_MM:
@@ -247,8 +259,9 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     if real_start:
         fixed_rotation = carton_raise > 0 or distance in NEAR_GRASP_STANDOFFS_MM
         if (proof.get("pilot_carton_raise_mm", 0) != carton_raise or
+                (proof.get("close_on_return") is True) != close_on_return or
                 (fixed_rotation and proof.get("rotation_amplitudes_deg") != [RAISED_PILOT_AMPLITUDE_DEG] * 2)):
-            raise ValueError("The pilot proof must match the selected carton lift and rotation.")
+            raise ValueError("The pilot proof must match the selected carton motion.")
         result["pilot_carton_raise_mm"] = carton_raise
     result["sync_qualified"] = True
     if offsets:
@@ -265,6 +278,8 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     artifacts["sync_preview"] = "sync/viewer.html"
     if mode == "plan":
         pilot_review(progress, result, source, snapshot, proof_path, request=request)
+        if close_on_return:
+            return "The moving grasp package is ready for inspection."
         return f"The contact-free {distance} mm pilot package is ready for inspection."
     if mode not in {"mock", "live"}:
         return "The complete offline path passed. Open the motion preview and qualification report."
@@ -294,6 +309,8 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
 
         capture = pilot_review(progress, result, source, snapshot, proof_path, request=request)
         result["sync_execution"] = stage_and_run(progress, result, snapshot, status, capture, mock_path)
+        if close_on_return:
+            return "The moving grasp trial ended in an upright hold. Inspect the recorded gripper result."
         variant = " raised" if carton_raise else ""
         return f"The {distance} mm{variant} pilot completed. The two right arms still hold the upright carton."
     try:

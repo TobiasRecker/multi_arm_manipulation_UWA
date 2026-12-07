@@ -160,6 +160,32 @@ def test_synchronization_pilot_requires_an_explicit_raise_at_30_mm(distance, rai
         validate_pilot_request({"pilot_standoff_mm": distance, "raise_carton": raise_carton}, mode="plan")
 
 
+def test_moving_carton_grasp_requires_zero_standoff():
+    from run_carton_sync_grasp import validate_pilot_request
+
+    validate_pilot_request({"pilot_standoff_mm": 0, "close_on_return": True}, mode="plan")
+    with pytest.raises(ValueError, match="open grasp position"):
+        validate_pilot_request({"pilot_standoff_mm": 10, "close_on_return": True}, mode="plan")
+
+
+def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch):
+    import execute_carton_sync_pilot as pilot
+
+    action = Mock()
+    monkeypatch.setattr(pilot, "ActionClient", Mock(return_value=action))
+    result = {}
+    closure = pilot.MovingClosure(Mock(), dict(phase_s=3., end_s=4., force_raw=0, speed_raw=16), result)
+    closure.advance(2.9)
+    closure.advance(4.)
+    action.send_goal_async.assert_not_called()
+    closure.advance(3.1)
+    closure.advance(3.5)
+    action.send_goal_async.assert_called_once()
+    goal = action.send_goal_async.call_args.args[0]
+    assert (goal.operation, goal.force_raw, goal.speed_raw) == (pilot.CLOSE, 0, 16)
+    assert result["command_phase_s"] == 3.1
+
+
 def test_synchronization_preview_displays_the_open_grasp_position(monkeypatch):
     import numpy as np
     import export_carton_sync_preview as preview

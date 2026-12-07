@@ -1,4 +1,4 @@
-"""Bind the full checked contact-free pilot to the observed start and review preview."""
+"""Bind the checked carton pilot to the observed start and review preview."""
 
 import argparse
 import hashlib
@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from carton_sync_standoff import DEFAULT_STANDOFF_MM, pilot_standoff_mm, pilot_tracking_phase
+from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_ON_RETURN_PHASES,
+                                  DEFAULT_STANDOFF_MM, pilot_standoff_mm, pilot_tracking_phase)
 from carton_sync_tracking import (ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, Reference, WORKER,
                                   pilot_command_limits, pilot_controller_parameters)
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
@@ -28,8 +29,9 @@ ALL_JOINTS = [name for arm in ROBOT_IDS for name in joint_names(arm)]
 WORKER_JAW = f'{WORKER}_robotiq_85_left_knuckle_joint'
 
 
-def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM):
-    periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return=False):
+    periodic = (CLOSE_ON_RETURN_PHASES if close_on_return else
+                ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open'))
     required_stages = ('enter_standoff', *periodic)
     joints = controller['joint_names']
     if joints != ALL_JOINTS:
@@ -41,15 +43,28 @@ def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM):
     if not np.isfinite(times).all() or times[0] != 0. or np.any(np.diff(times) <= 0.):
         raise ValueError('Invalid pilot timestamps.')
     stages = [stage['id'] for stage in controller['stages']]
-    if tuple(stages) not in (required_stages, ('reposition_held_carton', *required_stages)):
+    allowed_stages = (required_stages,) if close_on_return else (required_stages, ('reposition_held_carton', *required_stages))
+    if tuple(stages) not in allowed_stages:
         raise ValueError('Unexpected pilot phase sequence.')
     parked = [joints.index(name) for name in joint_names('left_front')]
     fingers = points[0]['finger_positions']
-    if (fingers[WORKER_JAW] != 0. or any(point['grasp_closed'] or point['finger_positions'] != fingers for point in points)
+    if close_on_return:
+        close_stage = next(stage for stage in controller['stages'] if stage['id'] == 'close_while_moving')
+        jaws = np.asarray([point['finger_positions'][WORKER_JAW] for point in points])
+        before = times <= close_stage['start_s']
+        after = times >= close_stage['end_s']
+        if (standoff_mm != 0 or not np.isfinite(jaws).all() or jaws[-1] <= 0. or
+                not np.allclose(jaws[before], 0., rtol=0., atol=1e-4) or
+                not np.allclose(jaws[after], jaws[-1], rtol=0., atol=1e-4) or np.any(np.diff(jaws) < -1e-4)):
+            raise ValueError('Only the left-rear jaws may close, in the checked return phase.')
+    fixed_fingers = {joint: value for joint, value in fingers.items() if not close_on_return or joint != WORKER_JAW}
+    if (fingers[WORKER_JAW] != 0. or any(
+            (point['grasp_closed'] and not close_on_return) or
+            any(point['finger_positions'][joint] != value for joint, value in fixed_fingers.items()) for point in points)
             or any(abs(point['positions'][index] - points[0]['positions'][index]) > 1e-10 or
                    abs(point['velocities'][index]) > 1e-10 or abs(point['accelerations'][index]) > 1e-10
                    for point in points for index in parked)):
-        raise ValueError('The idle arm and all grippers must keep their reviewed positions.')
+        raise ValueError('The idle arm and the stationary grippers must keep their reviewed positions.')
     groups = []
     last = 0
     for stage in controller['stages']:
@@ -105,13 +120,15 @@ def preview_carton(controller, reference, proof):
 def build(package, snapshot_path, speed_percent, mock_path):
     proof_path = package / 'proof.json'
     snapshot, proof = load(snapshot_path), load(proof_path)
+    close_on_return = proof.get('close_on_return') is True
+    contact_samples = proof.get('modeled_closed_contact_samples', 0)
     if (proof.get('success') is not True or proof.get('executable') is not False or
             proof.get('robot_commands_sent') is not False or proof.get('profile') != 'pilot' or
-            proof.get('modeled_closed_contact_samples') != 0 or
+            (contact_samples <= 0 if close_on_return else contact_samples != 0) or
             proof['bound_held_run'].get('snapshot_sha256') != sha(snapshot_path) or
             snapshot['protection_backend'] != 'minimal' or snapshot['commands_sent'] != [] or
             proof['speed_percent'] != speed_percent):
-        raise ValueError('The proof must bind this start, speed and contact-free Avocado carton pilot.')
+        raise ValueError('The proof must bind this start, speed and Avocado carton pilot.')
     standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'))
     if (proof.get('forearm_flange_planning_limit_m') != PILOT_FOREARM_FLANGE_MIN_M or
             proof.get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
@@ -125,6 +142,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     if (mock.get('success') is not True or mock['mock_reference_sha256'] != proof['mock_reference_sha256'] or
             mock['model_urdf_sha256'] != proof['model_urdf_sha256'] or
             mock.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM) != standoff_mm or
+            (mock.get('close_on_return') is True) != close_on_return or
             mock['environment']['hardware_started'] is not False or
             mock['geometry']['minimum_neighbor_gap_m'] <= .04 or
             mock['geometry'].get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
@@ -136,7 +154,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     data = load(paths['controller'])
     raw = load(paths['mock_reference'])
     reference = Reference(raw)
-    groups, start, end = timed_groups(data, standoff_mm)
+    groups, start, end = timed_groups(data, standoff_mm, close_on_return=close_on_return)
     observed = {name: angle for arm in ROBOT_IDS for name, angle in zip(
         joint_names(arm), snapshot['arms'][arm]['samples'][-1]['actual_q'], strict=True)}
     if not np.allclose(list(start.values()), [observed[name] for name in start], rtol=0., atol=1e-9):
@@ -155,11 +173,24 @@ def build(package, snapshot_path, speed_percent, mock_path):
         raise ValueError(f'The periodic reference must retain its checked timing and fixed {standoff_mm} mm offset.')
     preview = dict(start={**start, **data['points'][0]['finger_positions']}, robot_description=paths['model_urdf'].read_text(),
                    groups=groups, duration_s=proof['duration_s'], carton=preview_carton(data, reference, proof))
+    closure = None
+    if close_on_return:
+        first = next(stage for stage in data['stages'] if stage['id'] == groups[split]['phase'])
+        closing = next(stage for stage in data['stages'] if stage['id'] == 'close_while_moving')
+        closure = dict(arm=WORKER, phase_s=closing['start_s'] - first['start_s'],
+                       end_s=closing['end_s'] - first['start_s'], force_raw=CARTON_GRIP_FORCE_RAW,
+                       speed_raw=CARTON_GRIP_SPEED_RAW)
+        jaw_points = [dict(time=max(0., point['time_s'] - closing['start_s']),
+                           positions=[point['finger_positions'][WORKER_JAW]]) for point in data['points']
+                      if closing['start_s'] - 1e-8 <= point['time_s'] <= closing['end_s'] + 1e-8]
+        preview['groups'] = [dict(group, tool_trajectory=dict(joint_names=[WORKER_JAW], points=jaw_points))
+                             if group['phase'] == 'close_while_moving' else group for group in groups]
     return dict(version=1, kind='carton_sync_pilot', model_identity=snapshot['model_identity'],
                 protection_signature=snapshot['model_signature'],
                 speed_percent=speed_percent, command_limits=limits, start=start, end=end, phases=groups,
                 cartesian_phase_index=split, pilot_standoff_mm=standoff_mm, preview=preview, duration_s=proof['duration_s'],
                 pilot_carton_raise_mm=proof.get('pilot_carton_raise_mm', 0),
+                closure=closure,
                 rotation_amplitudes_deg=proof['rotation_amplitudes_deg'],
                 reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],
@@ -167,7 +198,8 @@ def build(package, snapshot_path, speed_percent, mock_path):
                                  minimum_projected_tcp_offset_m=mock['replay'].get('minimum_projected_tcp_offset_m'),
                                  holder_spread_m=mock['replay']['holder_object_position_spread_m']['max'],
                                  neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m'],
-                                 forearm_flange_m=mock['geometry']['minimum_forearm_flange_m']))
+                                 forearm_flange_m=mock['geometry']['minimum_forearm_flange_m'],
+                                 contact_samples=mock['geometry'].get('contact_samples')))
 
 
 def main():

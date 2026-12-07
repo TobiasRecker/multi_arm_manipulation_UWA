@@ -205,12 +205,12 @@ class HeldCarton:
             raise ValueError('Moving carton or articulated gripper collision outside allowed pads')
         return gap
 
-    def grip_candidates(self):
+    def grip_candidates(self, *, rim_depths=(.025, .035, .045, .015)):
         wall_top = min(wall['wall_base_top_m'] for wall in self.wall)
         wall_outside = max(max(v[1] for v in shape['vertices']) for shape in self.wall)
         wall_center = wall_outside - WALL_THICKNESS_M / 2
         for fraction in (.5, .4, .6, .3, .7):
-            for depth in (.025, .035, .045, .015):
+            for depth in rim_depths:
                 point = np.array([self.dimensions[0] * fraction, wall_center, wall_top - depth])
                 point -= self.dimensions / 2
                 for closing_y in (1., -1.):

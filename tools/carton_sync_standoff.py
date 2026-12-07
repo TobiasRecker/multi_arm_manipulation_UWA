@@ -6,6 +6,10 @@ NEAR_GRASP_STANDOFFS_MM = (20, 10, 0)
 PILOT_STANDOFFS_MM = (DEFAULT_STANDOFF_MM, 65, RAISED_PILOT_STANDOFF_MM, *NEAR_GRASP_STANDOFFS_MM)
 PILOT_CARTON_RAISE_MM = 40
 RAISED_PILOT_AMPLITUDE_DEG = 10
+CLOSE_ON_RETURN_PHASES = ('start_periodic_motion', 'track_at_0_mm', 'brake_with_open_gripper',
+                          'close_while_moving', 'stop_upright_all_held')
+CARTON_GRIP_FORCE_RAW = 0
+CARTON_GRIP_SPEED_RAW = 16
 
 
 def pilot_tracking_phase(standoff_mm):

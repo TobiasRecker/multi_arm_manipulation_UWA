@@ -77,4 +77,7 @@ exec /usr/bin/python3 "$2/execute_carton_sync_pilot.py" --plan "$2/plan.json" --
     result['artifacts']['sync_execution'] = 'execution/result.json'
     if code or execution.get('success') is not True:
         raise RuntimeError('Carton synchronization did not complete: ' + str(execution.get('error', 'See Safety log')))
-    return dict(remote_run=remote, phase=execution['phase'], tracking=execution['tracking'])
+    report = dict(remote_run=remote, phase=execution['phase'], tracking=execution['tracking'])
+    if 'gripper' in execution:
+        report['gripper'] = execution['gripper']
+    return report

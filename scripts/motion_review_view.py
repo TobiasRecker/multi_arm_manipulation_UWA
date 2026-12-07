@@ -70,6 +70,8 @@ class Timeline:
             tracks = [Track(item) for item in group['trajectories'].values()]
             if not tracks or set(group['arms']) != set(group['trajectories']):
                 raise ValueError('Incomplete arm group')
+            if tool := group.get('tool_trajectory'):
+                tracks.append(Track(tool))
             names = [name for track in tracks for name in track.names]
             if len(names) != len(set(names)) or not set(names) <= pose.keys():
                 raise ValueError('Joint names disagree with the group start')

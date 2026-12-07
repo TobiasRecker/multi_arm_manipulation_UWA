@@ -5,6 +5,7 @@ import argparse
 from collections import deque
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -564,7 +565,8 @@ def compare_mock_replays(directory, reference, chains, description, report):
 
 def check_pilot_geometry(directory, proof_path, proof, reference, joint_samples):
     """Check recorded Mock joints offline with both holder-based carton poses and their mean."""
-    from carton_sync_geometry import HeldCarton, JAW, JOINTS
+    from carton_sync_geometry import HeldCarton, JAW, JOINTS, PADS
+    from plan_carton_sync_grasp import jaw_at
 
     controller = proof_path.with_name('controller.json')
     if sha256(controller) != proof['controller_sha256']:
@@ -588,19 +590,46 @@ def check_pilot_geometry(directory, proof_path, proof, reference, joint_samples)
     scene.neighbor_gap_m = float('inf')
     scene.enable_pilot_clamp_check()
     samples = [(0., {}), *joint_samples]
+    closure = None
+    if proof.get('close_on_return'):
+        close_stage = next(stage for stage in plan['stages'] if stage['id'] == 'close_while_moving')
+        closure = tuple(close_stage[key] - start['time_s'] for key in ('start_s', 'end_s'))
+        _, max_jaw = scene.physical.bounds[JAW]
+        jaw_sweep = np.linspace(0., max_jaw, math.ceil(max_jaw / .04) + 1)
+        contact_samples = dict(closed=0, both_pads_at_mean=0)
     for elapsed, joints in samples:
         state.update(joints)
         pair = [scene.problem.chains[arm].forward(state) @ reference.from_tcp[arm] for arm in HOLDERS]
+        mean = mean_pose(pair)
         try:
-            scene.check(mean_pose(pair), state)
-            if not all(scene.physical_check(pose, state, 0.) for pose in pair):
+            closing = closure is not None and elapsed >= closure[0]
+            scene.check(mean, state, allow_pads=closing)
+            if closing:
+                for estimate, pose in zip((*HOLDERS, 'mean'), (*pair, mean), strict=True):
+                    for angle in jaw_sweep:
+                        if not scene.physical_check(pose, state, angle, PADS):
+                            raise ValueError(f'Finger sweep intersects the carton outside the pads at {angle:.3f} rad '
+                                             f'for the {estimate} carton pose')
+                if elapsed >= closure[1]:
+                    contact_samples['closed'] += 1
+                    jaw = jaw_at(elapsed, proof['nominal_closed_jaw_rad'], closure)
+                    try:
+                        scene.check_closed_contacts(mean, state, jaw)
+                    except ValueError:
+                        pass
+                    else:
+                        contact_samples['both_pads_at_mean'] += 1
+            elif not all(scene.physical_check(pose, state, 0.) for pose in pair):
                 raise ValueError('Moving carton collision for a holder-based pose')
         except ValueError as error:
             raise ValueError(f'Pilot Mock geometry at {elapsed:.3f} s: {error}') from error
-    return dict(checked_samples=len(samples), minimum_neighbor_gap_m=scene.neighbor_gap_m,
-                minimum_forearm_flange_m=scene.forearm_flange_min_m,
-                carton_pose_estimates=['right_front', 'right_rear', 'mean'],
-                scope='Sampled Mock joints and rigid carton geometry with the follower open, without a deformation model.')
+    geometry = dict(checked_samples=len(samples), minimum_neighbor_gap_m=scene.neighbor_gap_m,
+                    minimum_forearm_flange_m=scene.forearm_flange_min_m,
+                    carton_pose_estimates=['right_front', 'right_rear', 'mean'],
+                    scope='Sampled Mock joints and rigid carton geometry, without a deformation model.')
+    if closure is not None:
+        geometry.update(jaw_angle_samples=len(jaw_sweep), contact_samples=contact_samples)
+    return geometry
 
 
 def pilot_tracking_advisories(replay):
@@ -677,6 +706,8 @@ def main():
                         or not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.)):
                     raise ValueError(f'Cartesian pilot replay requires the fixed {standoff_mm} mm contact-free reference')
                 report['pilot_standoff_mm'] = standoff_mm
+                if proof.get('close_on_return'):
+                    report['close_on_return'] = True
                 command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'])
                 report['environment']['holder_controllers'] = 'mur_control/IntegratedCartesianAdmittanceController'
                 report['environment']['left_command_limits'] = command_limits
@@ -690,6 +721,9 @@ def main():
                     'Only the periodic section and the return to upright are replayed in Mock. Entry is covered by the offline plan.',
                     f'Tracking comparisons describe the open, contact-free {standoff_mm} mm Avocado carton pilot.',
                 ]
+                if proof.get('close_on_return'):
+                    report['limitations'][0] = 'Kinematic replay with geometric jaw sweep and no physical gripping force.'
+                    report['limitations'][-1] = 'Pad contact and force on the real carton are observations for the reviewed trial.'
                 replay, joint_samples = run_experiment(directory, reference, chains, description, report,
                                                        compensated=True, cartesian_holders=True,
                                                        command_limits=command_limits)

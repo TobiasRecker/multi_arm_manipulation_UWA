@@ -48,6 +48,13 @@ straddle the rim. The gripper stays open through entry, rotation and the
 final upright hold. The complete path and the geometry of the open gripper
 are checked from the measured start for each distance.
 
+At **Open grasp position (0 mm)**, **Close Left rear during the return to
+upright** selects the first moving-grasp trial. **Review first moving grasp**
+shows one closing command and the complete return to upright. Both right
+arms maintain their existing grips. The trial ends upright. The execution
+report records the gripper result and when the first contact indication
+arrived relative to the arm motion.
+
 The preparation saves the four-arm snapshot, the qualified model replay
 and a current OAK4 photo. Before choosing **Review … pilot**, click
 **Carton is still held** and confirm that both left grippers are empty and

@@ -1,4 +1,4 @@
-"""Task-owned MATCH controllers for one reviewed, contact-free rotation."""
+"""Task-owned MATCH controllers for one reviewed carton rotation."""
 
 from pathlib import Path
 import time
@@ -174,7 +174,7 @@ class CartonSyncSession:
         message.twist.angular.x, message.twist.angular.y, message.twist.angular.z = map(float, twist[3:])
         self.publishers[arm].publish(message)
 
-    def follow(self, generation, result):
+    def follow(self, generation, result, *, on_phase=None):
         """Publish one finite common reference. Feedback error is recorded for the operator."""
         self.client.wait(lambda: all(arm in self.states and arm in self.equilibria for arm in ARMS), timeout=3.)
         self.protection_generation(generation)
@@ -201,6 +201,8 @@ class CartonSyncSession:
                 for arm in ARMS:
                     self.command(arm, equilibrium_command(self.equilibria[arm], *targets[arm], self.limits))
                 next_command = now + .01
+                if on_phase is not None:
+                    on_phase(now - start)
                 if 0. <= now - start <= length:
                     actual = self.reference.bases[WORKER] @ self.chains[WORKER].forward(latest[1])
                     projected = projected_tcp_standoff(self.reference, now - start, desired, actual)

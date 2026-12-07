@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the reviewed finite contact-free pilot on the active N100 minimal runtime."""
+"""Execute a reviewed carton pilot on the active N100 minimal runtime."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -20,10 +20,15 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
-from carton_sync_standoff import DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, pilot_tracking_phase
+from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_ON_RETURN_PHASES,
+                                  DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, pilot_tracking_phase)
 from carton_sync_tracking import ARMS, HOLDERS, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
+from rclpy.action import ActionClient
+from uwa_cell_gripper_control.api import CLOSE, endpoint
+from uwa_cell_gripper_control.client import GripperClient
+from uwa_cell_gripper_interfaces.action import GripperCommand
 from uwa_cell_motion.common import config, dump
 from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.minimal_execution import MinimalHardwareClient
@@ -36,6 +41,47 @@ ROOT = Path('src/multi_arm_manipulation_UWA')
 
 def stage_event(phase, state):
     print('SYNC_PHASE ' + json.dumps(dict(phase=phase, state=state)), flush=True)
+
+
+class MovingClosure:
+    def __init__(self, client, closure, result):
+        self.client, self.closure, self.result = client, closure, result
+        self.action = ActionClient(client, GripperCommand, endpoint(WORKER, 'hardware') + '/operate')
+        self.sent = None
+        self.start = None
+        if not self.action.wait_for_server(timeout_sec=5.):
+            raise RuntimeError('Left-rear gripper action is unavailable.')
+
+    def advance(self, elapsed):
+        if self.sent is None and self.closure['phase_s'] <= elapsed < self.closure['end_s']:
+            goal = GripperCommand.Goal(operation=CLOSE, opening_percent=0.,
+                                       force_raw=self.closure['force_raw'], speed_raw=self.closure['speed_raw'],
+                                       timeout_s=15.)
+            self.result['command_phase_s'] = elapsed
+            self.start = time.monotonic() - elapsed
+            self.sent = self.action.send_goal_async(goal, feedback_callback=self.feedback)
+            stage_event('close_while_moving', 'submitted')
+
+    def feedback(self, message):
+        registers = json.loads(message.feedback.status_json)['registers']
+        if registers.get('PRE') == 255 and registers.get('OBJ') == 2:
+            self.result.setdefault('first_contact_report_phase_s', time.monotonic() - self.start)
+
+    def finish(self):
+        if self.sent is None:
+            raise RuntimeError('The reviewed closing window passed before the gripper command.')
+        self.client.wait(self.sent.done, timeout=3.)
+        handle = self.sent.result()
+        if not handle.accepted:
+            raise RuntimeError('The left-rear close command was rejected.')
+        pending = handle.get_result_async()
+        self.client.wait(pending.done, timeout=18.)
+        answer = pending.result().result
+        self.result.update(success=answer.success, message=answer.message,
+                           contact_detected=answer.contact_detected, position_raw=answer.position_raw,
+                           status=json.loads(answer.status_json or '{}'))
+        if not answer.success:
+            raise RuntimeError('The left-rear close result was unconfirmed: ' + answer.message)
 
 
 def native_validate(plan, problem):
@@ -53,9 +99,21 @@ def native_validate(plan, problem):
                          [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]):
         raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
     standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
-    periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+    closure = plan.get('closure')
+    periodic = (CLOSE_ON_RETURN_PHASES if closure else
+                ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open'))
     if [(group['phase'], tuple(group['arms'])) for group in groups[split:]] != [(phase, ARMS) for phase in periodic]:
         raise ValueError('The Cartesian phase sequence differs from the frozen pilot.')
+    if closure:
+        close_index = periodic.index('close_while_moving')
+        phase_s = sum(group['duration_s'] for group in groups[split:split + close_index])
+        end_s = phase_s + groups[split + close_index]['duration_s']
+        if (standoff_mm != 0 or sequence != [('enter_standoff', (WORKER,))] or
+                closure['arm'] != WORKER or closure['force_raw'] != CARTON_GRIP_FORCE_RAW or
+                closure['speed_raw'] != CARTON_GRIP_SPEED_RAW or
+                not math.isclose(closure['phase_s'], phase_s, abs_tol=1e-6) or
+                not math.isclose(closure['end_s'], end_s, abs_tol=1e-6)):
+            raise ValueError('The reviewed closing command must match the left-rear return phase.')
     reference = plan['reference']
     distances = reference['left_offset_m']
     rates = reference['left_offset_rate_m_s']
@@ -88,6 +146,8 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
     check_start(client, plan['start'], ARMS)
     store.check_active(ticket, component)
     client.activate(ARMS)
+    closure = (MovingClosure(client, plan['closure'], result.setdefault('gripper', {}))
+               if plan.get('closure') else None)
     session = CartonSyncSession(client, plan['preview']['robot_description'], plan['reference'], plan['command_limits'])
     result['controller_profiles'] = session.prepare(directory)
     save()
@@ -113,8 +173,8 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
         session.switch(CONTROLLER, session.jtc, generation, result['cartesian_activated'])
         store.check_active(ticket, component)
         stage_event(pilot_tracking_phase(plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)), 'running')
-        session.follow(generation, result)
-        stage_event('stop_upright_open', 'holding')
+        session.follow(generation, result, on_phase=closure.advance if closure else None)
+        stage_event('stop_upright_all_held' if closure else 'stop_upright_open', 'holding')
         session.switch(session.jtc, CONTROLLER, generation, result['joint_control_restored'])
     except BaseException:
         pending = [arm for arm in result['cartesian_activated'] if arm not in result['joint_control_restored']]
@@ -126,6 +186,11 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
         raise
     finally:
         save()
+    if closure:
+        closure.finish()
+        contact_phase = closure.result.get('first_contact_report_phase_s')
+        if contact_phase is not None:
+            closure.result['contact_reported_before_arm_hold'] = contact_phase < session.reference.times[-1]
 
 
 def run(args):
@@ -158,6 +223,14 @@ def run(args):
             ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'), ROOT / 'config/hardware_inventory.yaml')
         native_validate(plan, problem)
         require_external_control()
+        closure = plan.get('closure')
+        if closure:
+            with GripperClient(WORKER) as gripper:
+                state = gripper.status()
+            registers = state['registers']
+            if (not state['actuation_enabled'] or state['busy'] or not 0 <= registers['POS'] <= 25
+                    or tuple(registers[key] for key in ('ACT', 'STA', 'FLT')) != (1, 3, 0)):
+                raise ValueError('Left rear must be activated, open and ready for the reviewed close.')
         photo = entry_photo(args.photo, args.metadata, entry_state_sha256=args.sha256)
         component = hashlib.sha256(f"{args.sha256}/{photo['original_sha256']}".encode()).hexdigest()
         preview = {**plan['preview'], 'image': photo}
@@ -170,7 +243,15 @@ def run(args):
             mock_note += f' Minimum projected TCP stand-off {minimum_offset * 1000:.2f} mm.'
         summary = f'Synchronize held carton · {standoff_mm} mm pilot'
         motion_note = ''
-        if carton_raise:
+        if closure:
+            summary = 'Synchronize held carton · first moving grasp'
+            motion_note = (f'Left rear closes once during the return to upright with '
+                           f'FOR={closure["force_raw"]}, SPE={closure["speed_raw"]}. '
+                           'Both right holders keep their grip. Observe pad contact and the upright hold. ')
+            if contact := mock.get('contact_samples'):
+                mock_note += (f' The rigid Mock showed both pads at the mean carton pose in '
+                              f'{contact["both_pads_at_mean"]} of {contact["closed"]} closed samples. ')
+        elif carton_raise:
             x_angle, z_angle = plan['rotation_amplitudes_deg']
             summary += f' · raise {carton_raise} mm'
             motion_note = (f'Both right arms first raise the carton vertically by {carton_raise} mm. '
@@ -181,7 +262,7 @@ def run(args):
             x_angle, z_angle = plan['rotation_amplitudes_deg']
             motion_note = (f'The carton turns ±{x_angle:g}° about X and ±{z_angle:g}° about Z at the current height. '
                            'Left rear stays open through the entry, rotation and upright hold. ')
-        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary=summary,
+        meta = dict(task=SYNC_TASK, stage='motion', risk='high' if closure else 'medium', summary=summary,
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
                             f'transfer and entry, one steady rotation at a {standoff_mm} mm stand-off, and the return upright. '
                             f'{motion_note}Only Left rear moves during its entry while the right holders stay in place. '

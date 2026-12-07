@@ -47,7 +47,7 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  syncRun: null, syncConnectionError: "", syncStandoffMm: null, syncCartonRaise: false, polling: false,
+  syncRun: null, syncConnectionError: "", syncStandoffMm: null, syncCartonRaise: false, syncCloseOnReturn: false, polling: false,
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
@@ -375,9 +375,14 @@ function syncCartonRaiseAvailable(program) {
   return program.pilot_carton_raise_available && syncStandoff(program) === 30;
 }
 
+function syncCloseAvailable(program) {
+  return program?.pilot_close_on_return_available && syncStandoff(program) === 0;
+}
+
 function syncPilotLabel(program, mode) {
   const action = mode === "live" ? "Review" : "Prepare";
   const distance = syncStandoff(program);
+  if (syncCloseAvailable(program) && state.syncCloseOnReturn) return `${action} first moving grasp`;
   if (distance === 0) return `${action} open grasp position (0 mm)`;
   const raised = syncCartonRaiseAvailable(program) && state.syncCartonRaise ? "raised " : "";
   return `${action} ${raised}${distance} mm pilot`;
@@ -621,6 +626,7 @@ function actions(program) {
         select.addEventListener("change", () => {
           state.syncStandoffMm = program.pilot_standoffs_mm[select.selectedIndex];
           state.syncCartonRaise = false;
+          state.syncCloseOnReturn = false;
           updateActions();
         });
         section.append(label);
@@ -643,6 +649,18 @@ function actions(program) {
         const availability = element("span");
         availability.id = "sync-carton-raise-availability";
         label.append(checkbox, document.createTextNode(" Raise carton 40 mm for ±10° rotation"), availability);
+        section.append(label);
+      }
+      if (program.plan_available && program.pilot_close_on_return_available) {
+        const label = element("label", "home-check");
+        const checkbox = element("input");
+        checkbox.type = "checkbox";
+        checkbox.id = "sync-close-on-return";
+        checkbox.addEventListener("change", () => {
+          state.syncCloseOnReturn = checkbox.checked;
+          updateActions();
+        });
+        label.append(checkbox, document.createTextNode(" Close Left rear during the return to upright"));
         section.append(label);
       }
       for (const blocker of new Set([program.plan_blocker, program.live_blocker, program.archive_blocker].filter(Boolean))) {
@@ -1233,8 +1251,14 @@ function updateActions() {
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
   const atCurrentHeight = program?.kind === "carton_sync_grasp" && syncCurrentHeightStandoffs.includes(syncStandoff(program));
+  const closeOnReturn = syncCloseAvailable(program) && state.syncCloseOnReturn;
   const currentHeightNote = document.querySelector("#sync-current-height");
-  if (currentHeightNote) currentHeightNote.hidden = !atCurrentHeight;
+  if (currentHeightNote) currentHeightNote.hidden = !atCurrentHeight || closeOnReturn;
+  const closeCarton = document.querySelector("#sync-close-on-return");
+  if (closeCarton) {
+    closeCarton.parentElement.hidden = !syncCloseAvailable(program);
+    closeCarton.checked = Boolean(closeOnReturn);
+  }
   const raiseCarton = document.querySelector("#sync-carton-raise");
   if (raiseCarton) {
     const available = syncCartonRaiseAvailable(program);
@@ -1476,6 +1500,7 @@ async function start(program, mode) {
       if (synchronizedPilot && program.pilot_standoffs_mm) {
         payload.options.pilot_standoff_mm = syncStandoff(program);
         if (syncCartonRaiseAvailable(program) && state.syncCartonRaise) payload.options.raise_carton = true;
+        if (syncCloseAvailable(program) && state.syncCloseOnReturn) payload.options.close_on_return = true;
       }
     }
     const run = normalizeRun(await request("/api/runs", {
