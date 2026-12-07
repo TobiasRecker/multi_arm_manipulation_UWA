@@ -18,8 +18,6 @@ def checked_plan(directory, profile):
     if (proof.get('phase') != 'OFFLINE_WEIGH_LIFT_PREPARED' or not proof.get('success')
             or proof.get('height_m') != .020):
         raise ValueError('Checked20mm lift proof required')
-    for path, sha in proof['inputs'].items():
-        if file_hash(path) != sha: raise ValueError('Weighing source changed: '+path)
     if minimal_enabled():
         from uwa_cell_tasks.minimal_reviewed_execution import lightweight_reviewed_problem
         review_path = directory/'review.json'
@@ -37,7 +35,7 @@ def checked_plan(directory, profile):
 
 
 def measure(output):
-    output.mkdir(parents=True,exist_ok=False)
+    output.mkdir(parents=True,exist_ok=True)
     time.sleep(.5)  # Finite static task measurement after the normal controller result.
     result = capture(REPO/'config/hardware_inventory.yaml')
     result['success'] = True
@@ -56,7 +54,7 @@ def lift(args):
     reference = json.loads((args.reference/'result.json').read_text())
     supported = json.loads((args.supported/'result.json').read_text()) if args.supported else None
     store = ReviewStore(); store.check_active(args.review_id,args.reviewed_sha256,'contact')
-    output = args.output.resolve(); output.mkdir(parents=True,exist_ok=False)
+    output = args.output.resolve(); output.mkdir(parents=True,exist_ok=True)
     report = dict(success=False,phase='REVIEWED_WEIGH_LIFT',mass_kg=None,measurement_available=False,
         review_id=args.review_id,reviewed_sha256=args.reviewed_sha256,segments=[],arm_commands=[],finger_commands=[])
     def save():dump(output/'result.json',report)

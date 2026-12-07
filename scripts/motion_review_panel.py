@@ -79,7 +79,6 @@ class ReviewPanel(QtWidgets.QWidget):
         self.closing_session = False
         self.active_session = None
         self.stopping = False
-        self.revoking = False
         self.ignore_reply = False
         self.unseen = set()
         self.history_ids = None
@@ -95,21 +94,12 @@ class ReviewPanel(QtWidgets.QWidget):
         self.rpc = QtCore.QProcess(self)
         self.rpc.finished.connect(self.receive)
         self.rpc.errorOccurred.connect(self.rpc_error)
-        self.veto = QtCore.QProcess(self)
-        self.veto.finished.connect(self.veto_finished)
-        self.veto.errorOccurred.connect(lambda error: self.veto_finished(127) if
-            error == QtCore.QProcess.ProcessError.FailedToStart else None)
         page = QtWidgets.QVBoxLayout(self)
         page.setContentsMargins(10, 6, 10, 8)
 
-        self.session = plain('Checking the work-area release…')
+        self.session = plain('Connecting to Motion Review…')
         self.session.setStyleSheet('font-weight:bold;color:#17394f')
-        self.area_button = QtWidgets.QPushButton('Release work area for session')
-        self.area_button.clicked.connect(self.toggle_area)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.session, 1)
-        row.addWidget(self.area_button)
-        page.addLayout(row)
+        page.addWidget(self.session)
 
         self.requests = QtWidgets.QComboBox()
         self.requests.currentIndexChanged.connect(self.select)
@@ -183,11 +173,8 @@ class ReviewPanel(QtWidgets.QWidget):
         grid.addWidget(self.speed_value, 4, 1)
         grid.addWidget(self.save_speed, 3, 2)
 
-        self.series = plain()
-        self.series_button = QtWidgets.QPushButton('Authorize test series…')
-        self.series_button.clicked.connect(self.edit_series)
-        grid.addWidget(self.series, 5, 0, 1, 2)
-        grid.addWidget(self.series_button, 5, 2)
+        self.speed_note = plain()
+        grid.addWidget(self.speed_note, 5, 0, 1, 3)
         page.addWidget(settings)
         self.feedback = plain('Connecting…')
         self.feedback.setStyleSheet('background:#17314a;color:white;font-weight:700;padding:8px')
@@ -201,30 +188,25 @@ class ReviewPanel(QtWidgets.QWidget):
 
     def controls(self):
         connected = self.status is not None
-        busy = (self.current and self.current[0] not in ('status', 'export')) or self.next_action or self.revoking
+        busy = (self.current and self.current[0] not in ('status', 'export')) or self.next_action
         enabled = connected and not busy
-        for control in (self.area_button, self.trust, self.speed, self.save_trust,
-                        self.save_speed, self.series_button):
+        for control in (self.trust, self.speed, self.save_trust, self.save_speed):
             control.setEnabled(bool(enabled))
         self.task.setEnabled(bool(enabled))
         settings = self.status['settings'] if connected else {}
         current = self.task.currentData()
-        trust_current = settings.get('task') == current and (
-            current != CORNER_TASK or settings.get('speed_scope') == 'task')
+        trust_current = settings.get('task') == current
         self.trust.setEnabled(bool(enabled and trust_current))
         self.save_trust.setEnabled(bool(enabled and trust_current))
         self.speed.setEnabled(bool(enabled and trust_current))
         self.save_speed.setEnabled(bool(enabled and trust_current and self.speed_draft is not None))
-        self.area_button.setEnabled(bool((self.active_session or enabled) and not self.revoking))
-        self.series_button.setEnabled(bool(enabled and trust_current and self.status['area_released']
-                                           and self.task.currentData() not in OPERATOR_SPEED_NOTES))
         self.preview.setEnabled(bool(self.export and self.export['preview'].get('robot_description')
                                      and self.export['preview'].get('start')))
         pending = self.item and self.item.get('status') == 'pending'
         for kind, button in self.decisions.items():
             allowed = enabled and pending
             if kind == 'approve':
-                allowed = allowed and self.export and self.status.get('area_released')
+                allowed = allowed and self.export
                 if self.item and (self.item.get('stage') == 'contact' or self.item.get('task') == SYNC_TASK):
                     allowed = allowed and not self.photo.isNull()
             button.setEnabled(bool(allowed))
@@ -240,7 +222,7 @@ class ReviewPanel(QtWidgets.QWidget):
         self.controls()
 
     def refresh(self):
-        if self.current is None and not (self.revoking or self.closing_session or self.stopping):
+        if self.current is None and not (self.closing_session or self.stopping):
             self.run(['status', '--task', self.task.currentData()])
 
     def command(self, args):
@@ -296,7 +278,7 @@ class ReviewPanel(QtWidgets.QWidget):
             if verb == 'status':
                 self.render_status(data)
             elif verb == 'export':
-                if self.export_request_key != (data['id'], data['sha256']):
+                if self.export_request_key != (data['id'], data.get('sha256', '')):
                     raise ValueError('Export revision has changed. Refresh the request.')
                 self.render_export(data)
                 if self.retried_export == self.key:
@@ -309,7 +291,7 @@ class ReviewPanel(QtWidgets.QWidget):
             retry = verb == 'export' and isinstance(exc, ConnectionError) and self.retried_export != self.key
             if verb == 'status':
                 self.status = None
-                self.session.setText('CONNECTION LOST · Work area status unknown')
+                self.session.setText('CONNECTION LOST · Motion review unavailable')
                 self.summary.setText('Motion review unavailable')
                 self.item = None
                 self.clear_export()
@@ -332,55 +314,22 @@ class ReviewPanel(QtWidgets.QWidget):
         else:
             self.fetch_if_needed()
 
-    def revoke_area(self):
-        # Keep revocation responsive during an image transfer or outstanding decision.
-        if not self.active_session or self.revoking:
-            return
-        self.revoking = True
-        self.ignore_reply = self.current is not None
-        self.next_action = None
-        self.feedback.setText('Revoking the work-area release…')
-        self.controls()
-        self.start_rpc(self.veto, ['area', '--state', 'revoke', '--session', self.active_session])
-
-    def veto_finished(self, code, *_):
-        if not self.revoking or self.stopping:
-            return
-        self.revoking = False
-        raw = bytes(self.veto.readAllStandardOutput())
-        self.veto.readAllStandardError()
-        try:
-            data = json.loads(raw) if raw.strip() else {}
-            if code or data.get('error') or data['area_released']:
-                raise ValueError(data.get('error') or 'No acknowledgement')
-            self.render_status(data)
-            self.feedback.setText('WORK AREA RELEASE REVOKED')
-            if self.closing_session:
-                self.timer.stop()
-                self.safeToQuit.emit()
-        except (TypeError, KeyError, ValueError) as exc:
-            self.closing_session = False
-            self.feedback.setText('REVOCATION UNCONFIRMED · ' + str(exc))
-        self.controls()
-
     def awaiting_operator(self, item):
         settings = self.status["settings"]
         threshold = {"low": 50, "medium": 100}.get(item.get("risk"), 101)
-        return (not self.status.get("area_released") or item.get("explicit_regular_start")
-                or settings["trust"] < threshold or item.get("task") != settings.get("task"))
+        return settings["trust"] < threshold or item.get("task") != settings.get("task")
 
     def render_status(self, data):
         settings, items = data['settings'], data['pending']
         self.audit.emit('review connection', 'connected')
-        self.audit.emit('review state', {'area_released': data['area_released'], 'settings': settings,
+        self.audit.emit('review state', {'settings': settings,
                                         'requests': [(row['id'], row['status']) for row in items],
                                         'latest': (data.get('history') or [None])[0]})
         previous = (self.status or {}).get('settings', {})
         reconnect = self.status is None
         self.status = data
-        self.active_session = data['session_id'] if data['area_released'] else None
-        self.session.setText('WORK AREA RELEASED · Current session' if data['area_released'] else 'WORK AREA AWAITS RELEASE')
-        self.area_button.setText('Revoke area release' if data['area_released'] else 'Release work area for session')
+        self.active_session = data.get('session_id')
+        self.session.setText('MOTION REVIEW READY')
         if settings['task'] == self.task.currentData() and (
                 settings['task'] != previous.get('task') or settings['trust'] != previous.get('trust')):
             self.trust.setValue((0, 50, 100).index(settings['trust']))
@@ -391,15 +340,7 @@ class ReviewPanel(QtWidgets.QWidget):
                 self.speed.setValue(round(3*settings['speed_percent']))
             self.speed_draft = None
             self.speed_value.setText(speed_text(settings['speed_percent']))
-        series = settings.get('series')
-        if settings['task'] == CORNER_TASK and settings.get('speed_scope') != 'task':
-            self.series.setText('Corner settings require the updated N100 Motion Review backend.')
-        elif settings['task'] in OPERATOR_SPEED_NOTES:
-            self.series.setText(OPERATOR_SPEED_NOTES[settings['task']])
-        else:
-            self.series.setText(f"Test series · {series['name']} · minimum {series['min_percent']:g}%"
-                                if series else 'Agent speed reductions require your consent.')
-        self.series_button.setText('End test series' if series else 'Authorize test series…')
+        self.speed_note.setText(OPERATOR_SPEED_NOTES.get(settings['task'], ''))
         fresh = [item for item in items if item['status'] == 'pending' and item['id'] not in self.unseen and self.awaiting_operator(item)]
         self.unseen = {item['id'] for item in items if self.awaiting_operator(item)}
         prev_id = fresh[0]['id'] if fresh else self.key[0] if self.key else None
@@ -445,7 +386,7 @@ class ReviewPanel(QtWidgets.QWidget):
 
     def select(self, *_):
         item = self.requests.currentData()
-        key = (item['id'], item['sha256']) if item else None
+        key = (item['id'], item.get('sha256', '')) if item else None
         changed = self.key != key
         self.key, self.item = key, item
         if changed:
@@ -471,7 +412,7 @@ class ReviewPanel(QtWidgets.QWidget):
         if 'joint_limit_rad_s' in item:
             cap = f"{2.5 * item['speed_percent']:.4g} mm/s TCP  ·  {item['joint_limit_rad_s']:.4g} rad/s per joint"
         self.details.setText(f"{item['risk'].upper()} risk  ·  {item['reason']}\n{arms}{clock}\n"
-                             f"Arm speed cap  ·  {cap}  ·  Plan {item['sha256'][:12]}")
+                             f"Arm speed cap  ·  {cap}  ·  Plan {(item.get('sha256') or '')[:12]}")
         self.preview.setText('Show corner path in RViz' if corner else
                              'Show held pose in RViz' if item['stage'] == 'contact' else 'Open RViz')
         if item.get('explicit_regular_start'):
@@ -482,11 +423,11 @@ class ReviewPanel(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(0, self.fetch_if_needed)
 
     def fetch_if_needed(self):
-        if self.key and not (self.current or self.revoking or self.closing_session or self.stopping) and self.export is None and self.key != self.failed_export:
+        if self.key and not (self.current or self.closing_session or self.stopping) and self.export is None and self.key != self.failed_export:
             self.run(['export', '--id', self.key[0]])
 
     def render_export(self, data):
-        if self.key != (data['id'], data['sha256']):
+        if self.key != (data['id'], data.get('sha256', '')):
             return
         groups = data['preview'].get('groups', [])
         if groups:
@@ -507,10 +448,9 @@ class ReviewPanel(QtWidgets.QWidget):
             self.schedule.setText('  →  '.join(lines))
             self.schedule.show()
         image = data['preview'].get('image')
-        if self.item['stage'] == 'contact' or self.item['task'] == SYNC_TASK:
-            original = self.item.get('capture_sha256', '')
-            if not image or len(original) != 64 or image.get('original_sha256') != original:
-                raise ValueError('Review photograph does not match the requested capture')
+        original = self.item.get('capture_sha256') or ''
+        if image and original and image.get('original_sha256') and image.get('original_sha256') != original:
+            raise ValueError('Review photograph does not match the requested capture')
         if image:
             raw = base64.b64decode(image['data_base64'], validate=True)
             if image.get('display_sha256') and hashlib.sha256(raw).hexdigest() != image['display_sha256']:
@@ -590,31 +530,8 @@ class ReviewPanel(QtWidgets.QWidget):
         if self.key and self.decisions[decision].isEnabled():
             self.command(['decide', '--id', self.key[0], '--sha256', self.key[1], '--decision', decision])
 
-    def toggle_area(self):
-        if self.active_session:
-            self.revoke_area()
-        elif self.status:
-            self.command(['area', '--state', 'release', '--session', self.status['session_id'] or 'new'])
-
-    def edit_series(self):
-        settings = self.status['settings']
-        if settings.get('series'):
-            self.command(['settings', '--end-series'])
-            return
-        name, ok = QtWidgets.QInputDialog.getText(self, 'Authorize test series', 'Test series name')
-        if not ok or not name.strip():
-            return
-        current = settings['speed_percent']
-        minimum, ok = QtWidgets.QInputDialog.getDouble(self, 'Authorize agent speed reductions',
-            'Lowest speed the agent may select for this series (%)', current, min(.01, current), current, 2)
-        if ok:
-            self.command(['settings', '--series-name', name.strip(), '--series-min-percent', str(minimum)])
-
     def request_quit(self):
-        if self.active_session:
-            self.closing_session = True
-            self.revoke_area()
-        elif self.next_action or (self.current and self.current[0] not in ('status', 'export')):
+        if self.next_action or (self.current and self.current[0] not in ('status', 'export')):
             self.feedback.setText('Waiting for the current decision to finish. Try Quit again.')
         else:
             self.safeToQuit.emit()
@@ -622,7 +539,7 @@ class ReviewPanel(QtWidgets.QWidget):
     def shutdown(self):
         self.stopping = True
         self.timer.stop()
-        for process in (self.rpc, self.veto):
+        for process in (self.rpc,):
             if process.state() != QtCore.QProcess.ProcessState.NotRunning:
                 process.kill()
                 process.waitForFinished(800)

@@ -471,8 +471,8 @@ function publishingSection(view, scan) {
   const section = panel("Save to Asset library");
   const controls = el("div", "scan-form");
   controls.append(el("p", "", scan.publish_available
-    ? "Save the captured views, coverage report and available model as a draft."
-    : "Capture views and assess current coverage to make a draft available."));
+    ? "Save the captured views and available model as a draft."
+    : "Capture views to make a draft available."));
   const save = button(scan.asset ? "Update asset draft" : "Save asset draft", "primary");
   save.disabled = !scan.publish_available;
   controls.append(save);

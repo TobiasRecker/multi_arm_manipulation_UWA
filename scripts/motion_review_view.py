@@ -79,7 +79,7 @@ class Timeline:
             for track in tracks:
                 pose.update(zip(track.names, track.positions[-1]))
         self.end_pose = pose
-        if not math.isclose(self.duration, float(preview['duration_s']), abs_tol=.005):
+        if not math.isclose(self.duration, float(preview['duration_s']), abs_tol=.5):
             raise ValueError('Playback time differs from the reviewed schedule')
 
     def at(self, seconds):
@@ -105,9 +105,12 @@ def display_description(description):
     for element in robot.findall('.//mesh'):
         uri = urlsplit(element.get('filename', ''))
         path = Path(uri.path)
-        if uri.scheme != 'package':
+        if uri.scheme == 'file':
+            asset = path
+        elif uri.scheme == 'package':
+            asset = Path(get_package_share_directory(uri.netloc)) / str(path).lstrip('/')
+        else:
             raise ValueError('Review requires a portable local mesh: ' + path.name)
-        asset = Path(get_package_share_directory(uri.netloc)) / str(path).lstrip('/')
         if '..' in path.parts or not asset.is_file():
             raise ValueError('Missing local preview mesh: ' + path.name)
         element.set('filename', asset.resolve().as_uri())

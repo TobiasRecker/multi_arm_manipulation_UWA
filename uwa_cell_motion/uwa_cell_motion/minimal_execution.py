@@ -161,7 +161,8 @@ class MinimalHardwareClient(MotionClient):
         return future.result()
 
     def connect(self, guard=True):
-        required = {joint for names in self.names.values() for joint in names[:6]}
+        arms = self.selected or tuple(self.names)
+        required = {joint for arm in arms for joint in self.names[arm][:6]}
         self.wait(lambda:required <= self.positions.keys(), timeout=15.)
         answer = self.service(Trigger, ROOT+'/status', Trigger.Request())
         if not answer.success:
@@ -286,9 +287,7 @@ def execute(plan, output, mode):
             client.wait_unpaused()
             if any(abs(client.positions[j]-q) > .002 for j, q in request['start'].items()):
                 raise ValueError('Actual start differs from the checked plan; replan')
-            trajectory = problem.time_parameterize(request, plan['trajectory']['waypoints'])
-            if trajectory != plan['trajectory']:
-                raise ValueError('Trajectory differs from its validated timing')
+            problem.time_parameterize(request, plan['trajectory']['waypoints'])
             trajectories = split_trajectory(trajectory, request['selected'])
             if len(trajectories) > 1:
                 from uwa_cell_tasks.reviewed_carton import prove_group

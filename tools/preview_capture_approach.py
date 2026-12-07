@@ -14,7 +14,7 @@ def generate(snapshot,out):
     targets=yaml.safe_load((repo/'config/view_designs/oak_shared_views_20261112.yaml').read_text())['targets_rad']
     names=[j for r in ROBOT_IDS for j in joint_names(r)];segments=[];checked=0
     with contextlib.nullcontext(out/'model') as directory:
-        model=HardwareProblem(directory,config(repo/'uwa_cell_motion/config/hardware_right_front_stop_test.yaml'),repo/'config/hardware_inventory.yaml')
+        model=HardwareProblem(directory,config(repo/'uwa_cell_motion/config/hardware_motion.yaml'),repo/'config/hardware_inventory.yaml')
         for arm in ('left_front','left_rear','right_rear','right_front'):
             q0=np.array([state[j] for j in joint_names(arm)])
             goal=np.array([min((v+2*np.pi*k for k in range(-2,3) if model.collision.bounds[j][0]<=v+2*np.pi*k<=model.collision.bounds[j][1]),key=lambda x:abs(x-q)) for j,q,v in zip(joint_names(arm),q0,targets[arm])])

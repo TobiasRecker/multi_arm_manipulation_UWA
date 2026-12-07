@@ -2,6 +2,7 @@
 """Serve the UWA program library on the workstation's loopback interface."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -169,7 +170,7 @@ class Runs:
         try:
             session = validate_session(read_json(path), config["intrinsics"])
         except (OSError, ValueError, KeyError, TypeError):
-            return {"calibrate_available": True, "live_blocker": "The OAK4 camera reference expired or is invalid. Recalibrate the camera."}
+            return {"calibrate_available": True, "live_blocker": "Invalid OAK4 camera reference. Recalibrate the camera."}
         result = {"calibrate_available": True, "live_blocker": None,
                   "camera_valid_from": session["valid_from"], "camera_valid_until": session["valid_until"]}
         if secondary := config.get('secondary_camera'):
@@ -344,11 +345,11 @@ class Runs:
         if program == HOME_PROGRAM and mode != 'demo':
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
-            options = home_request(options)
+            options = home_request(options, mode=mode)
         elif program == DRAWING_PROGRAM and mode != 'demo':
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
-            drawing_request(options)
+            drawing_request(options, mode=mode)
         elif program == CORNER_PROGRAM and mode != 'demo':
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
@@ -356,16 +357,18 @@ class Runs:
         elif program == SYNC_PROGRAM and mode in {'plan', 'live'}:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
-            validate_pilot_request(options)
+            validate_pilot_request(options, mode=mode)
         elif options is not None:
             raise ValueError("This program mode takes no scene options.")
         if program == SYNC_PROGRAM and (blocker := sync_catalog()["archive_blocker"]):
             raise ValueError(blocker)
-        with (self.directory / ".run.lock").open("a") as lease:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError("Another library run is already active.") from error
+        lock_ctx = (self.directory / ".run.lock").open("a") if mode == 'live' else nullcontext()
+        with lock_ctx as lease:
+            if lease is not None:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError("Another library run is already active.") from error
             if program == MULTI_CAMERA_PROGRAM and mode == 'setup' and self.live_config is None:
                 raise ValueError('Start the N100-enabled UWA Robot Power library to prepare the real arms.')
             if program == PEN_PROGRAM:
@@ -411,8 +414,9 @@ class Runs:
             started_at = now()
             with (output / "run.log").open("wb") as log:
                 # The runner keeps the lease even if the browser or server closes.
+                kwargs = {"pass_fds": (lease.fileno(),)} if lease is not None else {}
                 process = subprocess.Popen(command, cwd=WORKSPACE, stdout=log, stderr=subprocess.STDOUT,
-                                           start_new_session=True, pass_fds=(lease.fileno(),))
+                                           start_new_session=True, **kwargs)
             write_json(output / "run.json", dict(id=identifier, mode=mode, program=program, started_at=started_at,
                                                  pid=process.pid, stamp=process_stamp(process.pid)))
             Thread(target=self.record_exit, args=(process, output), daemon=True).start()

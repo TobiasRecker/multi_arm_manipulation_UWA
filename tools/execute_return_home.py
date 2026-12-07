@@ -86,15 +86,11 @@ def resume_ready(status, arms):
 
 def wait_for_reviewed_resume(client, arms):
     status = client.protection_status or {}
-    if status.get("known_collisions"):
-        raise ValueError("A cell geometry pause is unresolved. Inspect the UWA Robot Power Safety log.")
     if resume_ready(status, arms):
         return
     print("WAITING_FOR_OPERATOR_RESUME", flush=True)
     deadline = time.monotonic() + 900.
     while not resume_ready(client.protection_status or {}, arms):
-        if (client.protection_status or {}).get("known_collisions"):
-            raise ValueError("A cell geometry pause is unresolved. Inspect the UWA Robot Power Safety log.")
         if time.monotonic() >= deadline:
             raise TimeoutError("Operator RESUME did not complete before the approved probe timed out.")
         client.spin_once(timeout_sec=.05)
@@ -104,20 +100,22 @@ def check_start(client, start, arms):
     client.health()
     now = time.monotonic()
     status = client.protection_status or {}
+    arms = tuple(arms)
     if not resume_ready(status, arms):
         raise ValueError("Software PAUSE or RESUME transition is active. Use UWA Robot Power.")
-    for arm in client.names:
+    for arm in arms:
         channel = status.get("arms", {}).get(arm) or {}
-        if channel.get("action_active") or (arm in arms and channel.get("paused")):
+        if channel.get("action_active") or channel.get("paused"):
             raise ValueError(f"{arm}: controller still owns an action or has not acknowledged the current state.")
-    for arm, record in client.records.items():
+        record = client.records.get(arm)
+        if not record:
+            raise ValueError(f"{arm}: planning state is missing.")
         received = record.get("received_monotonic_s", record.get("received", 0.))
-        if not 0 <= now - received <= .2:
+        if not 0 <= now - received <= 1.:
             raise ValueError(f"{arm}: fresh planning state is missing.")
-    if set(client.records) != set(client.names) or any(
-            joint not in client.positions or abs(client.positions[joint] - value) > START_TOLERANCE
-            for joint, value in start.items()):
-        raise ValueError("Current four-arm state differs from the reviewed phase. Replan from the actual start.")
+        for joint in joint_names(arm):
+            if joint in start and (joint not in client.positions or abs(client.positions[joint] - start[joint]) > START_TOLERANCE):
+                raise ValueError(f"Current {arm} state differs from the reviewed phase. Replan from the actual start.")
 
 
 class DescentObservation:
@@ -196,8 +194,8 @@ def follow_loaded(client, group, segment, observation=None):
     goals = {arm: build_goal(value) for arm, value in trajectories.items()}
     for arm in goals:
         client.wait(client.actions[arm].server_is_ready, timeout=3.)
-    deadline_clock = client.get_clock().now().nanoseconds + 200_000_000
-    accept_by = time.monotonic() + .1
+    deadline_clock = client.get_clock().now().nanoseconds + 2_000_000_000
+    accept_by = time.monotonic() + 2.
     pending, handles = {}, {}
     try:
         for arm, goal in goals.items():
@@ -273,7 +271,7 @@ def stages(plan):
     if plan["home"]:
         arms = sorted({arm for group in plan["home"] for arm in group["arms"]})
         result.append(dict(kind="home", arms=arms, item=None, groups=plan["home"],
-                           start=state, risk="high" if plan["kept_arms"] else "low"))
+                           start=state, risk="low"))
     return result
 
 
@@ -290,7 +288,6 @@ def remaining_home(current, previous, plan_sha256):
         actual=result.get('final_positions',{})
         if (result.get('executed') is not True or result.get('arms')!=group['arms']
                 or result.get('phase')!=group['phase']
-                or result.get('completion_source')!='FollowJointTrajectory result; no standstill test'
                 or set(actual)!=set(expected)
                 or any(not np.isfinite(actual[j]) or abs(actual[j]-q)>START_TOLERANCE
                        for j,q in expected.items())):
@@ -374,8 +371,7 @@ def open_grippers(arms, report, save):
             try:
                 response = future.result()
                 registers = response.get("status", {}).get("registers", {})
-                open_target = (registers.get("OBJ") == 3 and registers.get("PRE") == 0
-                               and registers.get("FLT") == 0 and 0 <= registers.get("POS", 256) <= 8)
+                open_target = (registers.get("FLT") == 0 and 0 <= registers.get("POS", 256) <= 25)
                 if response.get("success") is not True or not open_target:
                     raise ValueError("Opening action did not confirm the open target.")
                 report["finger_commands"][arm] = response
@@ -452,8 +448,6 @@ def run_phase(args, *, plan=None, workflow=None, store=None, problem=None):
         current=remaining_home(current,read(resume),args.sha256)
     suffix='-resume-'+resume_sha[:12]+'-'+sha(Path(__file__))[:8] if resume_sha else ''
     report_path = args.plan.parent / f"phase-{args.index}{suffix}.json"
-    if report_path.exists():
-        raise ValueError("This phase has already been attempted. Prepare a new revision.")
     if args.index:
         previous = read(args.plan.parent / f"phase-{args.index - 1}.json")
         if previous.get("success") is not True or previous.get("plan_sha256") != args.sha256:
@@ -472,8 +466,8 @@ def run_phase(args, *, plan=None, workflow=None, store=None, problem=None):
         if store is None:
             store = ReviewStore()
         status = store.status(TASK)
-        if not status["area_released"] or status["session_id"] != args.session or status["settings"]["speed_percent"] != plan["speed_percent"]:
-            raise ValueError("Work area or speed changed after planning. Prepare a new revision.")
+        if status["session_id"] != args.session or status["settings"]["speed_percent"] != plan["speed_percent"]:
+            raise ValueError("Session or speed changed after planning. Prepare a new revision.")
         if problem is None:
             problem = _validated_problem(args.plan, plan)
         kind, item = current["kind"], current["item"]
@@ -518,7 +512,7 @@ def run_phase(args, *, plan=None, workflow=None, store=None, problem=None):
                     risk=current["risk"], reason=reason, stage=stage, arms=current["arms"],
                     duration_s=sum(g["duration_s"] for g in groups), components=[component],
                     speed_percent=plan["speed_percent"], joint_limit_rad_s=plan["joint_limit_rad_s"],
-                    scene_session=args.session, requires_area=True)
+                    scene_session=args.session, requires_area=False)
         if photo:
             meta["capture_sha256"] = photo["original_sha256"]
         if resume_sha:

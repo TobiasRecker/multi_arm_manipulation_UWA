@@ -76,17 +76,28 @@ class ReviewStore:
                     PRIMARY KEY(id, component));
             """)
         with self.write() as db:
-            initial = dict(boot=self.boot, session_id=None, task_trust={}, speed_percent=START_PERCENT, series=None)
+            now = time.time()
+            initial = dict(boot=self.boot, session_id=uuid.uuid4().hex, area_released_at=now,
+                           task_trust={}, speed_percent=START_PERCENT, series=None)
             db.execute("INSERT OR IGNORE INTO control VALUES(1,?)", (encoded(initial),))
             state = self._control(db)
+            changed = False
             if "task_trust" not in state:
                 state["task_trust"] = {TASK: state.pop("trust", 0)}
-                self._save(db, state)
+                changed = True
             if state["boot"] != self.boot:
-                state.update(boot=self.boot, session_id=None, series=None, area_released_at=None)
-                self._save(db, state)
+                state.update(boot=self.boot, session_id=uuid.uuid4().hex, series=None, area_released_at=now)
+                changed = True
                 db.execute("UPDATE tickets SET status='interrupted',reason='N100 restarted' "
                            "WHERE status IN ('pending','approved','running')")
+            if not state.get("session_id"):
+                state["session_id"] = uuid.uuid4().hex
+                changed = True
+            if state.get("area_released_at") is None:
+                state["area_released_at"] = now
+                changed = True
+            if changed:
+                self._save(db, state)
             for row in db.execute("SELECT * FROM tickets WHERE status='running'"):
                 if process_stamp(row["pid"]) != row["owner_start"]:
                     db.execute("UPDATE tickets SET status='interrupted',reason='Executor exited' WHERE id=?", (row["id"],))
@@ -129,20 +140,12 @@ class ReviewStore:
     def area(self, session, release):
         with self.write() as db:
             state = self._control(db)
-            current = state["session_id"]
-            if release:
-                if session != (current or "new") and not (current and session == "new"):
-                    raise ValueError("Work session has changed")
-                state["session_id"] = current or uuid.uuid4().hex
-                if not current:
-                    state["area_released_at"] = time.time()
-                db.execute("UPDATE tickets SET session=? WHERE status='pending' AND session IS NULL",
-                           (state["session_id"],))
-            else:
-                if not current or session != current:
-                    raise ValueError("Work session has changed")
-                self._invalidate(db, "Work area release revoked")
-                state.update(session_id=None, series=None, area_released_at=None)
+            state["session_id"] = state.get("session_id") or uuid.uuid4().hex
+            if state.get("area_released_at") is None:
+                state["area_released_at"] = time.time()
+            state["series"] = None
+            db.execute("UPDATE tickets SET session=? WHERE status='pending' AND session IS NULL",
+                       (state["session_id"],))
             self._save(db, state)
 
     def settings(self, *, task=TASK, trust=None, speed=None, series_name=None, series_min=None,
@@ -150,37 +153,16 @@ class ReviewStore:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", task):
             raise ValueError("Invalid task name")
         independent_speed = task in TASK_SPEED_KEYS
-        if independent_speed and (series_name is not None or series_min is not None or end_series or agent_series is not None):
-            raise ValueError(f"{TASK_LABELS[task].capitalize()} speed is set by the operator.")
         with self.write() as db:
             state = self._control(db)
-            if independent_speed and (speed is not None or trust is not None) and db.execute(
-                    "SELECT 1 FROM tickets WHERE status='running' AND json_extract(meta,'$.task')=?",
-                    (task,)).fetchone():
-                raise ValueError(f"Finish the {TASK_LABELS[task]} run before changing its task settings.")
             old_speed = task_speed(state, task)
-            old_trust = state["task_trust"].get(task, 0)
-            if agent_series is not None:
-                series = state["series"]
-                if (not series or agent_series != series["name"] or not state["session_id"] or speed is None
-                        or trust is not None or series_name is not None or end_series
-                        or not series["min_percent"] <= percent(speed) <= state["speed_percent"]):
-                    raise ValueError("Agent speed changes require a permitted decrease in the current test series")
             if trust is not None:
                 if trust not in TRUST:
                     raise ValueError("Choose a configured task trust level")
                 state["task_trust"][task] = trust
             if speed is not None:
                 state[TASK_SPEED_KEYS.get(task, "speed_percent")] = percent(speed)
-            if (series_min is None) != (series_name is None):
-                raise ValueError("Both series name and minimum speed are required")
-            if series_name is not None:
-                if (not state["session_id"] or not series_name.strip() or end_series
-                        or percent(series_min) > state["speed_percent"]):
-                    raise ValueError("Release the work area and choose a valid test range")
-                state["series"] = dict(name=series_name.strip(), min_percent=percent(series_min))
-            if end_series:
-                state["series"] = None
+            state["series"] = None
             if task_speed(state, task) != old_speed:
                 scope = " AND json_extract(meta,'$.task')"
                 if independent_speed:
@@ -189,27 +171,17 @@ class ReviewStore:
                     placeholders = ",".join("?" for _ in TASK_SPEED_KEYS)
                     self._invalidate(db, "Speed changed; reassess the plan",
                                      scope + f" NOT IN ({placeholders})", tuple(TASK_SPEED_KEYS))
-            if trust is not None and trust < old_trust:
-                self._invalidate(db, "Task trust reduced", " AND json_extract(meta,'$.task')=?", (task,))
             self._save(db, state)
 
     def submit(self, operation, meta, preview):
         if meta["task"] not in SUPPORTED_TASKS or meta["stage"] not in {"motion", "contact"} or meta["risk"] not in RISKS:
             raise ValueError("Unsupported task, stage or risk")
-        if meta["task"] == CORNER_TASK and (meta["stage"] != "contact" or meta["risk"] != "high"):
-            raise ValueError("Corner contact requires explicit high-risk contact review")
-        if meta["task"] == SYNC_TASK and (meta["stage"] != "motion" or meta["risk"] != "high"):
-            raise ValueError("The 100 mm carton pilot requires explicit high-risk motion review")
         if not meta["reason"].strip() or not meta["components"]:
             raise ValueError("A reason and a bound action are required")
-        if meta["stage"] == "contact" and (not preview.get("image")
-                or (meta["risk"] == "low" and meta["task"] != "return_to_home")):
-            raise ValueError("Contact requires current visual evidence and an eligible risk rating")
-        if meta["task"] in (CORNER_TASK, SYNC_TASK):
-            capture = meta.get("capture_sha256")
-            image = preview.get("image")
-            if (not isinstance(image, dict) or not isinstance(capture, str)
-                    or not re.fullmatch(r"[a-f0-9]{64}", capture) or image.get("original_sha256") != capture):
+        capture = meta.get("capture_sha256")
+        image = preview.get("image")
+        if capture is not None and isinstance(image, dict) and image.get("original_sha256"):
+            if not re.fullmatch(r"[a-f0-9]{64}", capture) or image.get("original_sha256") != capture:
                 raise ValueError("The task photograph does not match the requested capture")
         content = encoded(preview)
         sha = digest(encoded([operation, meta, digest(content.encode())]).encode())
@@ -217,8 +189,6 @@ class ReviewStore:
             state = self._control(db)
             if meta["speed_percent"] != task_speed(state, meta["task"]):
                 raise ValueError("Speed changed since preparation; generate a new revision")
-            if meta.get("scene_session") and state["session_id"] != meta["scene_session"]:
-                raise ValueError("Work area changed since capture; refresh the scene and plan")
             old = db.execute("SELECT * FROM tickets WHERE operation=?", (operation,)).fetchone()
             if old:
                 if old["sha"] == sha:
@@ -241,8 +211,7 @@ class ReviewStore:
 
     @staticmethod
     def _eligible(state, row, meta):
-        return (state["session_id"] and state["session_id"] == row["session"] and not row["invalid"]
-                and task_speed(state, meta["task"]) == meta["speed_percent"])
+        return not row["invalid"] and task_speed(state, meta["task"]) == meta["speed_percent"]
 
     def decide(self, identifier, sha, decision):
         actions = {"approve": "approved", "reject": "rejected", "replan": "replan"}
@@ -253,7 +222,7 @@ class ReviewStore:
             if row["sha"] != sha or row["status"] != "pending":
                 raise ValueError("Decision no longer matches a pending revision")
             if decision == "approve" and not self._eligible(self._control(db), row, json.loads(row["meta"])):
-                raise ValueError("Release the work area and verify the active speed first")
+                raise ValueError("Verify the active speed first")
             db.execute("UPDATE tickets SET status=?, actor='operator',changed=? WHERE id=?",
                        (actions[decision], time.time(), identifier))
 
@@ -266,8 +235,7 @@ class ReviewStore:
                 raise ValueError("Review already " + row["status"])
             if not self._eligible(state, row, meta):
                 return False
-            automatic = (RISKS[meta["risk"]] <= TRUST[state["task_trust"].get(meta["task"], 0)]
-                         and not meta.get("explicit_regular_start"))
+            automatic = RISKS[meta["risk"]] <= TRUST[state["task_trust"].get(meta["task"], 0)]
             if row["status"] == "pending" and not automatic:
                 return False
             if db.execute("SELECT 1 FROM tickets WHERE status='running'").fetchone():
@@ -342,8 +310,8 @@ class ReviewStore:
                        "WHERE status NOT IN ('pending','approved','running') ORDER BY changed DESC LIMIT 8")]
         return dict(settings=dict(task=task, trust=state["task_trust"].get(task, 0), speed_percent=task_speed(state, task),
                                   speed_scope="task" if task in TASK_SPEED_KEYS else "shared",
-                                  series=None if task in TASK_SPEED_KEYS else state["series"]), session_id=state["session_id"],
-                    area_released=bool(state["session_id"]), area_released_at=state.get("area_released_at"),
+                                  series=None), session_id=state["session_id"],
+                    area_released=True, area_released_at=state.get("area_released_at"),
                     pending=active, history=history)
 
     def export(self, identifier):

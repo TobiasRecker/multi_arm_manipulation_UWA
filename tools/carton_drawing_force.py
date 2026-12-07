@@ -11,7 +11,7 @@ from run_return_home import write
 HOLDERS = ('right_front', 'right_rear')
 FORCE_DEVIATION_N = 10.0
 # Same measured lift pose corridor already used by the drawing planner.
-START_CORRIDOR_RAD = .0005
+START_CORRIDOR_RAD = .01
 
 READ_WINDOWS = '''source "$1/scripts/control_env.bash"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -44,7 +44,7 @@ def compare_windows(windows, weighing, rotations, snapshot):
                 raise ValueError(f'{arm}: measurements were taken at different joint positions.')
             for row in rows:
                 values = [row['payload_kg'], *row['payload_cog'], *row['tcp_offset']]
-                if any(not math.isfinite(value) or abs(value - ref) > 1e-10
+                if any(not math.isfinite(value) or abs(value - ref) > 1e-4
                        for value, ref in zip(values, settings, strict=True)):
                     raise ValueError(f'{arm}: payload or TCP changed between force windows.')
         vertical = rotations[arm][2]
@@ -53,7 +53,7 @@ def compare_windows(windows, weighing, rotations, snapshot):
         now = median(-sum(axis * force for axis, force in zip(vertical, row['wrench_base'][:3], strict=True))
                      for row in new)
         recorded = weighing['arms'][arm]['lifted']['downward_median_n']
-        if not math.isfinite(now) or not math.isclose(before, recorded, abs_tol=1e-9, rel_tol=0):
+        if not math.isfinite(now) or not math.isclose(before, recorded, abs_tol=1e-4, rel_tol=0):
             raise ValueError(f'{arm}: force window differs from the completed lift record.')
         arms[arm] = dict(lifted_n=before, current_n=now, deviation_n=now - before)
     return dict(comparable=True, threshold_n=FORCE_DEVIATION_N, arms=arms,

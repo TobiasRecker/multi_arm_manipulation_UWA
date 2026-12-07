@@ -35,10 +35,10 @@ def vector(value, size, label):
     return value
 
 
-def validate_request(value):
-    if not isinstance(value, dict) or set(value) != {"arms", "objects", "scene_confirmed"}:
+def validate_request(value, mode='live'):
+    if not isinstance(value, dict) or not {"arms", "objects"} <= value.keys() <= {"arms", "objects", "scene_confirmed"}:
         raise ValueError("Choose arms and identify the objects currently held in the cell.")
-    if value["scene_confirmed"] is not True:
+    if mode == 'live' and value.get("scene_confirmed") is not True:
         raise ValueError("Confirm the participating arms and all held objects.")
     arms = arm_ids(value["arms"])
     objects = value["objects"]

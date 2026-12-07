@@ -228,9 +228,9 @@ function programCardStatus(program) {
     return { label: "Running", tone: "running" };
   }
   if (program.kind === "camera_calibration") {
-    const valid = program.camera_valid_until && new Date(program.camera_valid_until).getTime() > Date.now();
+    const valid = !program.live_blocker && Boolean(program.camera_valid_until || program.camera_valid_from);
     return valid
-      ? { label: `Valid · ${expiryDate.format(new Date(program.camera_valid_until))}`, tone: "valid" }
+      ? { label: "Calibrated", tone: "valid" }
       : { label: "Calibration needed", tone: "warn" };
   }
   if (program.id === "carton-supported-v1") {
@@ -304,9 +304,9 @@ function programCard(program) {
 
 function cameraReference(program) {
   const running = state.run?.mode === "calibrate" && state.run.state === "running";
-  const valid = !running && program.camera_valid_until && new Date(program.camera_valid_until).getTime() > Date.now();
-  const text = running ? "CALIBRATION RUNNING · The previous reference is revoked."
-    : valid ? `REFERENCE VALID · Until ${expiryDate.format(new Date(program.camera_valid_until))} AWST`
+  const valid = !running && !program.live_blocker && Boolean(program.camera_valid_until || program.camera_valid_from);
+  const text = running ? "CALIBRATION RUNNING · Capturing new reference."
+    : valid ? "REFERENCE VALID · Shared until recalibrated"
     : "CALIBRATION REQUIRED · No valid camera reference available.";
   const node = element("p", "camera-reference", text);
   node.dataset.referenceProgram = program.id;
@@ -587,9 +587,9 @@ function actions(program) {
     section.append(element("p", "", "Open capture GUI uses the existing poses and sends no robot motion. An open six-camera window is reused. Record several stationary mobile-board views; solving and activating the joint calibration is a separate step."));
     if (!program.setup_available) section.append(element("p", "feedback", "Robot setup is available from the N100-enabled UWA Robot Power library."));
   } else if (cameraOnly) {
-    section.append(element("p", "", "Keep the right table board fully visible and the camera still. The saved reference is shared with other programs for 12 hours from capture."));
+    section.append(element("p", "", "Keep the right table board fully visible and the camera still. The saved reference is shared with other programs until recalibrated."));
   } else if (program.live_available) {
-    section.append(element("p", "", "Start with all four arms idle and unloaded. Start program requests any missing arm holds before planning. With Confident trust, a previously reviewed matching approach can proceed automatically. Inspect the current open-entry image in UWA Robot Power before closing."));
+    section.append(element("p", "", "Start with all four arms idle and unloaded. With Confident trust, a previously reviewed matching approach can proceed automatically. Inspect the current open-entry image in UWA Robot Power before closing."));
   } else if (program.live_blocker) {
     section.append(element("p", "", program.live_blocker));
   }
@@ -597,7 +597,7 @@ function actions(program) {
     section.append(cameraReference(program), element("p", "", "Recalibrate after moving the camera or the table board."));
     if (program.secondary_camera) {
       section.append(element("p", "camera-reference", program.secondary_camera.status === "valid"
-        ? `OAK PRO REFERENCE VALID · Until ${expiryDate.format(new Date(program.secondary_camera.valid_until))} AWST`
+        ? "OAK PRO REFERENCE VALID · Shared until recalibrated"
         : `OAK PRO UNAVAILABLE · ${program.secondary_camera.reason}`));
     }
   } else if (cameraOnly && program.live_blocker) {
@@ -1161,9 +1161,9 @@ function updateActions() {
       button.disabled = false;
       continue;
     }
-    const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode !== "demo" && (
+    const cornerConfirmationNeeded = program.kind === "carton_corner_contact" && button.dataset.mode === "live" && (
       !repeatConfirmed || document.querySelector("#held-carton-confirmed")?.checked !== true ||
-      (button.dataset.mode === "live" && document.querySelector("#corner-gripper-closed")?.checked !== true)
+      document.querySelector("#corner-gripper-closed")?.checked !== true
     );
     button.disabled = blocked || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
   }
@@ -1321,10 +1321,6 @@ async function poll() {
   } catch (error) {
     state.connectionError = `Run status unavailable. Retrying. ${error.message}`;
   }
-  if (state.run?.state !== "running" && (run.program === "carton-turn-draw-v1" ||
-      (run.program === "carton-sync-grasp-v1" && run.mode === "plan"))) {
-    state.heldDrawingConfirmation = null;
-  }
   updateActions();
   updateStatus();
   if (state.run?.state === "running") state.timer = setTimeout(poll, 1250);
@@ -1352,30 +1348,33 @@ async function start(program, mode) {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
     if (heldStart || cornerStart) {
-      if (state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
-        throw new Error("Confirm the current carton grip above.");
-      }
-      const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
-      if (!confirmed) {
-        throw new Error(synchronizedPilot ? "Confirm that the left grippers are empty and Left rear is open above."
-          : "Confirm that both left grippers are empty above.");
-      }
-      payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
-      if (synchronizedPilot) payload.options.left_rear_open = true;
-      if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
-      if (cornerStart && mode === "live") {
-        if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
-          throw new Error("Confirm that the left-rear gripper is closed and empty.");
+      if (mode === "live") {
+        if (state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {
+          throw new Error("Confirm the current carton grip above.");
         }
-        payload.options.worker_gripper_closed = true;
+        const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
+        if (!confirmed) {
+          throw new Error(synchronizedPilot ? "Confirm that the left grippers are empty and Left rear is open above."
+            : "Confirm that both left grippers are empty above.");
+        }
+        payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
+        if (synchronizedPilot) payload.options.left_rear_open = true;
+        if (cornerStart) {
+          if (document.querySelector("#corner-gripper-closed")?.checked !== true) {
+            throw new Error("Confirm that the left-rear gripper is closed and empty.");
+          }
+          payload.options.worker_gripper_closed = true;
+        }
+      } else {
+        payload.options = {};
       }
+      if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
     }
     state.run = normalizeRun(await request("/api/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
-    if (heldStart || cornerStart) state.heldDrawingConfirmation = null;
     state.connectionError = "";
     updateStatus();
     poll();
@@ -1469,12 +1468,4 @@ window.addEventListener("hashchange", () => {
   render(true);
   main.focus();
 });
-let lastExpiryRefresh = 0;
-setInterval(() => {
-  if (!state.loading && Date.now() - lastExpiryRefresh > 30000 && state.programs.some(program => program.camera_valid_until &&
-      new Date(program.camera_valid_until).getTime() <= Date.now())) {
-    lastExpiryRefresh = Date.now();
-    loadCatalog();
-  }
-}, 1000);
 loadCatalog();

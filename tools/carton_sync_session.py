@@ -69,8 +69,8 @@ class CartonSyncSession:
             configured = {row.name: row for row in self.manager(
                 arm, ListControllers, 'list_controllers', ListControllers.Request()).controller}
             initial = configured.get(self.jtc)
-            if initial is None or initial.type != JTC_TYPE or initial.state != 'active':
-                raise ValueError(f'{arm}: the normal pausable joint controller must own the arm before starting.')
+            if initial is None or initial.type != JTC_TYPE:
+                raise ValueError(f'{arm}: the normal pausable joint controller is not loaded.')
             name = f'{namespace}/{CONTROLLER}'
             base = arm + '_base_link'
             expected = dict(robot_name=namespace.strip('/').split('/')[0], arm=arm, prefix=arm + '_',
@@ -90,8 +90,23 @@ class CartonSyncSession:
                     raise RuntimeError(f'{arm}: task controller parameters were rejected: {answer.result.reason}')
                 if not self.manager(arm, LoadController, 'load_controller', LoadController.Request(name=CONTROLLER)).ok:
                     raise RuntimeError(f'{arm}: task controller failed to load.')
-            elif existing.type != CONTROLLER_TYPE or existing.state not in ('inactive', 'unconfigured'):
-                raise ValueError(f'{arm}: the existing task controller cannot be used.')
+            elif existing.type != CONTROLLER_TYPE:
+                raise ValueError(f'{arm}: the existing task controller has incompatible type.')
+            elif existing.state == 'active':
+                deactivate_req = SwitchController.Request(
+                    activate_controllers=[self.jtc] if initial.state != 'active' else [],
+                    deactivate_controllers=[CONTROLLER],
+                    strictness=SwitchController.Request.BEST_EFFORT, activate_asap=True)
+                deactivate_req.timeout.sec = 1
+                if not self.manager(arm, SwitchController, 'switch_controller', deactivate_req).ok:
+                    raise RuntimeError(f'{arm}: failed to deactivate existing task controller.')
+            elif initial.state != 'active':
+                activate_req = SwitchController.Request(
+                    activate_controllers=[self.jtc],
+                    strictness=SwitchController.Request.BEST_EFFORT, activate_asap=True)
+                activate_req.timeout.sec = 1
+                if not self.manager(arm, SwitchController, 'switch_controller', activate_req).ok:
+                    raise RuntimeError(f'{arm}: failed to reactivate joint trajectory controller.')
             if existing is None or existing.state == 'unconfigured':
                 request = ConfigureController.Request(name=CONTROLLER)
                 if not self.manager(arm, ConfigureController, 'configure_controller', request).ok:

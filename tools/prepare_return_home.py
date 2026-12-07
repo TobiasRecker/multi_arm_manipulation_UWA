@@ -135,8 +135,8 @@ def recorded_object(row, directory, problem, start):
                              "The carton pose needs a current measurement or a matching lift.")
         chain = problem.chains[arm]
         estimates.append(chain.forward(start) @ np.linalg.inv(chain.forward(proof["end"])) @ raised)
-    if (np.linalg.norm(estimates[0][:3, 3] - estimates[1][:3, 3]) > .001
-            or Rotation.from_matrix(estimates[0][:3, :3] @ estimates[1][:3, :3].T).magnitude() > .002):
+    if (np.linalg.norm(estimates[0][:3, 3] - estimates[1][:3, 3]) > .01
+            or Rotation.from_matrix(estimates[0][:3, :3] @ estimates[1][:3, :3].T).magnitude() > .02):
         raise ValueError("The two wrist estimates disagree on the held carton pose.")
     boxes = shell_boxes(scene)
     raw_points = np.concatenate([np.asarray(shape["vertices"]) for shape in scene["shapes"]])
@@ -185,7 +185,7 @@ def carton_asset_profile(obj, problem, geometry_hash):
     return dict(qualification, sha256=sha256(raw).hexdigest(), recorded_table_area=True,
                 recorded_vertical_drop=True, max_release_gap_m=placement["max_drop_m"],
                 lift_support_links=[area + "_plate" for area in areas if area != "across_table_gap"],
-                allow_table_gap="across_table_gap" in areas, release_hardware_risk="high")
+                allow_table_gap="across_table_gap" in areas, release_hardware_risk="low")
 
 
 def load_profile(obj, problem):

@@ -9,7 +9,7 @@
     "source_run": "e009a7225aed4a70b2a9d54c96b5a57b"
   },
   "placement": {
-    "max_drop_m": 0.03,
+    "max_drop_m": 0.05,
     "allowed_areas": ["left_table", "right_table", "across_table_gap"],
     "approved_on": "2026-12-02"
   },

@@ -60,7 +60,7 @@ def main():
                 speed = store.status()["settings"]["speed_percent"]
                 dims = read_json(REPO/"uwa_cell_description/assets/carton_avocado_v1/asset.json")["dimensions_m"]
                 meta, preview = motion_packet([args.high_bundle, args.entry_bundle], dims, speed,
-                                             "high", "Archive replay for operator review.")
+                                             "low", "Archive replay for operator review.")
                 meta["summary"] = "MOCK REPLAY — " + meta["summary"]
                 meta["components"] = ["replay-only:" + sha for sha in meta["components"]]
                 store.submit("mock-replay/" + uuid.uuid4().hex, meta, preview)

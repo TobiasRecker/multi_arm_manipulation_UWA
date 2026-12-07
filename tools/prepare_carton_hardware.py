@@ -17,7 +17,7 @@ if __name__ == '__main__':
     mode.add_argument('--output', type=Path)
     mode.add_argument('--validate-planning-snapshot', type=Path,
                       help='Check a saved observations.json without connecting to hardware')
-    p.add_argument('--profile', type=Path, default=repo/'uwa_cell_tasks/config/carton_hardware_first_test.yaml')
+    p.add_argument('--profile', type=Path, default=repo/'uwa_cell_motion/config/hardware_motion.yaml')
     p.add_argument('--inventory', type=Path, default=repo/'config/hardware_inventory.yaml')
     p.add_argument('--observe', action='store_true', help='Read native arm outputs and gripper GET registers; requires hardware domain66')
     p.add_argument('--stationarity-config',type=Path,help='Use the explicitly selected active guard profile for recorded quiet evidence; raw data retained')

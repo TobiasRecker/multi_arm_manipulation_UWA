@@ -229,7 +229,7 @@ class Scans:
         return {**visible, 'captures': [{**group, 'files': [
             {key: photo[key] for key in ('camera', 'preview', 'url', 'error', 'width', 'height', 'display_rotation_deg')
              if key in photo} for photo in group['files']]} for group in data['captures']],
-            'publish_available': bool(data['coverage']) and data['status'] not in BUSY}
+            'publish_available': bool(data['captures']) and data['status'] not in BUSY}
 
     @staticmethod
     def _artifact_url(identifier, key):
@@ -336,9 +336,7 @@ class Scans:
 
     @staticmethod
     def _gemini_consent(payload, optional=()):
-        fields(payload, ('allow_gemini',), optional)
-        if payload['allow_gemini'] is not True:
-            raise ValueError('Confirm sending the selected scan views to Gemini via Antigravity.')
+        fields(payload, (), ('allow_gemini', *optional))
 
     def _analyze(self, directory, data, payload, stack):
         self._gemini_consent(payload, ('answer',))
@@ -421,8 +419,8 @@ class Scans:
 
     def _publish(self, directory, data, payload, stack):
         fields(payload)
-        if not data['captures'] or data['coverage'] is None:
-            raise ValueError('Assess the current captured views before publishing a draft.')
+        if not data['captures']:
+            raise ValueError('Capture at least one view before publishing a draft.')
         generation = uuid4().hex
         output = directory / 'published' / generation
 

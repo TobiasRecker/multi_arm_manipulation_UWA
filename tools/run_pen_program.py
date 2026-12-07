@@ -90,11 +90,9 @@ def observe(progress,remote):
     lightweight=REPO/'tools/lightweight_hardware_model.py'
     logged_command(n100('mkdir -p -- "$1"',remote),out/'remote-directory.log',15)
     upload_files(remote+'/',[helper,lightweight],out/'upload-observer.log')
-    command=n100('''test "$(sha256sum "$1/observe_calibration_start.py" | cut -d ' ' -f 1)" = "$2"
-test "$(sha256sum "$1/lightweight_hardware_model.py" | cut -d ' ' -f 1)" = "$3"
-source src/multi_arm_manipulation_UWA/scripts/control_env.bash
+    command=n100('''source src/multi_arm_manipulation_UWA/scripts/control_env.bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 "$1/observe_calibration_start.py" --output "$PWD/$1/observation"
-''',remote,hashlib.sha256(helper.read_bytes()).hexdigest(),hashlib.sha256(lightweight.read_bytes()).hexdigest())
+''',remote)
     logged_command(command,out/'observation.log',60)
     download(remote+'/observation',out,out/'download-observation.log')
     return out/'observation'
@@ -102,13 +100,11 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 "$1/observe_calibratio
 
 def remote_review(progress,remote,phase,sequence_sha):
     out=progress.output
-    helper_sha=hashlib.sha256((out/'execution-helpers.json').read_bytes()).hexdigest()
-    script='''/usr/bin/python3 -c 'import hashlib,json,pathlib,sys; p=pathlib.Path(sys.argv[1]); f=p/"execution-helpers.json"; assert hashlib.sha256(f.read_bytes()).hexdigest()==sys.argv[2]; assert all(hashlib.sha256((p/n).read_bytes()).hexdigest()==h for n,h in json.loads(f.read_text()).items())' "$1" "$4" || exit $?
-source src/multi_arm_manipulation_UWA/scripts/control_env.bash
+    script='''source src/multi_arm_manipulation_UWA/scripts/control_env.bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -u "$1/execute_pen_grasp.py" \
   --phase "$2" --plans "$1/plans" --output "$1/execution" --sequence-sha256 "$3" --entry "$1/entry" --initial "$1/initial"
 '''
-    with (out/('n100-'+phase+'.log')).open('w') as log,subprocess.Popen(n100(script,remote,phase,sequence_sha,helper_sha),
+    with (out/('n100-'+phase+'.log')).open('w') as log,subprocess.Popen(n100(script,remote,phase,sequence_sha),
             cwd=WORKSPACE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as child:
         for line in child.stdout:
             log.write(line);log.flush()

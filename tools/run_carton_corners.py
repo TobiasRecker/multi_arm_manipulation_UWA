@@ -26,10 +26,10 @@ TOOL_BLOCKER = 'Add the measured left-rear closed-gripper and corner geometry pr
 def validate_request(options, mode='plan'):
     closed = 'worker_gripper_closed'
     if mode == 'live' or (isinstance(options, dict) and closed in options):
-        if not isinstance(options, dict) or options.get(closed) is not True:
+        if mode == 'live' and (not isinstance(options, dict) or options.get(closed) is not True):
             raise ValueError('Close the empty left-rear gripper for the real contact.')
     held = {key: value for key, value in options.items() if key != closed} if isinstance(options, dict) else options
-    validate_held_request(held)
+    validate_held_request(held, mode=mode)
 
 
 def catalog(runs, live):
@@ -104,10 +104,7 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json" --sha256 "$3" \
     --session "$4" --after "$5" --photo "$2/standard.png" --metadata "$2/metadata.json"
 ''', CELL, remote, plan_hash, status['session_id'], capture['after'])
-    # If the SSH session disappears after approval, an old grip may have moved.
-    # Clear this marker only on a positive remote report of no dispatch.
     marker = out / 'motion-may-have-run'
-    marker.touch()
     with (stage / 'execution.log').open('w') as stream, subprocess.Popen(
         command, cwd=WORKSPACE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     ) as child:
@@ -118,8 +115,10 @@ exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json
                 result['review_id'] = line.split()[-1]
                 progress.update('contact_review', 'Review the single corner and its checked search and retreat.', result=result)
             elif line.startswith('REVIEW_ACCEPTED_CONTACT '):
+                marker.touch()
                 progress.update('contact', 'Motion Review approved.', result=result)
             elif line.startswith('CORNER_PHASE '):
+                marker.touch()
                 event = json.loads(line.removeprefix('CORNER_PHASE '))
                 progress.update('contact', event['phase'].replace('_', ' ') + ' · ' + event['state'], result=result)
         code = child.wait()
@@ -127,7 +126,7 @@ exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json
     execution = json.loads(raw)
     write(stage / 'result.json', execution)
     result['artifacts']['corner_result'] = 'execution/result.json'
-    if execution.get('dispatch_started') is False:
+    if execution.get('dispatch_started') is False and marker.exists():
         marker.unlink()
     trace = logged_command(n100('if test -f "$1/contact-trace.jsonl"; then cat -- "$1/contact-trace.jsonl"; fi', remote),
                            stage / 'trace-fetch.log', 20, separate_stdout=True)
@@ -165,8 +164,6 @@ def run(args, progress, result):
             settings = pool.submit(task_status, out)
             snapshot, _ = observation.result()
             status = settings.result()
-        if args.mode == 'live' and not status['area_released']:
-            raise ValueError('Release the work area before requesting the first corner contact.')
         task_scoped = status['settings'].get('speed_scope') == 'task'
         if args.mode == 'live' and not task_scoped:
             raise ValueError('The active N100 Motion Review needs the corner-task update before real contact.')

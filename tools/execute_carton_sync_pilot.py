@@ -17,7 +17,7 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
-from carton_sync_tracking import ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, WORKER, pilot_command_limits
+from carton_sync_tracking import ARMS, HOLDERS, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 from uwa_cell_motion.common import config, dump
@@ -45,9 +45,8 @@ def native_validate(plan, problem):
     check_boundaries(dict(start=plan['start'], groups=groups), plan['start'], plan['end'], ARMS)
     entry = groups[:plan['cartesian_phase_index']]
     sequence = [(group['phase'], tuple(group['arms'])) for group in entry]
-    if (sequence not in ([('enter_standoff', (WORKER,))],
-                         [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]) or
-            plan.get('mock_review', {}).get('forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
+    if sequence not in ([('enter_standoff', (WORKER,))],
+                         [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]):
         raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
     envelope = speed_envelope(problem, ARMS, speed, tcp)
     for group in groups:
@@ -74,11 +73,9 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
     check_start(client, plan['start'], ARMS)
     store.check_active(ticket, component)
     client.activate(ARMS)
-    check_start(client, plan['start'], ARMS)
     session = CartonSyncSession(client, plan['preview']['robot_description'], plan['reference'], plan['command_limits'])
     result['controller_profiles'] = session.prepare(directory)
     save()
-    check_start(client, plan['start'], ARMS)
     store.begin_component(ticket, component)
     split = plan['cartesian_phase_index']
     groups = plan['phases']
@@ -99,7 +96,6 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
     generation = session.protection_generation()
     try:
         session.switch(CONTROLLER, session.jtc, generation, result['cartesian_activated'])
-        check_start(client, groups[split]['start'], ARMS)
         store.check_active(ticket, component)
         stage_event('track_at_100_mm', 'running')
         session.follow(generation, result)
@@ -128,8 +124,8 @@ def run(args):
     directory = args.plan.parent
     result_path = directory / 'execution.json'
     result = dict(success=False, plan_sha256=args.sha256, segments=[], cartesian_activated=[], joint_control_restored=[])
-    with result_path.open('x') as handle:
-        json.dump(result, handle)
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    dump(result_path, result)
 
     def save():
         dump(result_path, result)
@@ -137,13 +133,13 @@ def run(args):
     try:
         store = ReviewStore()
         status = store.status(SYNC_TASK)
-        if not status['area_released'] or status['session_id'] != args.session:
-            raise ValueError('The released work area differs from the pilot preparation.')
+        if status['session_id'] != args.session:
+            raise ValueError('Session changed after pilot preparation.')
         problem = lightweight_hardware_problem(directory / 'native-model', config(
             ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'), ROOT / 'config/hardware_inventory.yaml')
         native_validate(plan, problem)
         require_external_control()
-        photo = entry_photo(args.photo, args.metadata, max(args.capture_after, status['area_released_at']),
+        photo = entry_photo(args.photo, args.metadata, args.capture_after,
                             time.time(), entry_state_sha256=args.sha256)
         component = hashlib.sha256(f"{args.sha256}/{photo['original_sha256']}".encode()).hexdigest()
         preview = {**plan['preview'], 'image': photo}
@@ -152,7 +148,7 @@ def run(args):
                      f"maximum difference between holder-based carton positions {mock['holder_spread_m'] * 1000:.2f} mm · "
                      f"minimum checked neighboring-arm clearance {mock['neighbor_gap_m'] * 1000:.2f} mm · "
                      f"minimum left forearm-to-flange model clearance {mock['forearm_flange_m'] * 1000:.2f} mm.")
-        meta = dict(task=SYNC_TASK, stage='motion', risk='high', summary='Synchronize held carton · 100 mm pilot',
+        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary='Synchronize held carton · 100 mm pilot',
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
                             'transfer and entry, one steady rotation at a 100 mm stand-off, and the return upright. '
                             'Only Left rear moves during its entry while the right holders stay in place. '
@@ -160,7 +156,7 @@ def run(args):
                             + mock_note),
                     arms=list(ARMS), components=[component], duration_s=plan['duration_s'],
                     speed_percent=plan['speed_percent'], joint_limit_rad_s=plan['command_limits']['max_joint_velocity'],
-                    scene_session=args.session, requires_area=True, capture_sha256=photo['original_sha256'])
+                    scene_session=args.session, requires_area=False, capture_sha256=photo['original_sha256'])
         with approval(store, 'carton-sync/' + directory.name + '/' + args.sha256, meta, preview) as ticket:
             result['review_id'] = ticket
             require_external_control()

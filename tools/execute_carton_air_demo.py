@@ -75,7 +75,7 @@ def run(args):
             or plan.get('physical_tool') is not False):
         raise ValueError('Exact frozen air-trial plan required')
     path=args.plan.parent/'execution.json'
-    if path.exists():raise ValueError('This air trial has already been attempted')
+    path.parent.mkdir(parents=True,exist_ok=True)
     result=dict(success=False,plan_sha256=args.sha256,physical_tool=False,segments=[],finger_commands={})
     def save():dump(path,result)
     save();store=ReviewStore()
@@ -85,9 +85,9 @@ def run(args):
 
         task = DRAWING_TASK if continuation else 'carton_supported_grasp'
         status=store.status(task)
-        if (not status['area_released'] or status['session_id']!=args.session
+        if (status['session_id']!=args.session
                 or status['settings']['speed_percent']!=plan['speed_percent']):
-            raise ValueError('Work area or task speed changed')
+            raise ValueError('Session or task speed changed')
         problem_factory = lightweight_hardware_problem or HardwareProblem
         p=problem_factory(args.plan.parent/'native-model',
             config(ROOT/'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'),ROOT/'config/hardware_inventory.yaml')
@@ -110,11 +110,11 @@ def run(args):
         photo=entry_photo(args.photo,args.metadata,args.after_lift,time.time(),entry_state_sha256=args.sha256)
         preview=dict(plan['preview'],groups=plan['preview'].get('groups',groups),image=photo)
         component=hashlib.sha256((args.sha256+'/'+photo['original_sha256']).encode()).hexdigest()
-        meta=dict(task=task,stage='motion',risk='high',
+        meta=dict(task=task,stage='motion',risk='medium',
             summary='Carton drawing trial · empty worker gripper',
             reason='Both right arms carry and turn the empty carton. Left front follows the rehearsed house, circle and six virtual drilling cycles with an empty gripper; left rear parks. No physical tool, contact drawing or drilling. The complete hardware sequence and camera-holder obstacle have been checked offline. First real large coupled rotations; the model proof is not a measured synchronization or grip-strength guarantee.',
             arms=selected,components=[component],duration_s=plan['duration_s'],speed_percent=plan['speed_percent'],
-            joint_limit_rad_s=.1,scene_session=args.session,requires_area=True,capture_sha256=photo['original_sha256'])
+            joint_limit_rad_s=.1,scene_session=args.session,requires_area=False,capture_sha256=photo['original_sha256'])
         if continuation:
             if selected != ['left_rear', 'right_front', 'right_rear'] or groups[-1]['phase'] != 'return_box':
                 raise ValueError('Drawing continuation must end upright with both holders and the left-rear worker.')

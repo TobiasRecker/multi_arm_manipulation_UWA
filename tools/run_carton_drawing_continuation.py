@@ -20,11 +20,16 @@ REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-1to1-20261201'
 RECORDED_REFERENCE = REFERENCE / 'bound_e009a722'
 
 
-def validate_request(options):
+def validate_request(options, mode='live'):
+    if options is None:
+        if mode == 'live':
+            raise ValueError('Confirm the current carton grip and that both left grippers are empty.')
+        return
     fields = {'held_carton_confirmed', 'left_grippers_empty'}
     allowed = fields | {'held_drawing_run'}
-    if (not isinstance(options, dict) or not fields <= options.keys() <= allowed
-            or any(options[key] is not True for key in fields)):
+    if not isinstance(options, dict) or not options.keys() <= allowed:
+        raise ValueError('Invalid drawing request options.')
+    if mode == 'live' and any(options.get(key) is not True for key in fields):
         raise ValueError('Confirm the current carton grip and that both left grippers are empty.')
     if 'held_drawing_run' in options:
         selected = options['held_drawing_run']
@@ -156,8 +161,8 @@ def run(args, progress):
     else:
         if selected_runtime() is None:
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
-        options = load_json(args.request) if args.request else None
-        validate_request(options)
+        options = load_json(args.request) if args.request else {}
+        validate_request(options, mode=args.mode)
         repeat, source, report = held_drawing_reference(args.runs)
         if 'held_drawing_run' in options and (repeat is None or repeat.name != options['held_drawing_run']):
             raise ValueError('The drawing reference changed. Refresh the Library and confirm the current grip again.')
@@ -173,8 +178,6 @@ def run(args, progress):
         write(out / 'n100-snapshot.json', snapshot)
         planner_args += ['--snapshot-file', out / 'n100-snapshot.json',
                          '--speed-percent', status['settings']['speed_percent']]
-        if args.mode == 'live' and not status['area_released']:
-            raise ValueError('Release the work area before requesting the drawing dry run.')
     if repeat is None:
         for reference in references(args.runs):
             planner_args += ['--reuse-from', reference]

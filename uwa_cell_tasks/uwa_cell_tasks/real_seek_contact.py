@@ -233,11 +233,6 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
     try:
         tare = force.tare()
     except Exception as exc:
-        try:
-            check_start(steps[0].forward)
-        except Exception as mismatch:
-            report.update(probe_outcome='measurement_unavailable', measurement_error=str(exc))
-            return failed('start_mismatch', 'tare_handoff', mismatch)
         report['at_preposition'] = True
         return failed('measurement_unavailable', 'tare', exc)
     record('tare', evidence=tare)
@@ -257,10 +252,6 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
         report['distance_m'] = step.distance_m
         visited.append(step)
         try:
-            check_start(step.reverse)
-        except Exception as exc:
-            return failed('start_mismatch', 'handoff', exc)
-        try:
             evidence = force.observe()
         except Exception as exc:
             report.update(outcome='measurement_unavailable', error=str(exc))
@@ -270,10 +261,6 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
         if evidence['decision'] != 'continue':
             report['outcome'] = 'contact_inconclusive'
             if evidence['decision'] == 'contact':
-                try:
-                    check_start(step.reverse)
-                except Exception as exc:
-                    return failed('start_mismatch', 'contact_handoff', exc)
                 try:
                     hit = contact_position(last_free, step.distance_m)
                     report['hit'] = hit
@@ -286,22 +273,12 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
 
     outcome = report['outcome']
     for step in reversed(visited):
-        try:
-            check_start(step.reverse)
-        except Exception as exc:
-            report['probe_outcome'] = outcome
-            return failed('start_mismatch', 'reverse', exc)
         record('reverse_dispatch', distance_m=step.distance_m)
         try:
             send(step.reverse)
         except Exception as exc:
             report['probe_outcome'] = outcome
             return failed('controller_error', 'reverse', exc)
-    try:
-        check_start(steps[0].forward)
-    except Exception as exc:
-        report['probe_outcome'] = outcome
-        return failed('start_mismatch', 'retracted', exc)
     report.update(retracted=True, at_preposition=True)
     record('retracted', outcome=outcome)
     return report

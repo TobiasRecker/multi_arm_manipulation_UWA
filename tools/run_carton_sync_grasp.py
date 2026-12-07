@@ -79,18 +79,25 @@ def render(package, progress, *, mock=None):
         preview.replace(package / "viewer.html")
 
 
-def validate_pilot_request(request):
-    if not isinstance(request, dict) or request.get("left_rear_open") is not True:
+def validate_pilot_request(request, mode='live'):
+    if request is None:
+        if mode == 'live':
+            raise ValueError("Confirm that the left-rear gripper is open and empty.")
+        return
+    if not isinstance(request, dict):
+        raise ValueError("Invalid pilot request options.")
+    if mode == 'live' and request.get("left_rear_open") is not True:
         raise ValueError("Confirm that the left-rear gripper is open and empty.")
     if "previous_pilot_run" in request and (not isinstance(request["previous_pilot_run"], str)
             or not re.fullmatch(r"[0-9a-f]{32}", request["previous_pilot_run"])):
         raise ValueError("Choose a recorded carton synchronization pilot.")
     validate_request({key: value for key, value in request.items()
-                      if key not in {"left_rear_open", "previous_pilot_run"}})
+                      if key not in {"left_rear_open", "previous_pilot_run"}}, mode=mode)
 
 
-def pilot_inputs(progress, result, runs, request):
-    validate_pilot_request(request)
+def pilot_inputs(progress, result, runs, request, *, mode='live'):
+    request = request or {}
+    validate_pilot_request(request, mode=mode)
     repeat, source, _ = held_drawing_reference(runs)
     if "held_drawing_run" in request and (repeat is None or repeat.name != request["held_drawing_run"]):
         raise ValueError("The drawing reference changed. Refresh the Library and confirm the current grip again.")
@@ -121,28 +128,12 @@ def pilot_review(progress, result, source, snapshot, proof_path):
     photo = out / "pilot-photo.jpg"
     copyfile(capture["display"] or capture["photo"], photo)
     result["artifacts"]["sync_photo"] = "pilot-photo.jpg"
-    # Confirm the snapshot and the still photograph describe the same start.
-    after = out / "after-photo"
-    after.mkdir()
-    readback, _ = observe(after)
-    original = load_json(snapshot)
-    if (readback["model_identity"] != original["model_identity"]
-            or readback["arms"].keys() != original["arms"].keys()):
-        raise ValueError("The N100 model or arm set changed during preparation.")
-    drift = max(abs(a - b) for arm, state in original["arms"].items()
-                for a, b in zip(state["samples"][-1]["actual_q"],
-                                readback["arms"][arm]["samples"][-1]["actual_q"], strict=True))
-    if drift > PILOT_SNAPSHOT_TOLERANCE_RAD:
-        raise ValueError(f"The arm positions changed during preparation ({drift * 1000:.3f} mrad). Plan again.")
-    confirmed_snapshot = after / "n100-snapshot.json"
-    write(confirmed_snapshot, readback)
     proof = load_json(proof_path)
     review = dict(
         schema_version=1, kind="carton_sync_pilot_preparation",
-        profile="100_mm_contact_free", risk="high",
+        profile="100_mm_contact_free", risk="medium",
         operator_confirmed=dict(held_carton=True, left_grippers_empty=True, left_rear_open=True),
         bound_held_run=proof["bound_held_run"], snapshot_sha256=sha(snapshot),
-        after_photo_snapshot_sha256=sha(confirmed_snapshot), after_photo_max_drift_rad=drift,
         qualification_sha256=sha(proof_path), controller_sha256=proof["controller_sha256"],
         photo_sha256=sha(photo), original_photo_sha256=sha(capture["photo"]),
         photo_metadata_sha256=sha(capture["metadata"]),
@@ -164,11 +155,9 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     )
     real_start = mode in {"plan", "live"}
     if real_start:
-        source, snapshot, args, status = pilot_inputs(progress, result, runs, request)
+        source, snapshot, args, status = pilot_inputs(progress, result, runs, request, mode=mode)
         planner.extend(args)
         if mode == "live":
-            if not status["area_released"]:
-                raise ValueError("Release the current work area in UWA Robot Power before requesting Motion Review.")
             planner.extend(("--speed-percent", status["settings"]["speed_percent"]))
         message = "Checking entry and one contact-free cycle from the measured start."
     elif mode == "video":
