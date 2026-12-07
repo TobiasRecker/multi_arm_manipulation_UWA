@@ -655,8 +655,8 @@ configured stopping reserve rejects that complete path at 5×.
 The [four-arm motion guide](docs/four_arm_motion.md) covers offline
 collision and joint-limit checks, RRTConnect and a circular-field baseline.
 Gazebo plays the timed plans through its normal controllers. The separate
-[hardware backend](docs/four_arm_hardware_motion.md) has its own guard,
-supervisor, native STOP fallback and ROS domain.
+[minimal hardware protection](docs/minimal_hardware_protection.md) runs on N100
+over Domain 66.
 
 A first [single-UR CDF prototype](docs/single_ur_cdf.md) now constructs
 nonparametric contact-template distances in joint radians and plans with a

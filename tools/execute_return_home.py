@@ -454,7 +454,7 @@ def run_phase(args, *, plan=None, workflow=None, store=None, problem=None):
             raise ValueError("The preceding Return to Home phase did not confirm completion.")
         earliest = previous["completed_at"]
     else:
-        earliest = args.area_at
+        earliest = getattr(args, "area_at", None) or 0.
     report = dict(success=False, plan_sha256=args.sha256, phase=current["kind"],
                   arms=current["arms"], segments=[], finger_commands={})
     if resume_sha:
@@ -563,6 +563,107 @@ def run(args):
     return run_phase(args)
 
 
+def run_sequence(args, *, plan=None, workflow=None, store=None, problem=None):
+    """Execute the entire Return to Home workflow under one consolidated Motion Review."""
+    if plan is None or workflow is None:
+        plan, workflow = _load_validated_plan(args)
+    if not workflow:
+        return []
+    if store is None:
+        store = ReviewStore()
+    status = store.status(TASK)
+    if status["session_id"] != args.session or status["settings"]["speed_percent"] != plan["speed_percent"]:
+        raise ValueError("Session or speed changed after planning. Prepare a new revision.")
+    if problem is None:
+        problem = _validated_problem(args.plan, plan)
+
+    risk_order = {"low": 1, "medium": 2, "high": 3}
+    all_groups = []
+    all_arms = set()
+    for current in workflow:
+        groups = current["groups"]
+        envelope = speed_envelope(problem, current["arms"], plan["joint_limit_rad_s"], plan["tcp_limit_m_s"])
+        if groups:
+            selected = sorted({arm for group in groups for arm in group["arms"]})
+            check_boundaries(dict(start=current["start"], groups=groups), current["start"],
+                             advance(groups[-1]), selected)
+            for group in groups:
+                for arm, trajectory in group["trajectories"].items():
+                    envelope.check_trajectory(arm, trajectory["points"])
+            all_groups.extend(groups)
+        all_arms.update(current["arms"])
+
+    photo = None
+    if getattr(args, "photo", None) is not None and getattr(args, "metadata", None) is not None:
+        photo = _return_home_photo(args.photo, args.metadata, getattr(args, "area_at", None) or 0., time.time())
+    preview = preview_for(plan, dict(workflow[0], kind="lower" if workflow[0]["kind"] != "home" else "home",
+                                     groups=all_groups, start=plan["start"]), photo)
+    preview.update(start=plan["start"], groups=all_groups,
+                   duration_s=sum(group["duration_s"] for group in all_groups))
+    stage = "contact" if any(s["kind"] == "open" for s in workflow) else "motion"
+    risk = max(workflow, key=lambda s: risk_order[s["risk"]])["risk"]
+    component = digest(f"{args.sha256}/sequence/{photo['original_sha256'] if photo else ''}".encode())
+    summaries = " -> ".join(s["kind"] for s in workflow)
+    meta = dict(task=TASK, summary=f"Return to Home ({summaries})", risk=risk,
+                reason="Checked full Return to Home sequence with all planned arms and objects.",
+                stage=stage, arms=sorted(all_arms), duration_s=preview["duration_s"],
+                components=[component], speed_percent=plan["speed_percent"],
+                joint_limit_rad_s=plan["joint_limit_rad_s"], scene_session=args.session, requires_area=False)
+    if photo:
+        meta["capture_sha256"] = photo["original_sha256"]
+
+    reports = []
+    with approval(store, f"{args.plan.parent.name}/sequence/{args.sha256}", meta, preview) as ticket:
+        with motion_context():
+            client = MinimalHardwareClient(problem, "hardware", sorted(all_arms))
+            try:
+                client.connect()
+                store.begin_component(ticket, component, stage=stage)
+                for index, current in enumerate(workflow):
+                    kind, item, groups = current["kind"], current["item"], current["groups"]
+                    report_path = args.plan.parent / f"phase-{index}.json"
+                    report = dict(success=False, plan_sha256=args.sha256, phase=kind,
+                                  arms=current["arms"], segments=[], finger_commands={})
+                    def save(r=report, p=report_path):
+                        dump(p, r)
+                    save()
+                    try:
+                        print("SEQUENCE_PHASE " + json.dumps(dict(index=index, phase=kind, state="running")), flush=True)
+                        if kind == "lower" and item and item.get("commissioning"):
+                            wait_for_reviewed_resume(client, current["arms"])
+                        check_start(client, current["start"], current["arms"])
+                        if kind == "open":
+                            open_grippers(current["arms"], report, save)
+                        for group in groups:
+                            store.check_active(ticket, component, stage)
+                            check_start(client, group["start"], group["arms"])
+                            segment = dict(arms=group["arms"], executed=False, phase=group["phase"])
+                            report["segments"].append(segment)
+                            save()
+                            if kind == "lower" and len(group["arms"]) > 1:
+                                observation = DescentObservation(problem, group["arms"]) if (item and item.get("commissioning")) else None
+                                try:
+                                    follow_loaded(client, group, segment, observation)
+                                finally:
+                                    if observation is not None:
+                                        segment["descent_observation"] = observation.summary()
+                                        save()
+                            else:
+                                follow_unloaded(client, group, segment)
+                            save()
+                        report.update(success=True, completed_at=time.time())
+                    except BaseException as error:
+                        report["error"] = str(error) or "Interrupted"
+                        raise
+                    finally:
+                        save()
+                        print("PHASE_RESULT_JSON " + json.dumps(report, allow_nan=False), flush=True)
+                    reports.append(report)
+            finally:
+                client.destroy_node()
+    return reports
+
+
 def serve_phases(args, stdin=None):
     plan, workflow = _load_validated_plan(args)
     store = ReviewStore()
@@ -596,6 +697,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observe", action="store_true")
     parser.add_argument("--serve-phases", action="store_true")
+    parser.add_argument("--all-phases", action="store_true")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--session")
@@ -611,6 +713,9 @@ def main():
     elif args.serve_phases:
         args.plan = args.plan.resolve()
         return serve_phases(args)
+    elif args.all_phases:
+        args.plan = args.plan.resolve()
+        print(json.dumps(run_sequence(args), allow_nan=False))
     else:
         args.plan = args.plan.resolve()
         print(json.dumps(run(args), allow_nan=False))

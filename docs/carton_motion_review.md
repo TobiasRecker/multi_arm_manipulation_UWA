@@ -409,7 +409,7 @@ eines realen Arms innerhalb seines geprüften Fortschrittskorridors ist möglich
 Die 40-mm-Modellreserve des aktuellen Kartonprofils ist geometrisch. Die neue
 Parallelprüfung berichtet Mindestschranken und den Einfluss der Stoppannahmen.
 Diese Modellgrößen sind keine gemessenen Bremswege. Näheres im
-[Hardware-Schutzkonzept](four_arm_hardware_motion.md).
+[Minimal-Schutzkonzept](minimal_hardware_protection.md).
 
 ## Ergebnisse und lokale Reproduktion
 
@@ -431,11 +431,9 @@ python3 src/multi_arm_manipulation_UWA/scripts/ur_power_gui.py \
 2. Im Parallelbeispiel fahren die rechten Arme zunächst einzeln zur Vorposition.
    Für die gemeinsame Einfahrt den Zeitregler auf etwa **24 von 47 Sekunden**
    schieben und **Play preview** klicken. **4× playback** beschleunigt die Anzeige.
-3. Um auch die Entscheidung auszuprobieren, im Fenster **Mock review** oben
-   **Release work area for session** klicken. Sobald **WORK AREA RELEASED**
-   angezeigt wird und der offene Plan geladen ist, ist **Approve** verfügbar.
-   Damit wird die Entscheidung lokal gespeichert. Die Vorschau lässt sich
-   schon vor der Freigabe abspielen.
+3. Im geladenen Plan im Fenster **Mock review** kann **Approve** direkt angeklickt
+   werden (keine separate *Release work area*-Schranke nötig). Die Vorschau lässt
+   sich auch vor der Entscheidung abspielen.
 
 Für die Vorschau beim tatsächlichen Startwert das letzte Argument durch
 `setup/tasks/carton_motion_review_20261119/gui-mock` ersetzen. Der Vergleich

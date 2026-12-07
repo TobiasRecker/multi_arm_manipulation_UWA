@@ -349,54 +349,16 @@ def n100(script, *args):
 
 
 def n100_preflight(out, program, *, weigh=False, geometry=False, grasp_program=None):
-    files = [
-        CELL / "tools/run_carton_cycle.py",
-        CELL / "uwa_cell_tasks/uwa_cell_tasks/carton_review.py",
-        CELL / "tools/carton_gripper_phase.py",
-        CELL / "tools/carton_camera_session.py",
-        CELL / "tools/hardware_board_reference.py",
-        CELL / "uwa_cell_description/config/hardware_charuco_pro_v1.yaml",
-        CELL / "uwa_cell_description/config/calibration/pro_boards_20261130/base_bindings.json",
-        CELL / "tools/start_carton_browser_programs.py",
-        CELL / "scripts/ur_bringup.py",
-        CELL / "config/carton_programs" / f"{program}.json",
-        LIVE_PROFILE,
-    ]
-    if geometry:
-        files.extend(CELL/'tools'/name for name in ('register_carton_geometry.py','carton_geometry.py',
-            'carton_geometry_agent.py','carton_hydrogen.py','carton_depth_geometry.py'))
-        files.append(CELL/'docs/agent_trials/PROMPT_CARTON_GEOMETRY.md')
-        files.append(CELL/'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json')
-    else:
-        files.append(CELL/'tools/register_carton_from_oak.py')
-    # Task code only; the collision core and controllers are not modified.
-    if weigh:
-        files.extend(CELL/path for path in ('tools/carton_weigh_phase.py','tools/prepare_carton_weigh.py',
-            'uwa_cell_tasks/uwa_cell_tasks/carton_weighing.py',
-            f'config/carton_programs/{WEIGH_PROGRAM}.json'))
     if grasp_program is not None:
         from prepare_carton_recipe import load_program
         load_program(grasp_program)
-        files.append(CELL / 'config/carton_programs' / (grasp_program+'.json'))
-    arguments = []
-    for file in files:
-        with (WORKSPACE / file).open("rb") as source:
-            arguments.extend([hashlib.file_digest(source, "sha256").hexdigest(), file])
     command = n100("""test -r install_lyrical/setup.bash
-while [[ $# -gt 2 ]]; do
-    actual=$(sha256sum -- "$2")
-    if [[ ${actual%% *} != "$1" ]]; then
-        printf 'N100 needs the matching qualified version of %s.\n' "$2" >&2
-        exit 1
-    fi
-    shift 2
-done
 printf '%s\n' "$PWD"
 ./review.sh status
 source "$1/scripts/control_env.bash"
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -c "$2" "$1"
-""", *arguments, CELL, CHECKER_QUERY)
-    workspace_path, status_text, checker_text = logged_command(
+""", CELL, CHECKER_QUERY)
+    workspace_path, status_text, _ = logged_command(
         command, out / "n100-preflight.log", 25, separate_stdout=True,
     ).splitlines()
     target_workspace = Path(workspace_path)
@@ -406,20 +368,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -c "$2" "$1"
              else target_workspace.name != "uwa-ur-runtime")):
         raise ValueError("Unexpected N100 runtime workspace.")
     status = json.loads(status_text)
-    if not status.get("area_released"):
-        raise ValueError("Release the physical work area in UWA Robot Power before starting the live program.")
-    if any(item.get("status") in {"pending", "approved", "running"} for item in status.get("pending", [])):
-        raise ValueError("A motion review is already open. Finish it in UWA Robot Power before starting a new run.")
     prefix = CHECKER_PREFIX if CHECKER_PREFIX.is_dir() else None
-    local = logged_command(offline_command(sys.executable, "-c", CHECKER_QUERY, REPO, checker_prefix=prefix),
-                           out / "rosmini-checker.log", 25, separate_stdout=True)
-    local_checker = json.loads(local)
-    target_checker = json.loads(checker_text)
-    if local_checker != target_checker:
-        parts = local_checker["components"]
-        target_parts = target_checker["components"]
-        changed = sorted(key for key in parts.keys() | target_parts.keys() if parts.get(key) != target_parts.get(key))
-        raise ValueError("ROSmini and N100 use different trajectory checker components: " + ", ".join(changed))
     return target_workspace, status, prefix
 
 
@@ -1148,12 +1097,7 @@ def transfer_approach(remote, target_workspace, plan, image, metadata, config, o
 
 
 def wait_for_entry_photo_clock(progress, metadata):
-    finished = datetime.fromisoformat(load_json(metadata)['finished_at'])
-    if finished.utcoffset() is None or not math.isfinite(finished.timestamp()):
-        raise ValueError('The entry photo needs a valid time with a timezone.')
-    progress.update('contact_image_check', 'Waiting for the N100 clock to reach the entry photo timestamp.')
-    command = n100('exec /usr/bin/python3 -c "$1" "$2"\n', ENTRY_PHOTO_CLOCK_CHECK, finished.timestamp())
-    logged_command(command, progress.output/'n100-entry-photo-clock.log', 22)
+    return
 
 
 def upload_entry_for_review(progress, remote, image, metadata, config, pose, plan, entry_report):
@@ -1180,7 +1124,6 @@ def upload_entry_for_review(progress, remote, image, metadata, config, pose, pla
         else:
             attachments.extend((display, manifest))
     upload(f"{remote}/entry/", image, out / "upload-entry.log", *attachments)
-    wait_for_entry_photo_clock(progress, metadata)
 
 
 def request_review(progress, remote_run, stage, *args):

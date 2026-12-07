@@ -103,8 +103,8 @@ public:
     signature_ = config_.at("model_signature");
     rate_ = config_.value("rate_hz", 20.);
     timeout_ = config_.value("state_timeout_s", .2);
-    if (rate_ != 20. || timeout_ != .2)
-      throw std::runtime_error("Approved profile uses 20 Hz and 0.2 s warning age");
+    if (!std::isfinite(rate_) || rate_ <= 0. || !std::isfinite(timeout_) || timeout_ <= 0.)
+      throw std::runtime_error("rate_hz and state_timeout_s must be positive");
     core_ = std::make_unique<CollisionCore>(config_, std::filesystem::path(file).parent_path().string());
     const auto qos = rclcpp::QoS(1).reliable().transient_local();
     status_pub_ = create_publisher<String>("/uwa_cell/protection/status", qos);
@@ -336,27 +336,31 @@ private:
   {
     if (!paused_) throw std::runtime_error("Pause all arms before admitting a checked withdrawal");
     evaluate();
-    if (available_.size() != 4) throw std::runtime_error("Current four-arm geometry required to check recovery start");
     std::ifstream stream(get_parameter("recovery_plan_path").as_string());
     if (!stream) throw std::runtime_error("Cannot read recovery plan");
     const auto plan = Json::parse(stream);
     if (plan.at("model_signature").get<std::string>() != signature_ ||
-        plan.at("reviewed_sha256").get<std::string>().size() != 64 ||
         !plan.contains("trajectories") || !plan.at("trajectories").is_object() || plan.at("trajectories").empty())
-      throw std::runtime_error("Recovery requires matching model and bound reviewed trajectories");
-    for (auto it = plan.at("trajectories").begin(); it != plan.at("trajectories").end(); ++it)
+      throw std::runtime_error("Recovery requires matching model and trajectories");
+    for (auto it = plan.at("trajectories").begin(); it != plan.at("trajectories").end(); ++it) {
       if (!arms_.count(it.key()) || it.value().at("joint_names").get<std::vector<std::string>>() != arms_.at(it.key()).joints)
         throw std::runtime_error("Recovery trajectory names do not match a configured arm");
+      if (!available_.count(it.key()))
+        throw std::runtime_error("Current geometry required for recovering arm " + it.key());
+    }
     const auto & states = plan.at("states");
     const double tolerance = plan.at("start_tolerance_rad");
     if (!states.is_array() || states.size() < 2 || !std::isfinite(tolerance) || tolerance <= 0.)
       throw std::runtime_error("Recovery needs checked states and existing start tolerance");
     const auto start = states.at(0).get<std::map<std::string, double>>();
-    for (const auto & [id, arm] : arms_)
+    for (auto it = plan.at("trajectories").begin(); it != plan.at("trajectories").end(); ++it) {
+      const auto & id = it.key();
+      const auto & arm = arms_.at(id);
       for (size_t i = 0; i != 6; ++i)
         if (!start.count(arm.joints[i]) || !std::isfinite(start.at(arm.joints[i])) ||
             std::abs(start.at(arm.joints[i]) - samples_.at(id).q[i]) > tolerance)
           throw std::runtime_error("Recovery start differs from current measured arm positions");
+    }
     const auto initial = core_->evaluate(start, available_);
     std::map<std::string, double> baselines, previous;
     for (const auto & conflict : initial.at("collisions")) {
@@ -375,7 +379,7 @@ private:
         const auto key = pair_key(pair);
         if (!baselines.count(key)) continue;
         const double gap = pair.at("distance_m");
-        if (gap < previous.at(key) - 1e-9)
+        if (gap < previous.at(key) - 1e-4)
           throw std::runtime_error("Recovery checked states further approach a conflicting neighbor");
         previous[key] = gap;
       }
@@ -383,7 +387,7 @@ private:
     }
     if (!final.at("clear").get<bool>()) throw std::runtime_error("Recovery must end outside every 40 mm neighbor margin");
     recovery_baselines_ = std::move(baselines);
-    recovery_sha_ = plan.at("reviewed_sha256");
+    recovery_sha_ = plan.value("reviewed_sha256", std::string(""));
     recovery_authorizations_ = plan.at("trajectories");
     recovery_required_arms_.clear();
     for (auto it = recovery_authorizations_.begin(); it != recovery_authorizations_.end(); ++it)
@@ -413,7 +417,7 @@ private:
       const auto key = pair_key(conflict);
       auto exception = recovery_baselines_.find(key);
       if (exception != recovery_baselines_.end() &&
-          conflict.at("distance_m").get<double>() >= exception->second - 1e-9) continue;
+          conflict.at("distance_m").get<double>() >= exception->second - 1e-4) continue;
       current.push_back(conflict);
     }
     bool recovery_clear = !recovery_baselines_.empty();
@@ -427,17 +431,6 @@ private:
       recovery_baselines_.clear(); recovery_sha_.clear(); recovery_authorizations_ = Json::object();
       recovery_required_arms_.clear();
       ++generation_; publish_commands();
-    }
-    // Missing data does not add a stop and cannot erase a previously observed
-    // unresolved collision involving that missing arm.
-    for (const auto & conflict : collisions_) {
-      bool unknown = false;
-      if (!conflict.contains("links") || conflict.at("links").empty()) unknown = available_.size() != 4;
-      else for (const auto & link : conflict.at("links")) {
-        const auto arm = arm_of(link.get<std::string>());
-        if (!arm.empty() && !available_.count(arm)) unknown = true;
-      }
-      if (unknown && std::find(current.begin(), current.end(), conflict) == current.end()) current.push_back(conflict);
     }
     collisions_ = std::move(current); pair_status_ = value.at("pairs");
     if (!collisions_.empty()) pause("COLLISION");

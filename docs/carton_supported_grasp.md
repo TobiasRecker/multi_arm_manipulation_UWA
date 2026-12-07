@@ -17,7 +17,7 @@ LOCALHOST; GUI auf ROSmini mit`--n100`. Keine parallelen ROSmini-Hardwaredienste
 ## Normaler Bedienablauf
 
 1. **UWA Robot Power → Start + ROS** startet die Betriebsanbindung. Das Fenster
-   darf danach geschlossen werden; es ist keine laufende Testreihe. Falls die
+   darf danach geschlossen werden. Falls die
    Treiber neu angelegt wurden, die vorhandenen Haltecontroller einmal provisionieren.
 2. Ein aktuelles OAK-Foto und einen aktuellen Armzustand aufnehmen. Die Kartonpose
    direkt über das sichtbare feste rechte Tischboard bestimmen. Vorhandene

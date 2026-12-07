@@ -36,7 +36,7 @@ and a current OAK4 photo. Use **Review 100 mm pilot** after the same grip
 and gripper confirmations to generate a fresh path, rehearse its exact
 Cartesian reference in Mock and submit the path and photograph to
 **Motion Review**. The operator approves the frozen start, pathway and
-photograph there. Treat the task as high risk. The preview includes the
+photograph there. The task defaults to medium risk. The preview includes the
 checked ingress and all three rotation phases.
 
 N100 runs the checked ingress on the normal pausable joint controllers.

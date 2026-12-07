@@ -1,7 +1,7 @@
 # Four-arm offline motion planning and Gazebo playback
 
 The simulation runs in ROS domain 64 and partition `uwa_cell_sim`.
-The [hardware backend](four_arm_hardware_motion.md) uses a separate domain
+The [minimal hardware protection](minimal_hardware_protection.md) uses a separate domain
 and its own runtime protection. MoveIt/FCL and the modeled clearance reserve
 check planned configurations and their interpolation offline.
 

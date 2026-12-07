@@ -9,7 +9,7 @@ import time
 
 from run_carton_program import (
     CELL, REPO, WORKSPACE, capture_oak, carton_camera, load_json,
-    logged_command, n100, offline_tool, upload, wait_for_entry_photo_clock,
+    logged_command, n100, offline_tool, upload,
 )
 from run_return_home import sha, write
 
@@ -114,7 +114,6 @@ def stage_and_run(progress, result, source, status, *, pre_captured=None):
         )
         display_files = (capture['display'], manifest)
 
-    wait_for_entry_photo_clock(progress, metadata)
     helpers_dir = stage / 'helpers'
     helpers_dir.mkdir()
     helper_paths = []

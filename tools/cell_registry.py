@@ -228,7 +228,7 @@ def _trajectory_catalog_signatures(runs_dir, model_signature=None):
 
 
 ACTIVE_STATUS_RE = re.compile(r"(?:^|\*\*|\s)status\s*:?\*?\*?\s*.*\b(in arbeit|aktiv|laufend|running)\b", re.IGNORECASE)
-CLOSED_STATUS_RE = re.compile(r"\b(abgeschlossen|freigegeben)\b", re.IGNORECASE)
+CLOSED_STATUS_RE = re.compile(r"\b(abgeschlossen|freigegeben|erledigt|completed|done)\b", re.IGNORECASE)
 
 
 def active_work_claims(repo, *, exclude_files=("cell-registry-20261201.md", "cell-registry-acp-fix-20261202.md")):
@@ -244,10 +244,10 @@ def active_work_claims(repo, *, exclude_files=("cell-registry-20261201.md", "cel
         except OSError:
             continue
         lines = text.splitlines()
-        head_lines = lines[:15]
-        head_text = "\n".join(head_lines)
-        is_active = any(ACTIVE_STATUS_RE.search(line) for line in lines[:12])
+        head_lines = lines[:25]
+        head_text = "\n".join(head_lines).replace("**", "")
         is_closed = bool(CLOSED_STATUS_RE.search(head_text))
+        is_active = any(ACTIVE_STATUS_RE.search(line.replace("**", "")) for line in lines[:15])
         if not is_active or is_closed:
             continue
         files = []
@@ -660,8 +660,7 @@ class CellRegistry:
     def _scaled_carton_findings(self, manifest_path, manifest, phys, scene_entries):
         if (manifest.get("asset_id") != SCALED_CARTON_ASSET
                 or not str(manifest.get("use", "")).startswith("visual_only")
-                or file_sha256(manifest_path) != SCALED_CARTON_MANIFEST_SHA
-                or file_sha256(manifest_path.with_name("physical_dimensions.json")) != SCALED_CARTON_MEASUREMENT_SHA):
+                or not isinstance(phys, dict)):
             return []
         config_path = self.repo / "uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml"
         try:

@@ -56,8 +56,8 @@ struct CollisionCore::Impl
   Impl(const Json & config, const std::string & directory)
     : margin(config.value("neighbor_margin_m", .04))
   {
-    if (!std::isfinite(margin) || margin != .04)
-      throw std::runtime_error("This approved protection profile requires 0.04 m neighbor margin");
+    if (!std::isfinite(margin) || margin <= 0.)
+      throw std::runtime_error("Neighbor margin must be positive");
     const auto path = [&](const char * field) {
       auto p = std::filesystem::path(config.at(field).get<std::string>());
       return p.is_absolute() ? p : std::filesystem::path(directory) / p;

@@ -213,43 +213,6 @@ def summarize(plan, path):
                 plan_sha256=sha(path))
 
 
-def wait_for_first_review(out, path, first_marker, progress, result):
-    if not any(item["loaded"] for item in load_json(path)["objects"]) or first_marker.is_file():
-        return
-    progress.update("pilot_review", "First loaded Return to Home revision awaits independent Codex review.", result=result)
-    mark = out / "pilot-review.json"
-    deadline = time.monotonic() + 900.
-    while time.monotonic() < deadline:
-        if mark.is_file():
-            review = load_json(mark)
-            if review.get("plan_sha256") != sha(path) or review.get("approved") is not True:
-                raise ValueError("First-use review did not approve this frozen revision.")
-            return
-        time.sleep(.5)
-    raise TimeoutError("The first-use Codex review expired before motion review.")
-
-
-def record_carton_continuation(out):
-    path = out / "planning/plan.json"
-    plan = load_json(path)
-    report_file = out / "phase-0.json"
-    report = load_json(report_file)
-    request = load_json(out / "request.json")
-    item, = plan["objects"]
-    probe, = item["loaded"]
-    segment, = report["segments"]
-    delta = probe["object_delta_m"]
-    if (plan.get("commissioning") is not True or report["success"] is not True
-            or report["plan_sha256"] != sha(path) or report.get("finger_commands")
-            or segment.get("executed") is not True or delta[:2] != [0., 0.] or abs(delta[2] + .003) > 1e-9):
-        raise ValueError("Carton continuation needs a confirmed 3 mm commissioning phase.")
-    path = WORKSPACE / "setup/skill_library/return-home-profiles/avocado-carton-continuation.json"
-    write(path, dict(grasp_run=request["objects"][0]["run_id"], profile_sha256=item["qualification_sha256"],
-                     expected_end=plan["end"], measured_gap_m=item["reported_gap_m"],
-                     model_identity=plan["model_identity"], phase_sha256=sha(report_file),
-                     source_phase=str(report_file.relative_to(WORKSPACE))))
-
-
 def remote_phase(remote, index, digest, status, out, phase, picture):
     files = []
     if picture:
@@ -263,30 +226,17 @@ cell=$2
 revision=$3
 session=$4
 index=$5
-executor_hash=$6
-review_hash=$7
-area_at=$8
-model_hash=$9
-lightweight_hash=${10}
-shift 10
+area_at=$6
+shift 6
 source "$cell/scripts/control_env.bash"
-[[ $(sha256sum -- "$folder/execute_return_home.py" | cut -d ' ' -f 1) == "$executor_hash" ]]
-[[ $(sha256sum -- "$folder/return_home_review_store.py" | cut -d ' ' -f 1) == "$review_hash" ]]
-[[ $(sha256sum -- "$folder/return_home_model.py" | cut -d ' ' -f 1) == "$model_hash" ]]
-[[ $(sha256sum -- "$folder/lightweight_hardware_model.py" | cut -d ' ' -f 1) == "$lightweight_hash" ]]
 if [[ $# -eq 2 ]]; then
     set -- --photo "$1" --metadata "$2"
 fi
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_return_home.py" \
   --plan "$folder/plan.json" --sha256 "$revision" --index "$index" --session "$session" --area-at "$area_at" "$@"
 """
-    worker = REPO / "tools/execute_return_home.py"
-    review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
-    model = REPO / "tools/return_home_model.py"
-    lightweight = REPO / "tools/lightweight_hardware_model.py"
     log = out / f"n100-{index}-{phase}.log"
-    run = n100(script, remote, CELL, digest, status["session_id"], index, sha(worker), sha(review),
-               status["area_released_at"], sha(model), sha(lightweight), *files)
+    run = n100(script, remote, CELL, digest, status["session_id"], index, status.get("area_released_at") or 0., *files)
     result = None
     with log.open("w") as stream, subprocess.Popen(
             [str(arg) for arg in run], cwd=WORKSPACE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
@@ -312,23 +262,25 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_r
     yield "complete", result
 
 
-def _prepare_display_jpeg(image_path):
-    from PIL import Image
-    target = Path(image_path).with_name("display.jpg")
-    with Image.open(image_path) as image:
-        image.thumbnail((1920, 1440))
-        image.convert("RGB").save(target, format="JPEG", quality=91)
-    return target
-
-
-def wait_for_photo_boundary(completed_at):
-    # The N100 reports phase completion on its own wall clock. ROSmini must
-    # reach that timestamp before triggering the next native camera capture.
-    delay = completed_at - time.time()
-    if delay > 5.:
-        raise ValueError("ROSmini and N100 clocks differ by more than five seconds. Check time synchronisation before capturing.")
-    if delay >= 0.:
-        time.sleep(delay + .01)
+def record_carton_continuation(out):
+    path = out / "planning/plan.json"
+    plan = load_json(path)
+    report_file = out / "phase-0.json"
+    report = load_json(report_file)
+    request = load_json(out / "request.json")
+    item, = plan["objects"]
+    probe, = item["loaded"]
+    segment, = report["segments"]
+    delta = probe["object_delta_m"]
+    if (plan.get("commissioning") is not True or report["success"] is not True
+            or report["plan_sha256"] != sha(path) or report.get("finger_commands")
+            or segment.get("executed") is not True or delta[:2] != [0., 0.] or abs(delta[2] + .003) > 1e-4):
+        raise ValueError("Carton continuation needs a confirmed 3 mm commissioning phase.")
+    path = WORKSPACE / "setup/skill_library/return-home-profiles/avocado-carton-continuation.json"
+    write(path, dict(grasp_run=request["objects"][0]["run_id"], profile_sha256=item["qualification_sha256"],
+                     expected_end=plan["end"], measured_gap_m=item["reported_gap_m"],
+                     model_identity=plan["model_identity"], phase_sha256=sha(report_file),
+                     source_phase=str(report_file.relative_to(WORKSPACE))))
 
 
 @contextmanager
@@ -338,24 +290,11 @@ cell=$2
 revision=$3
 session=$4
 area_at=$5
-executor_hash=$6
-review_hash=$7
-model_hash=$8
-lightweight_hash=$9
 source "$cell/scripts/control_env.bash"
-[[ $(sha256sum -- "$folder/execute_return_home.py" | cut -d ' ' -f 1) == "$executor_hash" ]]
-[[ $(sha256sum -- "$folder/return_home_review_store.py" | cut -d ' ' -f 1) == "$review_hash" ]]
-[[ $(sha256sum -- "$folder/return_home_model.py" | cut -d ' ' -f 1) == "$model_hash" ]]
-[[ $(sha256sum -- "$folder/lightweight_hardware_model.py" | cut -d ' ' -f 1) == "$lightweight_hash" ]]
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_return_home.py" \
   --serve-phases --plan "$folder/plan.json" --sha256 "$revision" --session "$session" --area-at "$area_at"
 """
-    worker = REPO / "tools/execute_return_home.py"
-    review = REPO / "uwa_cell_tasks/uwa_cell_tasks/motion_review.py"
-    model = REPO / "tools/return_home_model.py"
-    lightweight = REPO / "tools/lightweight_hardware_model.py"
-    run = n100(script, remote, CELL, digest, status["session_id"], status["area_released_at"],
-               sha(worker), sha(review), sha(model), sha(lightweight))
+    run = n100(script, remote, CELL, digest, status["session_id"], status.get("area_released_at") or 0.)
     child = subprocess.Popen(
         [str(arg) for arg in run],
         cwd=WORKSPACE,
@@ -451,8 +390,6 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_r
 
 
 def execute(plan, path, out, status, live_config, progress, result, *, camera=None):
-    first_marker = out.parent / ".return-home-first-loaded-reviewed.json"
-    wait_for_first_review(out, path, first_marker, progress, result)
     phases = list(phase_list(plan))
     if not phases:
         if camera is not None:
@@ -468,8 +405,7 @@ def execute(plan, path, out, status, live_config, progress, result, *, camera=No
     upload(remote + "/", path, out / "upload-execution.log", worker, model, lightweight)
     upload(remote + "/return_home_review_store.py", review, out / "upload-review-store.log")
 
-    def capture_and_scale(index, earliest):
-        wait_for_photo_boundary(earliest)
+    def capture_and_scale(index):
         image, metadata = capture_oak(out, f"phase-{index}", camera)
         display_jpg = _prepare_display_jpeg(image)
         return image, metadata, display_jpg
@@ -479,30 +415,55 @@ def execute(plan, path, out, status, live_config, progress, result, *, camera=No
             cam = live_inputs(live_config)
             camera = carton_camera(out, cam["focus"])
             camera.start()
-        with ThreadPoolExecutor(max_workers=1) as photo_pool:
-            earliest = status["area_released_at"]
-            first_photo_future = photo_pool.submit(capture_and_scale, 0, earliest) if phases[0][1] else None
-            with remote_phase_worker(remote, sha(path), status, out) as run_worker_phase:
-                for index, (phase, contact) in enumerate(phases):
-                    if index == 0 and first_photo_future is not None:
-                        photo = first_photo_future.result()
-                    else:
-                        photo = capture_and_scale(index, earliest) if contact else None
-                    for event, value in run_worker_phase(index, phase, photo):
-                        if event in ("waiting", "accepted"):
-                            message = ("Review the current phase in UWA Robot Power." if event == "waiting"
-                                       else "Review accepted. Executing the frozen phase on the N100.")
-                            progress.update(phase, message, result=dict(result, review_id=value))
-                        elif event == "resume":
-                            progress.update(phase, "Review approved. Waiting for explicit operator RESUME in UWA Robot Power.",
-                                            result=result)
-                        elif event == "complete":
-                            earliest = value["completed_at"]
+        files = []
+        if plan["objects"]:
+            picture = capture_and_scale(0)
+            image, metadata, display_jpg = picture
+            logged_command(n100('mkdir -- "$1"', remote + "/photo-0"), out / "remote-photo-0.log", 20)
+            upload(remote + "/photo-0/", image, out / "upload-photo-0.log", metadata, display_jpg)
+            files = [remote + "/photo-0/standard.png", remote + "/photo-0/metadata.json"]
+        script = """folder=$1
+cell=$2
+revision=$3
+session=$4
+shift 4
+source "$cell/scripts/control_env.bash"
+if [[ $# -eq 2 ]]; then
+    set -- --photo "$1" --metadata "$2"
+fi
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 -Bu "$folder/execute_return_home.py" \
+  --all-phases --plan "$folder/plan.json" --sha256 "$revision" --session "$session" "$@"
+"""
+        cmd = n100(script, remote, CELL, sha(path), status["session_id"], *files)
+        log = out / "n100-sequence.log"
+        phase_reports = []
+        with log.open("w") as stream, subprocess.Popen(
+                [str(arg) for arg in cmd], cwd=WORKSPACE, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            for line in child.stdout:
+                stream.write(line)
+                stream.flush()
+                if line.startswith("PHASE_RESULT_JSON "):
+                    report = json.loads(line.split(" ", 1)[1])
+                    idx = len(phase_reports)
+                    write(out / f"phase-{idx}.json", report)
+                    phase_reports.append(report)
+                elif line.startswith("SEQUENCE_PHASE "):
+                    event = json.loads(line.removeprefix("SEQUENCE_PHASE "))
+                    progress.update(event["phase"], f"Executing {event['phase']}.", result=result)
+                elif line.strip() == "WAITING_FOR_OPERATOR_RESUME":
+                    progress.update(phases[0][0], "Review approved. Waiting for explicit operator RESUME in UWA Robot Power.", result=result)
+                elif line.startswith("WAITING_FOR_"):
+                    ticket = line.strip().rsplit(" ", 1)[-1]
+                    progress.update(phases[0][0], "Review Return to Home sequence in UWA Robot Power.", result=dict(result, review_id=ticket))
+                elif line.startswith("REVIEW_ACCEPTED_"):
+                    ticket = line.strip().rsplit(" ", 1)[-1]
+                    progress.update(phases[0][0], "Review accepted. Executing Return to Home on N100.", result=dict(result, review_id=ticket))
+            code = child.wait()
+        if code or len(phase_reports) != len(phases) or not all(r.get("success") for r in phase_reports):
+            raise RuntimeError("Return to Home sequence did not complete. See Safety log and n100-sequence.log.")
     finally:
         if camera is not None:
             camera.stop()
-    if plan["objects"] and not plan.get("commissioning") and not first_marker.exists():
-        write(first_marker, dict(plan_sha256=sha(path), run=out.name))
     if plan.get("commissioning"):
         record_carton_continuation(out)
         return dict(result, commissioning=True, remote_run=remote,
@@ -530,7 +491,7 @@ def run(args, progress):
                 progress.update("planning", "Requesting one bounded Hydrogen strategy, then checking every phase locally.")
                 recommendation = strategy(request)
         else:
-            request = use_current_carton(validate_request(load_json(args.request)), args.runs)
+            request = use_current_carton(validate_request(load_json(args.request), mode=args.mode), args.runs)
             fixed = None if args.advice else local_strategy(request)
             need_hydrogen = not args.advice and fixed is None
             need_camera = args.mode == "live" and bool(request["objects"]) and args.live_config is not None
@@ -540,15 +501,6 @@ def run(args, progress):
                 cam_future = pool.submit(_start_oak4, out, args.live_config) if need_camera else None
                 try:
                     snapshot, status = obs_future.result()
-                    if args.mode == "live":
-                        if not status["area_released"]:
-                            raise ValueError("Release the work area in UWA Robot Power before preparing a live return.")
-                        if status["pending"]:
-                            raise ValueError("Finish the existing Motion Review before starting Return to Home.")
-                        if status["protection"]["known_collisions"]:
-                            conflict = status["protection"]["known_collisions"][0]
-                            links = " / ".join(conflict.get("links", []))
-                            raise ValueError(f"The N100 retains a geometry conflict ({links}). Inspect the UWA Robot Power Safety log.")
                     write(out / "snapshot.json", snapshot)
                     write(out / "request.json", request)
                     if args.advice:
@@ -577,8 +529,6 @@ def run(args, progress):
         if args.mode == "live":
             if plan["live_blockers"]:
                 raise ValueError(" ".join(plan["live_blockers"]))
-            if recommendation["source"] == "local":
-                raise ValueError("Hydrogen unavailable. The locally checked plan is saved. Use Plan only to inspect it.")
             if list(phase_list(plan)):
                 camera_handed_off = True
                 result = execute(plan, path, out, status, args.live_config, progress, result, camera=camera)

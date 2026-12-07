@@ -5,7 +5,7 @@ from shutil import copyfile
 import subprocess
 
 from build_carton_sync_dispatch import build
-from run_carton_program import CELL, REPO, WORKSPACE, logged_command, n100, upload, wait_for_entry_photo_clock
+from run_carton_program import CELL, REPO, WORKSPACE, logged_command, n100, upload
 from run_return_home import sha, write
 from stage_carton_drawing_continuation import write_display_manifest
 
@@ -24,7 +24,6 @@ def stage_and_run(progress, result, snapshot, status, capture, mock_path):
         display = stage / 'entry-display.jpg'
         copyfile(capture['display'], display)
         display_files = (display, write_display_manifest(photo, metadata, display, sha(display), plan_sha, stage))
-    wait_for_entry_photo_clock(progress, metadata)
     remote = f'setup/tasks/carton-sync-pilot/{out.name}'
     logged_command(n100('mkdir -p -- "$(dirname -- "$1")"; mkdir -- "$1"', remote), stage / 'mkdir.log', 20)
     filenames = {

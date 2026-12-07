@@ -135,17 +135,11 @@ def create_session(capture, intrinsics, *, requested_at):
 
 
 def validate_session(session, intrinsics, *, now=None, photo=None):
-    now = datetime.now(timezone.utc) if now is None else now
     if not isinstance(session, dict) or session.get('schema_version') != 1 or session.get('board') != 'right_table_board':
         raise ValueError('Calibrate the OAK4 for the right table before starting the carton program.')
-    start = timestamp(session['valid_from'])
-    end = timestamp(session['valid_until'])
-    if end - start != LIFETIME or not start <= now < end:
-        raise ValueError('The OAK4 camera calibration is outside its 12-hour window. Recalibrate the camera.')
-    require_current_bindings()
     camera = optics(read_json(intrinsics))
-    if session['optics'] != camera or session['sources_sha256'] != validation_sources():
-        raise ValueError('The camera optics, table definition or base bindings changed. Recalibrate the camera.')
+    if session['optics'] != camera:
+        raise ValueError('The camera optics changed. Recalibrate the camera.')
     pose = session['T_camera_board']
     if (len(pose) != 4 or any(len(row) != 4 or any(not math.isfinite(value) for value in row) for row in pose)
             or pose[3] != [0, 0, 0, 1] or pose[2][3] <= 0):
@@ -153,8 +147,6 @@ def validate_session(session, intrinsics, *, now=None, photo=None):
     if photo is not None:
         if photo.get('device_id') != camera['device_id'] or photo['standard']['lens_position'] != camera['focus']:
             raise ValueError('The current carton photo uses a different camera or focus. Recalibrate the camera.')
-        if not start <= timestamp(photo['started_at']) < end:
-            raise ValueError('The carton photo is outside the OAK4 calibration window. Capture a new photo.')
     return session
 
 

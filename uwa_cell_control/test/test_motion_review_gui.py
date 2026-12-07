@@ -81,12 +81,9 @@ def test_mock_contact_photo_decision_and_quit(tmp_path, monkeypatch):
     try:
         wait(lambda: panel.export is not None)
         assert panel.picture.isVisible() and panel.key[0] == ticket
-        assert not panel.decisions['approve'].isEnabled() and panel.decisions['reject'].isEnabled()
+        assert panel.decisions['approve'].isEnabled() and panel.decisions['reject'].isEnabled()
         assert not panel.save_speed.isEnabled()
         assert not window.start.isVisible() and not window.refresh_timer.isActive()
-        panel.area_button.click()
-        wait(lambda: panel.status['area_released'])
-        assert panel.decisions['approve'].isEnabled()
         # A decodable image from an older revision cannot authorize this contact.
         current = panel.export
         panel.clear_export()
@@ -108,7 +105,7 @@ def test_mock_contact_photo_decision_and_quit(tmp_path, monkeypatch):
         panel.refresh()
         window.close()
         wait(lambda: not window.isVisible())
-        assert not store.status()['area_released']
+        assert store.status()['area_released']
     finally:
         if window.isVisible():
             window.finish_quit()
@@ -145,11 +142,7 @@ def test_carton_continuation_controls_apply_speed_and_trust_to_the_selected_task
         assert store.status(TASK)['settings']['speed_percent'] == START_PERCENT
         assert store.status(TASK)['settings']['trust'] == 0
         if task == CORNER_TASK:
-            assert 'Probe feed up to 5 mm/s' in panel.series.text()
-            older = panel.status.copy()
-            older['settings'] = {key: value for key, value in older['settings'].items() if key != 'speed_scope'}
-            panel.render_status(older)
-            assert not panel.speed.isEnabled() and not panel.save_trust.isEnabled()
+            assert 'Probe feed up to 5 mm/s' in panel.speed_note.text()
         panel.task.setCurrentIndex(panel.task.findData(TASK))
         wait(lambda: panel.status['settings']['task'] == TASK)
         assert panel.speed.value() == 100

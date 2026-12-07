@@ -12,7 +12,7 @@ processes can remain available for the next Start + ROS.
 | **Start + ROS** | Uses the [existing UR bringup](ur_bringup.md): reuses or starts the local ROS drivers, enables the arms, releases the brakes and starts the configured `ros.urp`. |
 | **Restart ROS driver…** | In the N100 **Robot power** tab, select one arm, then confirm the restart of its N100 ROS service. Completion requires a new service instance and fresh RTDE joint positions from that arm. |
 | **Shut down all four controllers…** | In the **Robot power** tab, opens a confirmation with **Cancel** selected by default. **Shut down all four** calls the four UR ROS dashboard `shutdown` services to switch off the control boxes and Teach Pendants. |
-| **Safety log** | Shows recorded guard events, carton workflow failures and review decisions from the past 24 hours. **Refresh log** reads the sources again. **Save logs** saves a fresh snapshot on ROSmini. |
+| **Safety log** | Shows recorded minimal-protection events, carton workflow failures and review decisions from the past 24 hours. **Refresh log** reads the sources again. **Save logs** saves a fresh snapshot on ROSmini. |
 
 Finish the experiment and put down any load that needs powered holding before
 Standby or controller shutdown. Standby leaves a non-ROS program alone and
@@ -21,12 +21,12 @@ app reports success, rejection, or missing confirmation separately for each
 arm. **SHUTDOWN ACKNOWLEDGED** records the controller's reply. To use the
 cell again, power on the controllers at the Teach Pendants, then use **Start + ROS**.
 
-Before restarting a ROS driver, finish active motion and independently support
-any load. The restart temporarily interrupts control of the selected arm.
-If the arm still needs its External Control program after the restart, use the
-normal **Start + ROS** action when the cell is ready. If the new driver runs
-without fresh joint positions, the window identifies that outcome separately
-from failure to start the service.
+Before restarting a ROS driver, finish active motion (held loads may remain held
+since a driver restart moves no arms). The restart uses `systemctl --user restart`
+and temporarily interrupts control of the selected arm. If the arm still needs
+its External Control program after the restart, use **Start + ROS** when ready.
+If telemetry is slow to return after a restart, it reports without blocking the
+restart.
 
 Each arm is reported independently. **DRIVES OFF** requires Dashboard
 confirmation of `POWER_OFF` and a stopped program; **ROS READY** requires
@@ -72,7 +72,7 @@ viewer opens with this command.
 python3 ~/UWA_ws/src/multi_arm_manipulation_UWA/scripts/ur_power_gui.py --n100 --safety-log
 ```
 
-The N100 report reads the guard journal, saved carton workflow and phase
+The N100 report reads the minimal protection status, saved carton workflow and phase
 reports, and the review database. The mock viewer reads its own review
 database. Each source shows its coverage. Times are UTC. The report
 distinguishes a block before a phase command, an abort after observed motion,

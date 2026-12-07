@@ -10,7 +10,7 @@ import subprocess
 from run_carton_drawing_continuation import held_drawing_reference, validate_request as validate_held_request
 from run_carton_program import (
     CELL, REPO, WORKSPACE, Progress, load_json, logged_command, n100, offline_tool,
-    selected_runtime, upload, wait_for_entry_photo_clock,
+    selected_runtime, upload,
 )
 from run_return_home import observe, sha, write
 from stage_carton_drawing_continuation import capture_review_photo, write_display_manifest
@@ -78,7 +78,6 @@ def stage_and_run(progress, result, source, status, plan_path):
         files = [capture['display'], write_display_manifest(
             photo, metadata, capture['display'], capture['display_sha256'], plan_hash, stage,
         )]
-    wait_for_entry_photo_clock(progress, metadata)
     logged_command(n100('mkdir -p -- "$(dirname -- "$1")"; mkdir -- "$1"', remote),
                    stage / 'mkdir.log', 20)
     # Stage the task with the same existing review and motion helpers used by the

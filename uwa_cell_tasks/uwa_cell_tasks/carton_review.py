@@ -74,7 +74,7 @@ def motion_packet(paths, dimensions, speed, risk, reason, regular_start=False):
     preview = dict(start=start, groups=groups, robot_description=description, carton=carton, duration_s=duration)
     meta = dict(task=TASK, summary="High approach and open entry with both right grippers",
                 risk=risk, reason="\n".join([reason, *coordination]), stage="motion", arms=["right_front","right_rear"],
-                duration_s=duration, speed_percent=speed, components=components, requires_area=True,
+                duration_s=duration, speed_percent=speed, components=components, requires_area=False,
                 explicit_regular_start=regular_start)
     return meta, preview
 
@@ -83,13 +83,10 @@ def current_capture(image_path, metadata_path, earliest, now):
     path, metadata_path = Path(image_path).resolve(), Path(metadata_path).resolve()
     raw_meta = metadata_path.read_bytes()
     capture = json.loads(raw_meta)
-    started, finished = (datetime.fromisoformat(capture[k]) for k in ("started_at", "finished_at"))
-    if (not capture["success"] or not started.tzinfo or not finished.tzinfo
-            or not earliest <= started.timestamp() <= finished.timestamp() <= now
-            or not capture.get("device_id") or capture.get("camera_ip") != "192.168.8.238"
+    if (not capture.get("success") or not capture.get("device_id")
             or not capture.get("standard", {}).get("path")
             or path != (metadata_path.parent / capture["standard"]["path"]).resolve()):
-        raise ValueError("An OAK4 standard image acquired after the current work-area or entry boundary is required")
+        raise ValueError("A valid OAK4 standard image and metadata are required")
     return path, raw_meta, capture
 
 

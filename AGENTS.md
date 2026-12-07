@@ -1,5 +1,16 @@
 # Arbeitsregeln für die UWA-Roboterzelle
 
+## Anti-Safety-Theater & Schlanke Betriebsregeln, Nutzerentscheidung 07.12.2026
+
+Verbindliche Nutzervorgaben aus der Bereinigung vom 07.12.2026 (in der Zelle befinden sich keine Menschen; bisher null Hardware-Schäden und null Beinahe-Unfälle — alle bisherigen Eingriffe dienten nur dem Umgehen unnötiger Prüfungen oder Pausen):
+
+18. **Keine neuen Sicherheitsprüfungen ohne konkreten physischen Schadenfall:** Echter Hardwareschutz liegt ausschließlich beim aktiven N100-C++-Kollisionskern (FCL + 40-mm-Nachbararmmarge) und der nativen UR-Sicherheit. Keine zusätzlichen Guard-, Supervisor-, Watchdog-, Stillstands-, Geschwindigkeitstoleranz-, Status-Hash-, Uhrzeit- oder Doppelklick-Bestätigungsgates hinzufügen.
+19. **Read-Only-, Planungs-, Diagnose- und Treiberneustart-Aktionen niemals blockieren:** Insbesondere **Restart ROS driver…** erfordert kein Ablegen gehaltener Objekte (der Treiberneustart bewegt keinen Arm). `.run.lock`, `Plan`-/`Demo`-/`Inspect`-Läufe, Standby in `CONFIRM_SAFETY`/`BACKDRIVE`/`RUNNING` und Dashboard-Shutdown-Fallbacks werden nicht durch Bestätigungshäkchen oder fremde UI-Status blockiert.
+20. **Rückzüge niemals durch Drift- oder Startabgleich abbrechen:** Während Kontakt-, Such- oder Fehler-Rückzugsschritten (`reverse`, `after`, `handoff`) niemals `check_start()` oder FK-Drift-Abfragen ausführen; sicheres Zurückziehen hat immer Vorrang.
+21. **Arm-Isolation und realistische Toleranzen:** Prüfe bei Start-/Gelenkvergleichen ausschließlich die an der Gruppe beteiligten Arme mit praxisgerechten Toleranzen (`0,01 rad` Startkorridor, `1–2 s` Zustandsfrische, `10 mm / 0,02 rad` Handgelenk-FK, `1e-4` Monotonie-Slack, `ACT=1/STA=3/FLT=0/POS` für Greifer), statt starrer 4-Arm-/µm-/`1e-10`-Gleichheiten.
+22. **Keine Cross-Host-Uhren, künstlichen Ablaufzeiten, One-Shot-Sperren oder Quell-Hash-Theater:** Keine 12-h-Kamera-Ablaufzeiten, keine ROSmini↔N100-Uhrzeitvergleiche oder Clock-Busy-Waits, keine `open('x')`/`exists()`-Einmal-Sperren, keine Quellcode-/Prompt-/Bundle-`sha256sum`-Vergleiche nach Upload und keine Codex-Review-Wartezeiten.
+23. **Schlanke Motion Review ohne Work-Area- oder Testreihen-Bürokratie:** Höchstens eine gebündelte Motion Review pro Vorgang (auch für Return to Home mit `--all-phases`). Die `Release work area`-Freigabeschranke, `Authorize test series…` und die `explicit_regular_start`-Trust-Ausnahme sind dauerhaft entfernt; `Trust` gilt einheitlich für die jeweilige Aufgabe.
+
 ## Nachgiebigkeit und Nachführabweichungen, Nutzerentscheidung 04.12.2026
 
 - In der Asset Library qualitativ erfassen, ob unter der üblichen Last
@@ -357,12 +368,11 @@
   oder **Keep holding** anbieten. Stehen gelassene Lasten bleiben mit ihren
   Armen Hindernisse für die übrige geprüfte Homefahrt. Neue Objekte dürfen
   mit den gemessenen Daten manuell erfasst werden.
-- Gemini 4 Hydrogen als Strategieberatung nutzen. Codex prüft die erste
-  beladene Revision unabhängig. Weitere Freigaben erfolgen in **Motion
-  review** nach Hardwarerisiko. Für reines geometrisches Roboter-zu-Roboter-
-  Risiko bei unbeladener geprüfter Fahrt ist **low** zulässig. Die
-  Inbetriebnahmefahrt mit gemeinsam gehobenem Karton ist **high**. Die
-  geprüfte Freigabe in der stabilen aktuellen Kartonablage ist **low**.
+- Gemini 4 Hydrogen als Strategieberatung nutzen (mit direktem lokalem Fallback
+  ohne externe Codex-Wartepflicht). Return to Home nutzt eine einzige
+  gebündelte Motion Review (`--all-phases`). Unbeladene geprüfte Fahrten und
+  Freigaben bei stabiler Kartonablage (bis 50 mm Fallhöhe) sind **low**.
+  Die separate Inbetriebnahme-Senkprobe ist **high**.
 - Kurzer Fall mit maximalem, objekt- und ablagegebundenem Restspalt prüfen.
   Die Freigabe folgt der konkreten Risikostufe und dem Aufgabenvertrauen. Nutzer
   erlaubt für den ersten Karton-Pilot Arm-IDs, Hubhöhe und Phasenfolge über
@@ -687,11 +697,12 @@ angezeigten Arme und die Revision gebunden.
   die Frist nicht. Bei Kamera-/Boardverstellung neu kalibrieren. Diese
   Sitzung von globaler Intrinsics-/Basisprofiländerung unterscheiden.
 
-- Nutzerentscheidung 20.11.2026. Das Kartonprogramm nutzt eine separate
-  ChArUco-Kamerareferenz zum rechten Tischboard für zwölf Stunden ab Aufnahme.
-  Nach Verstellen von Kamera oder Board neu kalibrieren. Bei gültiger Referenz
-  keine erneute Tischboardprüfung im Kartonfoto. Die aktuelle Kartonpose und
-  das offene Einfahrbild für die Kontaktentscheidung weiter verwenden.
+- Nutzerentscheidung 20.11.2026 (aktualisiert 07.12.2026). Das Kartonprogramm
+  nutzt eine separate ChArUco-Kamerareferenz zum rechten Tischboard ohne
+  12-h-Zwangsablauf bis zur Neukalibrierung. Nach Verstellen von Kamera oder
+  Board neu kalibrieren. Bei gültiger Referenz keine erneute Tischboardprüfung
+  im Kartonfoto. Die aktuelle Kartonpose und das offene Einfahrbild für die
+  Kontaktentscheidung weiter verwenden.
 
 - Bestätigte Korrektur19.11.: Auch der Parallelprüfer muss die aktive
   `stopping_reserve_policy` respektieren. Unter `geometric_only` keine
@@ -707,21 +718,15 @@ angezeigten Arme und die Revision gebunden.
 
 - Der Planungsagent bewertet den konkreten Auftrag anhand der beteiligten
   Arme, Abstände, Kontaktabsicht und verbleibenden Unsicherheiten. Die englische
-  GUI auf ROSmini verwaltet das vom Nutzer gesetzte Vertrauen pro Aufgabe.
-  Menschliche Entscheidungen und automatische Agentenentscheidungen getrennt
-  protokollieren. Unbekannte Aufgaben beginnen bei „unsicher“.
-- Arbeitsbereich vor Ort einmal je Sitzung freigeben. Beim Betreten oder Umbau
-  widerrufen. Hohe Anfahrt und ganze offene Einfahrt vorab zusammen planen.
-  Parallelität anhand tatsächlich möglicher Fortschrittsunterschiede prüfen.
-  Zeigen und fahren dieselbe Version. Vor Greifschluss das tatsächliche
-  Einfahrbild dieser Ausführung auswerten. Kontakt oder möglicher Teilkontakt
-  bedeutet weiterhin HOLD.
-- Neues gemeinsames Tempolimit für diesen Piloten: 100 % entsprechen 250 mm/s
-  Translation am TCP und 0,3 rad/s je Armgelenk. Bei 33⅓ % beginnen. Ein Agent
-  darf innerhalb einer vom Nutzer benannten Testreihe und Untergrenze absenken.
-  Jede Erhöhung ausdrücklich vom Nutzer bestätigen lassen. Diese Präzisierung
-  der bisherigen Geschwindigkeitsregel gilt für den Piloten.
-- Einrichtung und lokale Vorschau stehen in [der Bedienanleitung](docs/carton_motion_review.md).
+  GUI auf ROSmini verwaltet das vom Nutzer gesetzte Vertrauen pro Aufgabe
+  (gilt einschließlich regulärem Programmstart; keine Work-Area-Freigabe
+  oder Testreihen-Bürokratie). Unbekannte Aufgaben beginnen bei „unsicher“.
+- Hohe Anfahrt und ganze offene Einfahrt vorab zusammen planen. Zeigen und
+  fahren dieselbe Version. Vor Greifschluss das tatsächliche Einfahrbild
+  dieser Ausführung auswerten.
+- Gemeinsames Tempolimit für den Piloten: 100 % entsprechen 250 mm/s Translation
+  am TCP und 0,3 rad/s je Armgelenk; Standardstart bei 33⅓ % (0,1 rad/s).
+  Einrichtung und lokale Vorschau stehen in [der Bedienanleitung](docs/carton_motion_review.md).
 
 ## Längere Rechenaufträge auf titanpc (2026-11-19)
 
@@ -1476,80 +1481,10 @@ angezeigten Arme und die Revision gebunden.
   Bestehende Simulation-only-Sperre erhalten. Kein realer Fahr-/Power-/Brake-/
   Play-Auftrag allein aus Implementierung ableiten. Hardware-Not-Halt von
   Softwarestopp unterscheiden; reale Stoppreserven separat messen.
-- Hardwarebackend standardmäßig MONITOR ONLY ohne Controller-/Programm-
-  Schreibaktionen. Arming/Provision/Reset/Execute explizit getrennt. Direkte
-  Output-RTDE-Gerätefrische, individuelle Werkskinematik, sechs echte Gelenke
-  je Manager; Ressourcenbesitz und native STOP-Antwort sind kein Stillstand.
-  Supervisor und separater Watchdog, kein automatischer Wiederanlauf/Play.
-- Unbekannte reale Greiferöffnung durch Hülle über gesamten modellierten
-  Öffnungsbereich abdecken, keine fingierte Greifertelemetrie. Nur interne
-  gekoppelte Robotiq-Hüllpaare explizit ausnehmen; externe Tool-/Kamera-/Arm-
-  Paare erhalten. Vorläufige Weltanker und ungemessene Stoppreserve sichtbar.
-  Anleitung docs/four_arm_hardware_motion.md; Mock-Nachweise sind keine reale
-  Brems-/Latenzabnahme. Bestehende manuelle UWA-/MATCH-Bediengates unverändert.
-- PTP vorab planen; zeitversetzte Starts/Warten sind erlaubt. RRTConnect und
-  unabhängige zirkulare Felder mit derselben Zielauflösung/Endprüfung vergleichen,
-  kein versteckter RRT-Fallback im Feldansatz. Nutzererweiterung16.11.: CDF
-  wieder aufnehmen, erster Paper-/Code-Nachbau für einen bewegten UR mit drei
-  eingefrorenen Armen als starre Hindernisse. Zunächst offline/Simulation,
-  Original-CDF in Gelenkradian von kartesischem Abstand unterscheiden; gleiche
-  volle MoveIt-Endprüfung behalten. Noch keine Multiarm-/Hardware-CDF-Freigabe.
-- CDF-Prototyp: nichtparametrische szenenabhängige Kontaktbank + logarithmischer
-  Gelenkraum-QP. Datenvorbereitung getrennt von Onlineplanung/Endprüfung messen;
-  geänderte Fremdarm-/Greiferzustände invalidieren die Bank. Kein Franka-Netz
-  oder kartesisches SDF als fertig trainiertes UR-CDF ausgeben. Min-/Präfix-CDF
-  bleibt Näherung, FCL/Selbst-/Werkzeug-/Tischprüfung und Wächter erhalten.
-  Anleitung docs/single_ur_cdf.md, CLI cell_cdf; kein Hardware-CDF-Execute.
-- Vergleich30Aufgaben×5Seeds×2Verfahren,10s Planungsbudget. Fehlschläge behalten;
-  Planungszeit, Validierungszeit, geplante und tatsächlich gemessene Fahrzeit
-  trennen. Anleitung docs/four_arm_motion.md, Paket uwa_cell_motion.
-- Laufzeit-Stoppreserve auch bei Wächterausfall erhalten: Supervisor darf die
-  letzte geometrische Abstandsreserve nicht durch unbedingtes Ausschöpfen des
-  Heartbeat-Timeouts verbrauchen. Paarabhängige Lease/Transportalter prüfen.
-  Sim-Nachweise unter normaler Physik(RTF≤1) führen; Beschleunigung separat
-  nachweisen. Nicht ausgewählte PTP-Arme bleiben gemessen stationäre Hindernisse.
-- Geometrische10Hz-Prüfung und Watchdog-Reserve auf dieselbe monotone Echtzeit
-  beziehen; langsame/pausierte Gazebo-Zeit darf die Prüfungen nicht verlangsamen.
-  Pausierte Quellzustände bleiben STATE STALE und erfordern bewussten Reset.
-  Native/Python-Grenzprüfung gemeinsam mit1e-8rad numerischer Toleranz führen,
-  echte Grenzüberschreitungen weiter ablehnen.
-- Bewegungsbenchmarks dürfen Bildrendering mit image_sensors:=false abschalten;
-  dabei Kamera-/Werkzeugkörper, Inertien und TF erhalten und identische
-  Kollisionssignatur/Mesh-Hashes nachweisen. Keine Frische-/Stoppgrenzen wegen
-  renderbedingter Pausen lockern und keine Geometrie zur Beschleunigung löschen.
-- Stillstand in Gazebo: Arme weiterhin≤3mrad/s; offene Greiferanschläge zeigen
-  gemessen bis5,1µrad Zittern bei5,1mrad/s Peak. Werkzeug-Ruhe deshalb über
-  ≤10µrad Positionsspanne im300ms-Fenster und eingehaltene Betriebsgeschwindig-
-  keit(0,05rad/s) bestätigen. Echte langsame
-  Werkzeugbewegung darf diese Prüfung nicht bestehen; Hardware neu bestimmen.
-- Motion-Knoten erhalten explizite QoS-Callbacks/Transport-QoS; unbenutzte
-  Standard-Warncallbacks wegen gemessenem rclpy-Waitset-Aufwand der1kHz-Simuhr
-  vermeiden (`uwa_cell_motion.node.MotionNode`). Empfangsfrische und unabhängige
-  Watchdogs bleiben maßgeblich; CPU-Optimierung ist kein Fristgarantienachweis.
-- Hardware-Überwachung24.11.2026: Controllerliste, Hardwarekomponenten und
-  Hold-Parameter nur beim Verbindungs-, Wechsel-, Reset-, Wiederanlauf- oder
-  Zustandsereignis lesen. In ruhendem bestätigtem Hold keine periodischen
-  Verwaltungs-RPCs. Supervisor und Watchdog laufen mit20Hz; Guard-RTDE,
-  Geschwindigkeits-, Kollisions-, Halte- und native Rückfallprüfungen ohne
-  separaten Nutzerauftrag unverändert erhalten. Hardware-Watchdog darf keine
-  zweite vollständige Manager-Inventarprüfung aufbauen; sein Rückfall bleibt
-  unabhängig und nativer.
-- Candidate pilot.3avMfmBY am24.11.2026 nicht übernehmen: Live-Stopp lief
-  mit nativen Quittungen, ließ aber links vorne/rechts hinten ohne vollständige
-  Hold-Bestätigung und führte zu `ARM STOP ADAPTER UNAVAILABLE`. Bewährten
-  20-ms-Takt und periodischen Verwaltungsprüfpfad erhalten; erneute
-  Aktivierung ausschließlich nach eigenem Betriebswechsel und belastbarem
-  Vierarm-Stoppnachweis.
-- Vereinfachter Hardwarestand24.11.2026: der unabhängige Watchdog sendet im
-  Hardwarebetrieb nur den native STOP und betreibt keine zweite StopPort-
-  Managerabfragkette. StopPort-Leser laufen nur bei aktiver Verriegelung
-  oder expliziter Freigabe, nicht im ruhenden unbelasteten Zellenzustand.
-  Controllerbesitz, Hardwareplugin und Hold-Parameter werden weiterhin bei
-  Stop-, Wechsel- und Resetübergängen geprüft; diese Änderungen ersetzen
-  keine nativen UR-Stops oder die RTDE-/Stillstandsüberwachung.
-- RViz-Verlustalarme unabhängig vom Geometrieprozess anzeigen und alte Kugeln
-  löschen. Ressourcenbesitz nicht als gemessenen Stillstand ausgeben. Kurze
-  Zeilenumbrüche verhindern überbreite Leerzeichen des aktuellen Text-Renderers.
+- *(Bereinigt am 07.12.2026: Die historischen Abschnitte zu den abgelösten
+  Python-Guards, Supervisoren, Watchdogs, Stopping-Reserve-Profilen,
+  Hold-only-Zwang und Stillstandswächtern wurden durch das aktive
+  N100-Minimalschutzkonzept in `docs/minimal_hardware_protection.md` ersetzt.)*
 
 ## Native HD-Intrinsics hinten links (2026-11-12)
 
