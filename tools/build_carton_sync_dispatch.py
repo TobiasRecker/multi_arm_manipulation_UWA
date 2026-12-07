@@ -1,4 +1,4 @@
-"""Bind the full checked 100 mm pilot to the observed start and its review preview."""
+"""Bind the full checked contact-free pilot to the observed start and review preview."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from carton_sync_standoff import DEFAULT_STANDOFF_MM, pilot_standoff_mm, pilot_tracking_phase
 from carton_sync_tracking import (ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, Reference, WORKER,
                                   pilot_command_limits, pilot_controller_parameters)
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
@@ -23,13 +24,13 @@ def load(path):
     return json.loads(path.read_bytes())
 
 
-PERIODIC = ('start_periodic_motion', 'track_at_100_mm', 'stop_upright_open')
-STAGES = ('enter_standoff', *PERIODIC)
 ALL_JOINTS = [name for arm in ROBOT_IDS for name in joint_names(arm)]
 WORKER_JAW = f'{WORKER}_robotiq_85_left_knuckle_joint'
 
 
-def timed_groups(controller):
+def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM):
+    periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+    required_stages = ('enter_standoff', *periodic)
     joints = controller['joint_names']
     if joints != ALL_JOINTS:
         raise ValueError('The pilot must bind all 24 arm joints in calibrated model order.')
@@ -40,7 +41,7 @@ def timed_groups(controller):
     if not np.isfinite(times).all() or times[0] != 0. or np.any(np.diff(times) <= 0.):
         raise ValueError('Invalid pilot timestamps.')
     stages = [stage['id'] for stage in controller['stages']]
-    if tuple(stages) not in (STAGES, ('reposition_held_carton', *STAGES)):
+    if tuple(stages) not in (required_stages, ('reposition_held_carton', *required_stages)):
         raise ValueError('Unexpected pilot phase sequence.')
     parked = [joints.index(name) for name in joint_names('left_front')]
     fingers = points[0]['finger_positions']
@@ -59,7 +60,7 @@ def timed_groups(controller):
             raise ValueError('A reviewed stage does not align with its trajectory knots.')
         last = end
         phase_times = times[start:end + 1] - times[start]
-        if stage['id'] not in PERIODIC:
+        if stage['id'] not in periodic:
             # Use the same exact nanosecond coordinates as the outgoing JTC message.
             phase_times = (np.rint(times[start:end + 1] * 1e9) - round(times[start] * 1e9)) / 1e9
         duration = float(phase_times[-1])
@@ -106,11 +107,12 @@ def build(package, snapshot_path, speed_percent, mock_path):
     snapshot, proof = load(snapshot_path), load(proof_path)
     if (proof.get('success') is not True or proof.get('executable') is not False or
             proof.get('robot_commands_sent') is not False or proof.get('profile') != 'pilot' or
-            proof.get('approach_offsets_m') != [0.1] or proof.get('modeled_closed_contact_samples') != 0 or
+            proof.get('modeled_closed_contact_samples') != 0 or
             proof['bound_held_run'].get('snapshot_sha256') != sha(snapshot_path) or
             snapshot['protection_backend'] != 'minimal' or snapshot['commands_sent'] != [] or
             proof['speed_percent'] != speed_percent):
         raise ValueError('The proof must bind this start, speed and contact-free Avocado carton pilot.')
+    standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'))
     if (proof.get('forearm_flange_planning_limit_m') != PILOT_FOREARM_FLANGE_MIN_M or
             proof.get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
         raise ValueError('The full pilot must pass the left-rear forearm/flange clearance check.')
@@ -122,6 +124,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     mock = load(mock_path)
     if (mock.get('success') is not True or mock['mock_reference_sha256'] != proof['mock_reference_sha256'] or
             mock['model_urdf_sha256'] != proof['model_urdf_sha256'] or
+            mock.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM) != standoff_mm or
             mock['environment']['hardware_started'] is not False or
             mock['geometry']['minimum_neighbor_gap_m'] <= .04 or
             mock['geometry'].get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
@@ -133,12 +136,12 @@ def build(package, snapshot_path, speed_percent, mock_path):
     data = load(paths['controller'])
     raw = load(paths['mock_reference'])
     reference = Reference(raw)
-    groups, start, end = timed_groups(data)
+    groups, start, end = timed_groups(data, standoff_mm)
     observed = {name: angle for arm in ROBOT_IDS for name, angle in zip(
         joint_names(arm), snapshot['arms'][arm]['samples'][-1]['actual_q'], strict=True)}
     if not np.allclose(list(start.values()), [observed[name] for name in start], rtol=0., atol=1e-9):
         raise ValueError('The approved connector must start at the observed joints of all four arms.')
-    split = len(groups) - len(PERIODIC)
+    split = next(i for i, group in enumerate(groups) if group['phase'] == 'start_periodic_motion')
     start_cartesian = groups[split]['start']
     connector_end = groups[split - 1]['trajectories']
     if (any(not np.allclose([start_cartesian[name] for name in joint_names(arm)], reference.initial[arm],
@@ -146,19 +149,20 @@ def build(package, snapshot_path, speed_percent, mock_path):
             any(abs(value) > 1e-8 for trajectory in connector_end.values() for key in ('velocities', 'accelerations')
                 for value in trajectory['points'][-1][key])):
         raise ValueError('The connector must hand off at rest to the exact MATCH reference start.')
-    if (not np.allclose(reference.distance(reference.times), .1, rtol=0., atol=1e-9) or
+    if (not np.allclose(reference.distance(reference.times), standoff_mm / 1000., rtol=0., atol=1e-9) or
             not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.) or
             not math.isclose(sum(group['duration_s'] for group in groups[split:]), reference.times[-1], abs_tol=1e-8)):
-        raise ValueError('The periodic reference must retain its checked timing and fixed 100 mm offset.')
+        raise ValueError(f'The periodic reference must retain its checked timing and fixed {standoff_mm} mm offset.')
     preview = dict(start={**start, **data['points'][0]['finger_positions']}, robot_description=paths['model_urdf'].read_text(),
                    groups=groups, duration_s=proof['duration_s'], carton=preview_carton(data, reference, proof))
     return dict(version=1, kind='carton_sync_pilot', model_identity=snapshot['model_identity'],
                 protection_signature=snapshot['model_signature'],
                 speed_percent=speed_percent, command_limits=limits, start=start, end=end, phases=groups,
-                cartesian_phase_index=split, preview=preview, duration_s=proof['duration_s'],
+                cartesian_phase_index=split, pilot_standoff_mm=standoff_mm, preview=preview, duration_s=proof['duration_s'],
                 reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],
                 mock_review=dict(tcp_error_m=mock['replay']['tcp_position_error_m']['max'],
+                                 minimum_projected_tcp_offset_m=mock['replay'].get('minimum_projected_tcp_offset_m'),
                                  holder_spread_m=mock['replay']['holder_object_position_spread_m']['max'],
                                  neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m'],
                                  forearm_flange_m=mock['geometry']['minimum_forearm_flange_m']))

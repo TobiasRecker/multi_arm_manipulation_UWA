@@ -15,7 +15,7 @@ import numpy as np
 import yaml
 
 from carton_sync_tracking import (ARMS, Reference, WORKER, cartesian_targets, equilibrium_command,
-                                  pilot_controller_parameters, pose_message)
+                                  pilot_controller_parameters, pose_message, projected_tcp_standoff)
 from match_cooperative_handling.rigid_object import pose_error
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.common import joint_names
@@ -203,6 +203,9 @@ class CartonSyncSession:
                 next_command = now + .01
                 if 0. <= now - start <= length:
                     actual = self.reference.bases[WORKER] @ self.chains[WORKER].forward(latest[1])
+                    projected = projected_tcp_standoff(self.reference, now - start, desired, actual)
+                    tracking['minimum_projected_tcp_offset_m'] = min(
+                        tracking.get('minimum_projected_tcp_offset_m', projected), projected)
                     tracking['samples'] += 1
                     tracking['maximum_tcp_position_error_m'] = max(tracking['maximum_tcp_position_error_m'],
                                                                    pose_error(actual, desired)[0])

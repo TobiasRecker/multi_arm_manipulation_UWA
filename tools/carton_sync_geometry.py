@@ -7,6 +7,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_tracking import PILOT_FOREARM_FLANGE_MIN_M
@@ -16,6 +17,7 @@ from task_obstacles import robot_model
 from tool_operations_catalog import resolve_operation
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.geometry import SphereModel
+from uwa_cell_motion.object_following import mean_pose
 
 REPO = drawing.REPO
 ARCHIVE = REPO.parents[1] / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
@@ -29,6 +31,20 @@ PADS = tuple(f'{WORKER}_robotiq_85_{side}_finger_tip_link' for side in ('left', 
 GRIPPER = WORKER + '_robotiq_85_base_link'
 TOOL = WORKER + '_tool0'
 WALL_THICKNESS_M = .0025
+MEASURED_GRIP_LIMITS = (.01, .02)
+
+
+def fit_pilot_grip(problem, start, offsets):
+    first, second = HOLDERS
+    first_pose = drawing.measured_repeat_pose(problem, start, offsets, limits=MEASURED_GRIP_LIMITS)
+    tools = {arm: problem.chains[arm].forward(start) for arm in HOLDERS}
+    center = mean_pose((first_pose, tools[second] @ np.linalg.inv(offsets[second])))
+    expected = first_pose @ offsets[second]
+    error = dict(translation_m=float(np.linalg.norm(tools[second][:3, 3] - expected[:3, 3])),
+                 rotation_rad=Rotation.from_matrix(tools[second][:3, :3] @ expected[:3, :3].T).magnitude())
+    # Bind once at the measured start so the rigid model starts with exact closure.
+    bound = {arm: np.linalg.solve(center, tools[arm]) for arm in (first, second)}
+    return center, bound, error
 
 
 def _object_model(problem, shapes, obstacles, output):
@@ -146,7 +162,7 @@ class HeldCarton:
             raise ValueError('The four-arm observation must match the calibrated N100 model.')
         bound = drawing.load_bound_held_run(
             source, self.problem, snapshot_file=path, repeat_from=repeat,
-            dimensions=self.dimensions, allow_repeat_replan=True)
+            dimensions=self.dimensions, allow_repeat_replan=True, measured_grip_limits=MEASURED_GRIP_LIMITS)
         self.start = bound['start_q']
         # Retain the measured joint angles even inside the drawing replay's
         # start tolerance: this pilot is planned from scratch, not replayed.
@@ -155,9 +171,10 @@ class HeldCarton:
             self.start.update(zip(drawing.joint_names(arm), q, strict=True))
         if bound['grasp_offsets'] is not None:
             self.offsets = bound['grasp_offsets']
-        self.center = drawing.measured_repeat_pose(self.problem, self.start, self.offsets)
+        self.center, self.offsets, grip_error = fit_pilot_grip(self.problem, self.start, self.offsets)
         self.archive = dict(bound['metadata'], pilot_start='measured_four_arm',
                             snapshot_sha256=drawing.sha256_file(path),
+                            measured_holder_grip_error=grip_error,
                             T_world_held_corner=(self.center @ self.center_to_corner).tolist())
 
     def _pad_permissions(self, allowed):

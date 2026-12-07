@@ -541,6 +541,32 @@ def test_repeat_pose_uses_current_holders_and_rejects_inconsistent_grips():
         measured_repeat_pose(model, state, offsets)
 
 
+def test_sync_pilot_fits_small_measured_grip_error_without_relaxing_closure(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    monkeypatch.syspath_prepend(str(REPO / 'tools'))
+    from carton_sync_geometry import HOLDERS, fit_pilot_grip
+
+    offsets = {arm: np.eye(4) for arm in HOLDERS}
+    offsets[HOLDERS[1]][0, 3] = .44
+    tools = {arm: offset.copy() for arm, offset in offsets.items()}
+    tools[HOLDERS[1]][1, 3] = .00012
+    model = SimpleNamespace(chains={arm: SimpleNamespace(forward=lambda q, arm=arm: q[arm]) for arm in HOLDERS})
+
+    center, fitted, error = fit_pilot_grip(model, tools, offsets)
+    assert center[1, 3] == pytest.approx(.00006)
+    assert error['translation_m'] == pytest.approx(.00012)
+    for arm in HOLDERS:
+        np.testing.assert_allclose(center @ fitted[arm], tools[arm], atol=1e-12)
+    assert offsets[HOLDERS[1]][1, 3] == 0.
+
+    tools[HOLDERS[1]][1, 3] = .011
+    with pytest.raises(ValueError, match='disagree with the recorded carton grip'):
+        fit_pilot_grip(model, tools, offsets)
+
+
 def test_drawing_can_confirm_an_earlier_completed_reference(tmp_path):
     import sys
     import pytest

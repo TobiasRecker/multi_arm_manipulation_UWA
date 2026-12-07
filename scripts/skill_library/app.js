@@ -47,7 +47,7 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  syncRun: null, syncConnectionError: "", polling: false,
+  syncRun: null, syncConnectionError: "", syncStandoffMm: null, polling: false,
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
@@ -365,6 +365,15 @@ function syncPlanning(program, mode) {
   return program?.kind === "carton_sync_grasp" && ["plan", "demo", "video", "mock"].includes(mode);
 }
 
+function syncStandoff(program) {
+  const distances = program.pilot_standoffs_mm ?? [100];
+  return distances.includes(state.syncStandoffMm) ? state.syncStandoffMm : distances[0];
+}
+
+function syncPilotLabel(program, mode) {
+  return `${mode === "live" ? "Review" : "Prepare"} ${syncStandoff(program)} mm pilot`;
+}
+
 function startBlocked(program, mode) {
   if (state.pending) return true;
   if (syncPlanning(program, mode)) {
@@ -593,7 +602,19 @@ function actions(program) {
       }
     }
     if (synchronizedGrasp) {
-      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the recorded grip and current arm positions. Confirm the physical grip and gripper state before requesting Motion Review of the checked path and current photo."));
+      section.append(element("p", "", "Prepare a contact-free cycle from the recorded grip and current arm positions. Confirm the physical grip and gripper state before requesting Motion Review of the checked path and current photo."));
+      if (program.plan_available && program.pilot_standoffs_mm?.length > 1) {
+        const label = homeSelect("sync-pilot-standoff", "Pilot stand-off ",
+          program.pilot_standoffs_mm.map(distance => [distance, `${distance} mm`]));
+        label.className = "home-check";
+        const select = label.querySelector("select");
+        select.value = String(syncStandoff(program));
+        select.addEventListener("change", () => {
+          state.syncStandoffMm = Number(select.value);
+          updateActions();
+        });
+        section.append(label);
+      }
       for (const blocker of new Set([program.plan_blocker, program.live_blocker, program.archive_blocker].filter(Boolean))) {
         section.append(element("p", "feedback", blocker));
       }
@@ -638,8 +659,8 @@ function actions(program) {
       startButton(program, "live", "Review first corner", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
-    if (program.live_available) buttons.append(startButton(program, "live", "Review 100 mm pilot", "primary"));
-    buttons.append(startButton(program, "plan", "Prepare 100 mm pilot", "secondary"),
+    if (program.live_available) buttons.append(startButton(program, "live", syncPilotLabel(program, "live"), "primary"));
+    buttons.append(startButton(program, "plan", syncPilotLabel(program, "plan"), "secondary"),
       startButton(program, "demo", "Plan and preview", "secondary"),
       startButton(program, "video", "Plan 100 mm preview", "secondary"),
       startButton(program, "mock", "Run mock", "secondary"));
@@ -1183,6 +1204,7 @@ function updateActions() {
   }
   for (const button of document.querySelectorAll("[data-mode]")) {
     if (confirmedCartonStart(program, button.dataset.mode)) {
+      if (program.kind === "carton_sync_grasp") button.textContent = syncPilotLabel(program, button.dataset.mode);
       button.disabled = false;
       continue;
     }
@@ -1409,6 +1431,9 @@ async function start(program, mode) {
       }
       if (program.held_drawing_run && (!synchronizedPilot || mode === "live")) {
         payload.options.held_drawing_run = program.held_drawing_run;
+      }
+      if (synchronizedPilot && program.pilot_standoffs_mm) {
+        payload.options.pilot_standoff_mm = syncStandoff(program);
       }
     }
     const run = normalizeRun(await request("/api/runs", {

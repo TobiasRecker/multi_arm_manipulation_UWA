@@ -611,14 +611,15 @@ def _matching_run_input(evidence, key, run_dir):
     raise ValueError(f'Recorded carton {key} is missing or differs from lift evidence in {run_dir}')
 
 
-def measured_repeat_pose(problem, state, offsets):
+def measured_repeat_pose(problem, state, offsets, *, limits=None):
     first, second = HOLDERS
     pose = problem.chains[first].forward(state) @ np.linalg.inv(offsets[first])
     expected = pose @ offsets[second]
     actual = problem.chains[second].forward(state)
     translation = np.linalg.norm(actual[:3, 3] - expected[:3, 3])
     rotation = Rotation.from_matrix(actual[:3, :3] @ expected[:3, :3].T).magnitude()
-    if translation > FIXED_GRIP_TRANSLATION_M or rotation > FIXED_GRIP_ROTATION_RAD:
+    max_translation, max_rotation = limits or (FIXED_GRIP_TRANSLATION_M, FIXED_GRIP_ROTATION_RAD)
+    if translation > max_translation or rotation > max_rotation:
         raise ValueError(
             f'The current holders disagree with the recorded carton grip '
             f'({translation * 1000:.2f} mm, {np.degrees(rotation):.2f}°). '
@@ -641,7 +642,7 @@ def _archived_lift_binding_matches(reviewed, problem):
 
 
 def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=None, dimensions=None,
-                        allow_repeat_replan=False):
+                        allow_repeat_replan=False, measured_grip_limits=None):
     """Load and SHA-256-verify a completed Program Library carton weigh-lift run."""
     run_dir = Path(run_dir).resolve()
     plan = run_dir / 'plan'
@@ -714,7 +715,7 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=Non
         if repeat and allow_repeat_replan and any(
                 abs(live_q[j] - repeat['entry'][j]) > START_TOLERANCE
                 or abs(repeat['entry'][j] - start_q[j]) > 1e-8 for j in joints):
-            T_world_held_corner = measured_repeat_pose(problem, live_q, offsets) @ corner
+            T_world_held_corner = measured_repeat_pose(problem, live_q, offsets, limits=measured_grip_limits) @ corner
             repeat_start = 'measured'
         else:
             based_on = 'the last checked drawing endpoint' if repeat else 'the bound weigh end'

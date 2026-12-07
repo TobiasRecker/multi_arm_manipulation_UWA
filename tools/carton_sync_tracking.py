@@ -134,3 +134,8 @@ def cartesian_targets(reference, chains, phase, earlier, latest):
     basis = reference.worker_base[:3, :3]
     targets[WORKER] = (reference.worker_base @ target, np.r_[basis @ feed[:3], basis @ feed[3:]])
     return targets, pair, target
+
+
+def projected_tcp_standoff(reference, phase, target, measured):
+    axis_world = target[:3, :3] @ reference.axis
+    return float(reference.distance(phase)) + float((target[:3, 3] - measured[:3, 3]) @ axis_world)

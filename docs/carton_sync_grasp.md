@@ -20,19 +20,22 @@ For the video variant, the follower advances from 100 through 65 and
 30 to 0 mm while the carton turns. The complete longer path has its
 own offline qualification.
 
-## Review the contact-free 100 mm pilot
+## Review the contact-free pilot
 
-In the N100-enabled Library, **Prepare 100 mm pilot** uses the latest
+In the N100-enabled Library, choose **Pilot stand-off**. **100 mm** is the
+initial pilot and **65 mm** is the next contact-free stage. The corresponding
+**Prepare … pilot** action uses the latest
 completed drawing or carton lift, just as **Turn and draw held carton**
 does. It reads all four joint positions and plans one steady period at
-100 mm with entry and an upright stop at the current Motion Review speed.
+the selected stand-off, with entry and an upright stop at the current Motion
+Review speed.
 Preparation can run with the confirmations unchecked. A saved compatible
 presentation can seed the search. The complete path and current start are
 checked again. If the carton is outside the follower's reach for the full
 cycle, the plan can include a checked transfer by both right arms.
 
 The preparation saves the four-arm snapshot, the qualified model replay
-and a current OAK4 photo. Before choosing **Review 100 mm pilot**, click
+and a current OAK4 photo. Before choosing **Review … pilot**, click
 **Carton is still held** and confirm that both left grippers are empty and
 **Left rear** is open. The review action generates a fresh path, rehearses
 its exact Cartesian reference in Mock and submits the path and photograph
@@ -51,7 +54,7 @@ uses a 135 mm minimum distance from the flange centre to the forearm
 segment after the first real run stopped at a measured proxy of 125.4 mm.
 The value is specific to this pilot and geometry model. PolyScope still
 applies its independent native clamping check.
-At the 100 mm entry, all three participating arms switch at rest to the
+At the selected stand-off, all three participating arms switch at rest to the
 pilot's Cartesian profile. The two holders share the timed reference.
 Left rear follows the carton estimate from their measured poses. The
 contact-free pilot uses zero force admittance and keeps all grippers in
@@ -75,14 +78,16 @@ External Control host and that arm's script port against the cell inventory.
 If an arm is `unreachable`, check its controller power and wired network
 connection before retrying the four-arm snapshot.
 
-In the 100 mm pilot's three-controller Mock replay, the difference between
+In the pilot's three-controller Mock replay, the difference between
 the two holder-based carton pose estimates and the left TCP tracking error
 are reported against the earlier comparison targets. Exceeding those
 targets produces an advisory for this contact-free task. The replay checks
 recorded joints offline against the cell and the rigid carton geometry at
 each holder-based pose and their mean. These samples cover the motion from
-the 100 mm stand-off through the upright stop. The nominal offline proof
+the selected stand-off through the upright stop. The nominal offline proof
 also covers the preceding transfer and entry.
+The projected TCP stand-off describes the position along the entry axis.
+The geometry check covers the robot links and the carton separately.
 
 The holder pose difference describes what the two tool poses imply when
 each is combined with its fixed grip transform. The operator expects the

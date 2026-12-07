@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Execute the reviewed finite 100 mm pilot on the active N100 minimal runtime."""
+"""Execute the reviewed finite contact-free pilot on the active N100 minimal runtime."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -19,6 +20,7 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
+from carton_sync_standoff import DEFAULT_STANDOFF_MM, pilot_tracking_phase
 from carton_sync_tracking import ARMS, HOLDERS, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
@@ -44,11 +46,23 @@ def native_validate(plan, problem):
         raise ValueError('The task profile or N100 cell model differs from the frozen pilot.')
     groups = plan['phases']
     check_boundaries(dict(start=plan['start'], groups=groups), plan['start'], plan['end'], ARMS)
-    entry = groups[:plan['cartesian_phase_index']]
+    split = plan['cartesian_phase_index']
+    entry = groups[:split]
     sequence = [(group['phase'], tuple(group['arms'])) for group in entry]
     if sequence not in ([('enter_standoff', (WORKER,))],
                          [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]):
         raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
+    standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
+    periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+    if [(group['phase'], tuple(group['arms'])) for group in groups[split:]] != [(phase, ARMS) for phase in periodic]:
+        raise ValueError('The Cartesian phase sequence differs from the frozen pilot.')
+    reference = plan['reference']
+    distances = reference['left_offset_m']
+    rates = reference['left_offset_rate_m_s']
+    if (not distances or len(distances) != len(rates) or
+            any(not math.isclose(value, standoff_mm / 1000., rel_tol=0., abs_tol=1e-9) for value in distances) or
+            any(not math.isclose(value, 0., abs_tol=1e-9) for value in rates)):
+        raise ValueError(f'The Cartesian reference must retain the fixed {standoff_mm} mm contact-free stand-off.')
     envelope = speed_envelope(problem, ARMS, speed, tcp)
     for group in groups:
         for arm, trajectory in group['trajectories'].items():
@@ -98,7 +112,7 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
     try:
         session.switch(CONTROLLER, session.jtc, generation, result['cartesian_activated'])
         store.check_active(ticket, component)
-        stage_event('track_at_100_mm', 'running')
+        stage_event(pilot_tracking_phase(plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)), 'running')
         session.follow(generation, result)
         stage_event('stop_upright_open', 'holding')
         session.switch(session.jtc, CONTROLLER, generation, result['joint_control_restored'])
@@ -121,10 +135,12 @@ def run(args):
     plan = json.loads(raw)
     if (hashlib.sha256(raw).hexdigest() != args.sha256 or plan.get('kind') != SYNC_TASK or
             plan.get('version') != 1):
-        raise ValueError('The exact frozen 100 mm pilot plan is required.')
+        raise ValueError('The exact frozen contact-free pilot plan is required.')
+    standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
     directory = args.plan.parent
     result_path = directory / 'execution.json'
-    result = dict(success=False, plan_sha256=args.sha256, segments=[], cartesian_activated=[], joint_control_restored=[])
+    result = dict(success=False, plan_sha256=args.sha256, pilot_standoff_mm=standoff_mm,
+                  segments=[], cartesian_activated=[], joint_control_restored=[])
     result_path.parent.mkdir(parents=True, exist_ok=True)
     dump(result_path, result)
 
@@ -148,9 +164,11 @@ def run(args):
                      f"maximum difference between holder-based carton positions {mock['holder_spread_m'] * 1000:.2f} mm · "
                      f"minimum checked neighboring-arm clearance {mock['neighbor_gap_m'] * 1000:.2f} mm · "
                      f"minimum left forearm-to-flange model clearance {mock['forearm_flange_m'] * 1000:.2f} mm.")
-        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary='Synchronize held carton · 100 mm pilot',
+        if (minimum_offset := mock.get('minimum_projected_tcp_offset_m')) is not None:
+            mock_note += f' Minimum projected TCP stand-off {minimum_offset * 1000:.2f} mm.'
+        meta = dict(task=SYNC_TASK, stage='motion', risk='medium', summary=f'Synchronize held carton · {standoff_mm} mm pilot',
                     reason=('Confirm the intact right-hand grips and the empty open Left rear gripper. Review the complete '
-                            'transfer and entry, one steady rotation at a 100 mm stand-off, and the return upright. '
+                            f'transfer and entry, one steady rotation at a {standoff_mm} mm stand-off, and the return upright. '
                             'Only Left rear moves during its entry while the right holders stay in place. '
                             'A common stop during Cartesian following ends the run. A fresh start requires a new review.\n'
                             + mock_note),

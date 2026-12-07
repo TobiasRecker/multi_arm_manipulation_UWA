@@ -30,6 +30,7 @@ def stage_and_run(progress, result, snapshot, status, capture, mock_path):
     filenames = {
         'tools/execute_carton_sync_pilot.py': 'execute_carton_sync_pilot.py',
         'tools/carton_sync_session.py': 'carton_sync_session.py',
+        'tools/carton_sync_standoff.py': 'carton_sync_standoff.py',
         'tools/carton_sync_tracking.py': 'carton_sync_tracking.py',
         'uwa_cell_motion/uwa_cell_motion/object_following.py': 'object_following.py',
         'tools/execute_return_home.py': 'return_home_helpers.py',

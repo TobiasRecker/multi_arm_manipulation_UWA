@@ -1,5 +1,19 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Rechte URs nach ROS-Treiberneustart, 07.12.2026
+
+- Um 12:49 AWST empfingen beide rechten N100-Treiber wieder laufend
+  RTDE-Gelenkdaten. Der Kollisionskern meldete Daten für alle vier Arme.
+  Bei beiden rechten URs stand `ros.urp` auf `PLAYING`, die separate
+  External-Control-Rückverbindung fehlte jedoch weiterhin. Beide linken
+  Arme meldeten `ready`; alle vier Fahrzielkanäle waren inaktiv.
+- Auf Nutzerauftrag `ros.urp` nacheinander per N100-Dashboard gestoppt und
+  gestartet. Rechts vorne und hinten forderten das Script neu an und
+  verbanden sich um 12:58:29 beziehungsweise 12:58:31 AWST zum ROS-Treiber.
+  Der Folgeabgleich meldete alle vier Arme `ready`, vollständige RTDE-Daten
+  und keine aktiven Fahrziele.
+  [Diagnose und Wiederherstellung](../../work/right-ur-connection-20261207.md)
+
 ## Offline-Kartonwechsel für Greifen und Zeichnen, 07.12.2026
 
 - Die Offline-Planung bindet Greifen, Hub und Zeichnen an dasselbe
@@ -16,6 +30,12 @@
   reguläre Präsentationsplaner unter 40 Varianten keine geprüfte
   Präsentation der abgewandten Seite.
   [Bedienung und Geltungsbereich](docs/carton_workpiece_transfer.md)
+- Beim Motivwechsel auf `y_max` bindet der geschlossene Weihnachtsbaum seine
+  erste Astspitze an den bisherigen Kontaktpunkt. 27 Phasen behalten ihre
+  Controllerdaten einschließlich Zustellung und Rückzug. Die 15 neuen Kanten
+  bestanden 493 Prüfpunkte. Drei Offline-Aufrufe dauerten 4,13–4,57 s.
+  Der getrennte Nachcheck der 27 übernommenen Phasen dauerte 20,91 s.
+  [Motivwechsel](docs/carton_workpiece_transfer.md#ein-motiv-auf-der-zugewandten-seite-ändern)
 
 ## Anti-Safety-Theater & Legacy-Guard-Bereinigung, 07.12.2026
 

@@ -30,10 +30,11 @@ from uwa_cell_gazebo.configuration import render_description
 from uwa_cell_motion.common import default_layout_path, joint_names, load_layout
 from uwa_cell_motion.object_following import grasp_target, mean_pose, pose_twist, predict_pose
 
+from carton_sync_standoff import pilot_standoff_mm
 from carton_sync_tracking import (
     ARMS, HOLDERS, WORKER, HOLDER_CLOSURE_OFFSET_GAIN, LIMITS, PILOT_WORKER_POSE_GAIN,
     Reference, cartesian_targets, equilibrium_command, limited, pilot_command_limits, pilot_controller_parameters,
-    pose_message,
+    pose_message, projected_tcp_standoff,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -340,8 +341,7 @@ def run_experiment(directory, reference, chains, description, report, *, compens
                 errors.append(error)
                 spreads.append(spread)
                 orientations.append(angle)
-                gaps.append(float(reference.distance(phase)) + float(
-                    (target[:3, 3] - measured[:3, 3]) @ (target[:3, :3] @ reference.axis)))
+                gaps.append(projected_tcp_standoff(reference, phase, target, measured))
             if elapsed > length + .25:
                 if len(errors) < 2:
                     raise RuntimeError('Incomplete three-Cartesian-owner mock replay')
@@ -672,6 +672,11 @@ def main():
             if args.cartesian_holders:
                 proof_path = path.with_name('proof.json')
                 proof = json.loads(proof_path.read_text())
+                standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'))
+                if (not np.allclose(reference.distance(reference.times), standoff_mm / 1000., atol=1e-9, rtol=0.)
+                        or not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.)):
+                    raise ValueError(f'Cartesian pilot replay requires the fixed {standoff_mm} mm contact-free reference')
+                report['pilot_standoff_mm'] = standoff_mm
                 command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'])
                 report['environment']['holder_controllers'] = 'mur_control/IntegratedCartesianAdmittanceController'
                 report['environment']['left_command_limits'] = command_limits
@@ -683,10 +688,8 @@ def main():
                     'Kinematic replay of the contact-free profile, with force compliance disabled.',
                     'Two Cartesian holders share the timed reference and correct their relative pose. Left rear follows their measured tool poses.',
                     'Only the periodic section and the return to upright are replayed in Mock. Entry is covered by the offline plan.',
-                    'Tracking comparisons are advisory for the open, contact-free 100 mm Avocado carton pilot, per operator assessment.',
+                    f'Tracking comparisons describe the open, contact-free {standoff_mm} mm Avocado carton pilot.',
                 ]
-                if not np.allclose(reference.distance(reference.times), .1, atol=1e-9, rtol=0.):
-                    raise ValueError('Cartesian pilot replay requires the 100 mm contact-free reference')
                 replay, joint_samples = run_experiment(directory, reference, chains, description, report,
                                                        compensated=True, cartesian_holders=True,
                                                        command_limits=command_limits)

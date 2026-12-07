@@ -17,6 +17,7 @@ from scipy.spatial.transform import Rotation
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
+from carton_sync_standoff import DEFAULT_STANDOFF_MM, PILOT_STANDOFFS_MM, pilot_standoff_mm, pilot_tracking_phase
 from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
@@ -43,9 +44,10 @@ class ApproachProfile:
     @property
     def stages(self):
         if not self.contact:
+            tracking = pilot_tracking_phase(pilot_standoff_mm(list(self.offsets_m)))
             return (
                 ('start_periodic_motion', 0., 1.),
-                ('track_at_100_mm', 1., 2.),
+                (tracking, 1., 2.),
                 ('stop_upright_open', 2., 3.),
             )
         start, first, second, _ = (round(offset * 1000) for offset in self.offsets_m)
@@ -547,7 +549,8 @@ def plan(args):
     begun = time.monotonic()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    profile = ApproachProfile(APPROACH_PROFILES[args.profile])
+    offsets = ((args.pilot_standoff_mm / 1000,) if args.profile == 'pilot' else APPROACH_PROFILES[args.profile])
+    profile = ApproachProfile(offsets)
     proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
                  profile=args.profile, approach_offsets_m=profile.offsets_m)
     try:
@@ -606,13 +609,16 @@ def main():
     parser.add_argument('--held-run', type=Path)
     parser.add_argument('--snapshot-file', type=Path)
     parser.add_argument('--repeat-from', type=Path)
-    parser.add_argument('--previous-presentation', type=Path, help='Try a checked 100 mm presentation from an earlier run first.')
+    parser.add_argument('--previous-presentation', type=Path, help='Try a checked pilot presentation from an earlier run first.')
+    parser.add_argument('--pilot-standoff-mm', type=int, choices=PILOT_STANDOFFS_MM, default=DEFAULT_STANDOFF_MM)
     args = parser.parse_args()
     if ((args.held_run is None) != (args.snapshot_file is None)
             or (args.repeat_from is not None and args.held_run is None)
             or (args.previous_presentation is not None and args.held_run is None)
             or (args.held_run is not None and args.profile != 'pilot')):
         parser.error('A bound pilot needs both --held-run and --snapshot-file.')
+    if args.profile != 'pilot' and args.pilot_standoff_mm != DEFAULT_STANDOFF_MM:
+        parser.error('--pilot-standoff-mm applies only to the contact-free pilot.')
     plan(args)
 
 
