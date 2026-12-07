@@ -26,6 +26,9 @@ def load_reference(reference, hold_path):
             or proof['worker_arm'] != drawing.WORKER or proof['pen_length_m'] != drawing.PEN_LENGTH_M
             or proof['limits'] != drawing.drawing_limits(proof['speed_percent'])):
         raise ValueError('The reference must be a qualified offline drawing with the same tool and limits')
+    base_description = (reference / 'model/moveit/robot.urdf').read_text()
+    if drawing.collision_signature(base_description) != proof['model_signature']:
+        raise ValueError('The archived cell geometry differs from the reference proof')
     bound = proof['bound_held_run']
     if bound['kind'] != 'offline_grasp_lift':
         raise ValueError('The reference must be bound to a modeled workpiece and lift')
