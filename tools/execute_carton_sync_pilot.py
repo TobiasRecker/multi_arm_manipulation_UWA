@@ -21,8 +21,8 @@ except ModuleNotFoundError:
     from execute_return_home import approval, check_start, follow_loaded
 
 from carton_sync_session import CONTROLLER, CartonSyncSession
-from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_MID_CYCLE_PHASES, CLOSE_ON_RETURN_PHASES,
-                                  DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, pilot_tracking_phase)
+from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, DEFAULT_STANDOFF_MM,
+                                  NEAR_GRASP_STANDOFFS_MM, pilot_phases, pilot_reference_matches)
 from carton_sync_tracking import ARMS, HOLDERS, WORKER, pilot_command_limits
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
@@ -125,13 +125,12 @@ def native_validate(plan, problem):
                          [('reposition_held_carton', HOLDERS), ('enter_standoff', (WORKER,))]):
         raise ValueError('The pilot needs separately checked transfer and left-rear entry phases.')
     standoff_mm = plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)
+    full_grasp = plan.get('full_grasp') is True
     closure = plan.get('closure')
     if plan.get('reopen_left_first') and not closure:
         raise ValueError('Reopening belongs to a reviewed moving-grasp trial.')
-    if closure:
-        periodic = CLOSE_MID_CYCLE_PHASES if plan.get('close_mid_cycle') else CLOSE_ON_RETURN_PHASES
-    else:
-        periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+    periodic = pilot_phases(standoff_mm, close_on_return=bool(closure), close_mid_cycle=plan.get('close_mid_cycle'),
+                            full_grasp=full_grasp)
     if [(group['phase'], tuple(group['arms'])) for group in groups[split:]] != [(phase, ARMS) for phase in periodic]:
         raise ValueError('The Cartesian phase sequence differs from the frozen pilot.')
     if closure:
@@ -140,20 +139,15 @@ def native_validate(plan, problem):
         end_s = phase_s + groups[split + close_index]['duration_s']
         delay = closure.get('measured_contact_delay_s')
         dispatch = end_s - delay if plan.get('close_mid_cycle') and delay is not None else phase_s
-        if (standoff_mm != 0 or sequence != [('enter_standoff', (WORKER,))] or
+        if (standoff_mm != (30 if full_grasp else 0) or sequence != [('enter_standoff', (WORKER,))] or
                 closure['arm'] != WORKER or closure['force_raw'] != CARTON_GRIP_FORCE_RAW or
                 closure['speed_raw'] != CARTON_GRIP_SPEED_RAW or
                 not phase_s - 1e-6 <= dispatch < end_s or
                 not math.isclose(closure['phase_s'], dispatch, abs_tol=1e-6) or
                 not math.isclose(closure['end_s'], end_s, abs_tol=1e-6)):
-            raise ValueError('The reviewed closing command must match the left-rear return phase.')
-    reference = plan['reference']
-    distances = reference['left_offset_m']
-    rates = reference['left_offset_rate_m_s']
-    if (not distances or len(distances) != len(rates) or
-            any(not math.isclose(value, standoff_mm / 1000., rel_tol=0., abs_tol=1e-9) for value in distances) or
-            any(not math.isclose(value, 0., abs_tol=1e-9) for value in rates)):
-        raise ValueError(f'The Cartesian reference must retain the fixed {standoff_mm} mm contact-free stand-off.')
+            raise ValueError('The reviewed closing command must match the left-rear closing phase.')
+    if not pilot_reference_matches(plan['reference'], standoff_mm, full_grasp=full_grasp):
+        raise ValueError('The Cartesian reference must retain its checked approach offsets.')
     envelope = speed_envelope(problem, ARMS, speed, tcp)
     for group in groups:
         for arm, trajectory in group['trajectories'].items():
@@ -215,11 +209,23 @@ def execute_approved(client, store, ticket, component, plan, directory, result, 
     store.check_active(ticket, component)
     check_start(client, groups[split]['start'], ARMS)
     generation = session.protection_generation()
+    phase_transitions = deque()
+    elapsed = 0.
+    for group in groups[split:]:
+        phase_transitions.append((elapsed, group['phase']))
+        elapsed += group['duration_s']
+
+    def follow_phase(elapsed, desired):
+        while phase_transitions and elapsed >= phase_transitions[0][0]:
+            _, phase = phase_transitions.popleft()
+            stage_event(phase, 'running')
+        if closure:
+            closure.advance(elapsed, desired)
+
     try:
         session.switch(CONTROLLER, session.jtc, generation, result['cartesian_activated'])
         store.check_active(ticket, component)
-        stage_event(pilot_tracking_phase(plan.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM)), 'running')
-        session.follow(generation, result, on_phase=closure.advance if closure else None)
+        session.follow(generation, result, on_phase=follow_phase)
         stage_event('stop_upright_all_held' if closure else 'stop_upright_open', 'holding')
         session.switch(session.jtc, CONTROLLER, generation, result['joint_control_restored'])
     except BaseException:
@@ -288,6 +294,8 @@ def run(args):
         if (minimum_offset := mock.get('minimum_projected_tcp_offset_m')) is not None:
             mock_note += f' Minimum projected TCP stand-off {minimum_offset * 1000:.2f} mm.'
         summary = f'Synchronize held carton · {standoff_mm} mm pilot'
+        full_grasp = plan.get('full_grasp') is True
+        path_note = f'Review the complete entry, steady rotation at {standoff_mm} mm, and return upright. '
         motion_note = ''
         if closure:
             summary = ('Synchronize held carton · middle of rotation' if plan.get('close_mid_cycle')
@@ -296,6 +304,10 @@ def run(args):
             motion_note = (f'Left rear closes once {when} with '
                            f'FOR={closure["force_raw"]}, SPE={closure["speed_raw"]}. '
                            'Both right holders keep their grip. Observe pad contact and the upright hold. ')
+            if full_grasp:
+                summary = 'Synchronize and grasp held carton · full sequence'
+                path_note = ('Left rear enters at 30 mm and advances to 20, 10, then 0 mm while the carton turns. '
+                             'After closing, all three arms complete a full rotation period and settle upright. ')
             if delay := closure.get('measured_contact_delay_s'):
                 motion_note += f'The command leads the target contact phase by the measured {delay:.2f} seconds. '
             if contact := mock.get('contact_samples'):
@@ -317,8 +329,7 @@ def run(args):
                       if plan.get('reopen_left_first') else
                       'Confirm the intact right-hand grips and the empty open Left rear gripper. ')
         meta = dict(task=SYNC_TASK, stage='motion', risk='high' if closure else 'medium', summary=summary,
-                    reason=(start_note + 'Review the complete '
-                            f'transfer and entry, one steady rotation at a {standoff_mm} mm stand-off, and the return upright. '
+                    reason=(start_note + path_note +
                             f'{motion_note}Only Left rear moves during its entry while the right holders stay in place. '
                             'A common stop during Cartesian following ends the run. A fresh start requires a new review.\n'
                             + mock_note),

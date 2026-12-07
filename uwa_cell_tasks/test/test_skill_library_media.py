@@ -168,6 +168,25 @@ def test_moving_carton_grasp_requires_zero_standoff():
         validate_pilot_request({"pilot_standoff_mm": 10, "close_on_return": True}, mode="plan")
 
 
+def test_full_moving_carton_grasp_accepts_reviewed_stationary_opening():
+    from carton_sync_standoff import FULL_GRASP_STAGES, full_grasp_gap
+    from run_carton_sync_grasp import validate_pilot_request
+
+    request = dict(pilot_standoff_mm=30, full_grasp=True, reopen_left_first=True,
+                   held_carton_confirmed=True, left_grippers_empty=False, left_rear_open=False)
+    validate_pilot_request(request, mode="live")
+    with pytest.raises(ValueError, match="30 mm stand-off"):
+        validate_pilot_request(dict(request, pilot_standoff_mm=0), mode="live")
+    with pytest.raises(ValueError, match="starting grip"):
+        validate_pilot_request(dict(request, left_grippers_empty=True), mode="live")
+    approach = FULL_GRASP_STAGES[2:5]
+    assert [full_grasp_gap(stage[1])[0] for stage in approach] == pytest.approx([.03, .02, .01])
+    assert full_grasp_gap(approach[-1][2]) == (0., 0.)
+    phase, begin, end = FULL_GRASP_STAGES[-2]
+    assert phase == "hold_while_moving"
+    assert end - begin == 1.
+
+
 def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch):
     import numpy as np
     import execute_carton_sync_pilot as pilot
@@ -186,13 +205,17 @@ def test_moving_carton_grasp_sends_one_command_in_the_reviewed_phase(monkeypatch
     assert (goal.operation, goal.force_raw, goal.speed_raw) == (pilot.CLOSE, 0, 16)
     assert result["command_phase_s"] == 3.1
     handle = action.send_goal_async.return_value.result.return_value
-    handle.get_result_async.return_value.result.return_value.result = SimpleNamespace(
-        success=True, message="Contact", contact_detected=True, position_raw=222, status_json="{}")
+    accepted = action.send_goal_async.return_value
+    accepted.add_done_callback.call_args.args[0](accepted)
+    handle.get_result_async.assert_called_once()
+    handle.get_result_async.return_value.result.return_value = SimpleNamespace(status=4, result=SimpleNamespace(
+        success=True, message="Contact", contact_detected=True, position_raw=222, status_json="{}"))
     result["first_contact_report_phase_s"] = 3.6
     pose = np.eye(4)
     pose[:3, :3] = pilot.Rotation.from_rotvec([0., 0., .02]).as_matrix()
     closure.advance(3.7, pose)
     closure.finish(np.float64(4.))
+    handle.get_result_async.assert_called_once()
     assert json.loads(json.dumps(result))["contact_reported_before_arm_hold"] is True
     assert result["holder_estimated_carton_speed_at_contact_rad_s"] == pytest.approx(.1)
 

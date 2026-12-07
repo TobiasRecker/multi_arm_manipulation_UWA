@@ -17,9 +17,10 @@ from scipy.spatial.transform import Rotation
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
-from carton_sync_standoff import (DEFAULT_STANDOFF_MM, NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM,
+from carton_sync_standoff import (CARTON_CONTACT_DELAY_S, DEFAULT_STANDOFF_MM, FULL_APPROACH_OFFSETS_M,
+                                   FULL_GRASP_STAGES, NEAR_GRASP_STANDOFFS_MM, PILOT_CARTON_RAISE_MM,
                                    PILOT_STANDOFFS_MM, RAISED_PILOT_AMPLITUDE_DEG, RAISED_PILOT_STANDOFF_MM,
-                                   pilot_standoff_mm, pilot_tracking_phase)
+                                   full_grasp_gap, pilot_standoff_mm, pilot_tracking_phase)
 from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
@@ -40,6 +41,7 @@ class ApproachProfile:
     offsets_m: tuple[float, ...]
     close_on_return: bool = False
     close_mid_cycle: bool = False
+    full_grasp: bool = False
 
     @property
     def contact(self):
@@ -53,10 +55,12 @@ class ApproachProfile:
 
     @property
     def brake_start(self):
-        return 2. if self.close_on_return else self.stages[-1][1]
+        return self.stages[-1][1] if self.full_grasp or not self.close_on_return else 2.
 
     @property
     def stages(self):
+        if self.full_grasp:
+            return FULL_GRASP_STAGES
         if self.close_mid_cycle:
             begin, end = self.closing_window
             return (
@@ -99,6 +103,8 @@ class ApproachProfile:
         return next((name for name, _, end in stages if progress < end), stages[-1][0])
 
     def gap(self, progress):
+        if self.full_grasp:
+            return full_grasp_gap(progress)
         if self.close_on_return or not self.contact or progress <= 2.:
             return self.offsets_m[0], 0.
         if progress >= 2.75:
@@ -237,7 +243,8 @@ def periodic_points(scene, start, grasp, amplitude_deg, profile):
     values = np.stack([rows, spline(progress, 1), spline(progress, 2)], axis=1)
     values[0, 1:] = values[-1, 1:] = 0.
     seams = []
-    periodic_stages = ([('steady_rotation', 1., 2.)] if profile.close_mid_cycle else [profile.stages[1]])
+    periodic_stages = ([profile.stages[-2]] if profile.full_grasp else
+                       [('steady_rotation', 1., 2.)] if profile.close_mid_cycle else [profile.stages[1]])
     if profile.contact and not profile.close_on_return:
         periodic_stages.append(profile.stages[-2])
     for stage, start_u, end_u in periodic_stages:
@@ -627,7 +634,11 @@ def plan(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     offsets = ((args.pilot_standoff_mm / 1000,) if args.profile == 'pilot' else APPROACH_PROFILES[args.profile])
-    profile = ApproachProfile(offsets, getattr(args, 'close_on_return', False), getattr(args, 'close_mid_cycle', False))
+    full_grasp = getattr(args, 'full_grasp', False)
+    if full_grasp:
+        offsets = FULL_APPROACH_OFFSETS_M
+    profile = ApproachProfile(offsets, full_grasp or getattr(args, 'close_on_return', False),
+                              full_grasp or getattr(args, 'close_mid_cycle', False), full_grasp)
     proof = dict(schema_version=1, success=False, executable=False, robot_commands_sent=False,
                  profile=args.profile, approach_offsets_m=profile.offsets_m,
                  pilot_carton_raise_mm=PILOT_CARTON_RAISE_MM if args.raise_carton else 0)
@@ -635,6 +646,8 @@ def plan(args):
         proof['close_on_return'] = True
     if profile.close_mid_cycle:
         proof['close_mid_cycle'] = True
+    if full_grasp:
+        proof.update(full_grasp=True, measured_contact_delay_s=CARTON_CONTACT_DELAY_S)
     try:
         limits = drawing.drawing_limits(args.speed_percent)
         limits.update(jerk_rad_s3=drawing.JERK_RAD_S3, left_joint_rad_s=min(.10, limits['joint_rad_s']),
@@ -706,6 +719,8 @@ def main():
                         help='Close at the open grasp position during the return to upright.')
     parser.add_argument('--close-mid-cycle', action='store_true',
                         help='Time contact for the middle of the steady rotation.')
+    parser.add_argument('--full-grasp', action='store_true',
+                        help='Start at 30 mm, advance while moving, grasp mid-rotation and hold for a full period.')
     parser.add_argument('--reopen-left-first', action='store_true',
                         help='Check opening the left gripper at the stationary starting pose.')
     args = parser.parse_args()
@@ -718,9 +733,11 @@ def main():
         parser.error('--pilot-standoff-mm applies only to the contact-free pilot.')
     if args.raise_carton and (args.held_run is None or args.pilot_standoff_mm != RAISED_PILOT_STANDOFF_MM):
         parser.error('--raise-carton requires a bound contact-free 30 mm pilot.')
+    if args.full_grasp and (args.held_run is None or args.raise_carton or args.close_on_return):
+        parser.error('--full-grasp requires a bound pilot at the current carton height.')
     if args.close_on_return and (args.held_run is None or args.pilot_standoff_mm != 0):
         parser.error('--close-on-return requires a bound pilot at the open grasp position.')
-    if (args.close_mid_cycle or args.reopen_left_first) and not args.close_on_return:
+    if (args.close_mid_cycle or args.reopen_left_first) and not (args.close_on_return or args.full_grasp):
         parser.error('Mid-cycle closing and reopening require a bound moving-grasp pilot.')
     plan(args)
 

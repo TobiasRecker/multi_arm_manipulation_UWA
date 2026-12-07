@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, CLOSE_MID_CYCLE_PHASES, CLOSE_ON_RETURN_PHASES,
-                                  DEFAULT_STANDOFF_MM, pilot_standoff_mm, pilot_tracking_phase)
+from carton_sync_standoff import (CARTON_GRIP_FORCE_RAW, CARTON_GRIP_SPEED_RAW, DEFAULT_STANDOFF_MM,
+                                  pilot_phases, pilot_reference_matches, pilot_standoff_mm)
 from carton_sync_tracking import (ARMS, HOLDERS, PILOT_FOREARM_FLANGE_MIN_M, Reference, WORKER,
                                   pilot_command_limits, pilot_controller_parameters)
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
@@ -29,11 +29,10 @@ ALL_JOINTS = [name for arm in ROBOT_IDS for name in joint_names(arm)]
 WORKER_JAW = f'{WORKER}_robotiq_85_left_knuckle_joint'
 
 
-def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return=False, close_mid_cycle=False):
-    if close_on_return:
-        periodic = CLOSE_MID_CYCLE_PHASES if close_mid_cycle else CLOSE_ON_RETURN_PHASES
-    else:
-        periodic = ('start_periodic_motion', pilot_tracking_phase(standoff_mm), 'stop_upright_open')
+def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return=False, close_mid_cycle=False,
+                 full_grasp=False):
+    periodic = pilot_phases(standoff_mm, close_on_return=close_on_return, close_mid_cycle=close_mid_cycle,
+                            full_grasp=full_grasp)
     required_stages = ('enter_standoff', *periodic)
     joints = controller['joint_names']
     if joints != ALL_JOINTS:
@@ -55,10 +54,10 @@ def timed_groups(controller, standoff_mm=DEFAULT_STANDOFF_MM, *, close_on_return
         jaws = np.asarray([point['finger_positions'][WORKER_JAW] for point in points])
         before = times <= close_stage['start_s']
         after = times >= close_stage['end_s']
-        if (standoff_mm != 0 or not np.isfinite(jaws).all() or jaws[-1] <= 0. or
+        if ((standoff_mm != 0 and not full_grasp) or not np.isfinite(jaws).all() or jaws[-1] <= 0. or
                 not np.allclose(jaws[before], 0., rtol=0., atol=1e-4) or
                 not np.allclose(jaws[after], jaws[-1], rtol=0., atol=1e-4) or np.any(np.diff(jaws) < -1e-4)):
-            raise ValueError('Only the left-rear jaws may close, in the checked return phase.')
+            raise ValueError('Only the left-rear jaws may close, in the checked closing phase.')
     fixed_fingers = {joint: value for joint, value in fingers.items() if not close_on_return or joint != WORKER_JAW}
     if (fingers[WORKER_JAW] != 0. or any(
             (point['grasp_closed'] and not close_on_return) or
@@ -124,6 +123,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     snapshot, proof = load(snapshot_path), load(proof_path)
     close_on_return = proof.get('close_on_return') is True
     close_mid_cycle = proof.get('close_mid_cycle') is True
+    full_grasp = proof.get('full_grasp') is True
     reopen_left_first = proof.get('reopen_left_first')
     contact_samples = proof.get('modeled_closed_contact_samples', 0)
     if (proof.get('success') is not True or proof.get('executable') is not False or
@@ -133,7 +133,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
             snapshot['protection_backend'] != 'minimal' or snapshot['commands_sent'] != [] or
             proof['speed_percent'] != speed_percent):
         raise ValueError('The proof must bind this start, speed and Avocado carton pilot.')
-    standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'))
+    standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'), full_grasp=full_grasp)
     if (proof.get('forearm_flange_planning_limit_m') != PILOT_FOREARM_FLANGE_MIN_M or
             proof.get('minimum_forearm_flange_m', 0.) < PILOT_FOREARM_FLANGE_MIN_M):
         raise ValueError('The full pilot must pass the left-rear forearm/flange clearance check.')
@@ -146,6 +146,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
     if (mock.get('success') is not True or mock['mock_reference_sha256'] != proof['mock_reference_sha256'] or
             mock['model_urdf_sha256'] != proof['model_urdf_sha256'] or
             mock.get('pilot_standoff_mm', DEFAULT_STANDOFF_MM) != standoff_mm or
+            (mock.get('full_grasp') is True) != full_grasp or
             (mock.get('close_on_return') is True) != close_on_return or
             mock['environment']['hardware_started'] is not False or
             mock['geometry']['minimum_neighbor_gap_m'] <= .04 or
@@ -158,7 +159,8 @@ def build(package, snapshot_path, speed_percent, mock_path):
     data = load(paths['controller'])
     raw = load(paths['mock_reference'])
     reference = Reference(raw)
-    groups, start, end = timed_groups(data, standoff_mm, close_on_return=close_on_return, close_mid_cycle=close_mid_cycle)
+    groups, start, end = timed_groups(data, standoff_mm, close_on_return=close_on_return,
+                                     close_mid_cycle=close_mid_cycle, full_grasp=full_grasp)
     observed = {name: angle for arm in ROBOT_IDS for name, angle in zip(
         joint_names(arm), snapshot['arms'][arm]['samples'][-1]['actual_q'], strict=True)}
     if not np.allclose(list(start.values()), [observed[name] for name in start], rtol=0., atol=1e-9):
@@ -171,10 +173,9 @@ def build(package, snapshot_path, speed_percent, mock_path):
             any(abs(value) > 1e-8 for trajectory in connector_end.values() for key in ('velocities', 'accelerations')
                 for value in trajectory['points'][-1][key])):
         raise ValueError('The connector must hand off at rest to the exact MATCH reference start.')
-    if (not np.allclose(reference.distance(reference.times), standoff_mm / 1000., rtol=0., atol=1e-9) or
-            not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.) or
+    if (not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp) or
             not math.isclose(sum(group['duration_s'] for group in groups[split:]), reference.times[-1], abs_tol=1e-8)):
-        raise ValueError(f'The periodic reference must retain its checked timing and fixed {standoff_mm} mm offset.')
+        raise ValueError('The periodic reference must retain its checked timing and approach offsets.')
     preview = dict(start={**start, **data['points'][0]['finger_positions']}, robot_description=paths['model_urdf'].read_text(),
                    groups=groups, duration_s=proof['duration_s'], carton=preview_carton(data, reference, proof))
     closure = None
@@ -215,7 +216,7 @@ def build(package, snapshot_path, speed_percent, mock_path):
                 cartesian_phase_index=split, pilot_standoff_mm=standoff_mm, preview=preview, duration_s=proof['duration_s'],
                 pilot_carton_raise_mm=proof.get('pilot_carton_raise_mm', 0),
                 closure=closure,
-                close_mid_cycle=close_mid_cycle, reopen_left_first=bool(reopen_left_first),
+                close_mid_cycle=close_mid_cycle, full_grasp=full_grasp, reopen_left_first=bool(reopen_left_first),
                 rotation_amplitudes_deg=proof['rotation_amplitudes_deg'],
                 reference=raw, binding=proof['bound_held_run'], mock_sha256=sha(mock_path),
                 proof_sha256=sha(proof_path), controller_sha256=proof['controller_sha256'],

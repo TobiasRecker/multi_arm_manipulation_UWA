@@ -47,7 +47,8 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
-  syncRun: null, syncConnectionError: "", syncStandoffMm: null, syncCartonRaise: false, syncCloseOnReturn: false, polling: false,
+  syncRun: null, syncConnectionError: "", syncStandoffMm: null, syncCartonRaise: false, syncCloseOnReturn: false,
+  syncReopenLeft: false, polling: false,
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
@@ -371,16 +372,21 @@ function syncStandoff(program) {
   return distances.includes(state.syncStandoffMm) ? state.syncStandoffMm : distances[0];
 }
 
+function syncFullGrasp(program) {
+  return program?.kind === "carton_sync_grasp" && state.syncStandoffMm === "full";
+}
+
 function syncCartonRaiseAvailable(program) {
-  return program.pilot_carton_raise_available && syncStandoff(program) === 30;
+  return program.pilot_carton_raise_available && !syncFullGrasp(program) && syncStandoff(program) === 30;
 }
 
 function syncCloseAvailable(program) {
-  return program?.pilot_close_on_return_available && syncStandoff(program) === 0;
+  return program?.pilot_close_on_return_available && !syncFullGrasp(program) && syncStandoff(program) === 0;
 }
 
 function syncPilotLabel(program, mode) {
   const action = mode === "live" ? "Review" : "Prepare";
+  if (syncFullGrasp(program)) return `${action} full moving grasp`;
   const distance = syncStandoff(program);
   if (syncCloseAvailable(program) && state.syncCloseOnReturn) return `${action} first moving grasp`;
   if (distance === 0) return `${action} open grasp position (0 mm)`;
@@ -595,9 +601,11 @@ function actions(program) {
       checkbox.type = "checkbox";
       checkbox.id = "held-carton-confirmed";
       if (corners) checkbox.addEventListener("change", updateActions);
-      label.append(checkbox, document.createTextNode(synchronizedGrasp
+      const requirement = element("span", "", synchronizedGrasp
         ? " Both left grippers are empty and Left rear is open."
-        : " Both left grippers are empty."));
+        : " Both left grippers are empty.");
+      if (synchronizedGrasp) requirement.id = "sync-gripper-confirmation";
+      label.append(checkbox, requirement);
       section.append(label);
     }
     if (corners && program.live_available) {
@@ -616,20 +624,34 @@ function actions(program) {
       }
     }
     if (synchronizedGrasp) {
-      section.append(element("p", "", "Prepare a contact-free cycle from the recorded grip and current arm positions. Confirm the physical grip and gripper state before requesting Motion Review of the checked path and current photo."));
+      section.append(element("p", "", "Plan from the recorded grip and current arm positions. Motion Review shows the checked path and a current photo."));
       if (program.plan_available && program.pilot_standoffs_mm?.length > 1) {
-        const label = homeSelect("sync-pilot-standoff", "Pilot stand-off ",
-          program.pilot_standoffs_mm.map(distance => [distance, distance === 0 ? "Open grasp position (0 mm)" : `${distance} mm`]));
+        const label = homeSelect("sync-pilot-standoff", "Motion ",
+          [...program.pilot_standoffs_mm.map(distance => [distance, distance === 0 ? "Open grasp position (0 mm)" : `${distance} mm pilot`]),
+            ["full", "Full moving grasp (30 mm start)"]]);
         label.className = "home-check";
         const select = label.querySelector("select");
-        select.value = String(syncStandoff(program));
+        select.value = syncFullGrasp(program) ? "full" : String(syncStandoff(program));
         select.addEventListener("change", () => {
-          state.syncStandoffMm = program.pilot_standoffs_mm[select.selectedIndex];
+          state.syncStandoffMm = select.value === "full" ? "full" : Number(select.value);
           state.syncCartonRaise = false;
           state.syncCloseOnReturn = false;
+          state.syncReopenLeft = false;
+          document.querySelector("#held-carton-confirmed").checked = false;
           updateActions();
         });
         section.append(label);
+        const reopenLabel = element("label", "home-check");
+        const reopen = element("input");
+        reopen.type = "checkbox";
+        reopen.id = "sync-reopen-left";
+        reopen.addEventListener("change", () => {
+          state.syncReopenLeft = reopen.checked;
+          document.querySelector("#held-carton-confirmed").checked = false;
+          updateActions();
+        });
+        reopenLabel.append(reopen, document.createTextNode(" Open Left rear at the start while all arms are stationary."));
+        section.append(reopenLabel);
       }
       if (program.plan_available && program.pilot_standoffs_mm?.some(distance => syncCurrentHeightStandoffs.includes(distance))) {
         const note = element("p", "", "The carton stays at its current height and rotates ±10°. Left rear keeps its jaws open.");
@@ -1251,9 +1273,18 @@ function updateActions() {
     confirm.textContent = repeatConfirmed ? "HELD CARTON CONFIRMED" : "Carton is still held";
   }
   const atCurrentHeight = program?.kind === "carton_sync_grasp" && syncCurrentHeightStandoffs.includes(syncStandoff(program));
+  const fullGrasp = syncFullGrasp(program);
+  const reopen = document.querySelector("#sync-reopen-left");
+  if (reopen) {
+    reopen.parentElement.hidden = !fullGrasp;
+    reopen.checked = fullGrasp && state.syncReopenLeft;
+    document.querySelector("#sync-gripper-confirmation").textContent = reopen.checked
+      ? " Left front is empty and Left rear still holds the carton."
+      : " Both left grippers are empty and Left rear is open.";
+  }
   const closeOnReturn = syncCloseAvailable(program) && state.syncCloseOnReturn;
   const currentHeightNote = document.querySelector("#sync-current-height");
-  if (currentHeightNote) currentHeightNote.hidden = !atCurrentHeight || closeOnReturn;
+  if (currentHeightNote) currentHeightNote.hidden = fullGrasp || !atCurrentHeight || closeOnReturn;
   const closeCarton = document.querySelector("#sync-close-on-return");
   if (closeCarton) {
     closeCarton.parentElement.hidden = !syncCloseAvailable(program);
@@ -1262,7 +1293,7 @@ function updateActions() {
   const raiseCarton = document.querySelector("#sync-carton-raise");
   if (raiseCarton) {
     const available = syncCartonRaiseAvailable(program);
-    raiseCarton.parentElement.hidden = atCurrentHeight;
+    raiseCarton.parentElement.hidden = fullGrasp || atCurrentHeight;
     raiseCarton.disabled = !available;
     raiseCarton.checked = available && state.syncCartonRaise;
     document.querySelector("#sync-carton-raise-availability").textContent = available ? "" : " (select 30 mm)";
@@ -1480,7 +1511,7 @@ async function start(program, mode) {
         }
         const confirmed = document.querySelector("#held-carton-confirmed")?.checked === true;
         if (!confirmed) {
-          throw new Error(synchronizedPilot ? "Confirm that the left grippers are empty and Left rear is open above."
+          throw new Error(synchronizedPilot ? "Confirm the current left-gripper state above."
             : "Confirm that both left grippers are empty above.");
         }
         payload.options = { held_carton_confirmed: true, left_grippers_empty: true };
@@ -1498,7 +1529,15 @@ async function start(program, mode) {
         payload.options.held_drawing_run = program.held_drawing_run;
       }
       if (synchronizedPilot && program.pilot_standoffs_mm) {
-        payload.options.pilot_standoff_mm = syncStandoff(program);
+        const fullGrasp = syncFullGrasp(program);
+        payload.options.pilot_standoff_mm = fullGrasp ? 30 : syncStandoff(program);
+        if (fullGrasp) {
+          payload.options.full_grasp = true;
+          if (state.syncReopenLeft) {
+            payload.options.reopen_left_first = true;
+            if (mode === "live") Object.assign(payload.options, { left_grippers_empty: false, left_rear_open: false });
+          }
+        }
         if (syncCartonRaiseAvailable(program) && state.syncCartonRaise) payload.options.raise_carton = true;
         if (syncCloseAvailable(program) && state.syncCloseOnReturn) payload.options.close_on_return = true;
       }

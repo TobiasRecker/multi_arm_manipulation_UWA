@@ -48,6 +48,16 @@ straddle the rim. The gripper stays open through entry, rotation and the
 final upright hold. The complete path and the geometry of the open gripper
 are checked from the measured start for each distance.
 
+**Full moving grasp (30 mm start)** uses the current carton height and the
+±10° rotation. Left rear enters at 30 mm, then advances through 20 and 10 mm
+to the grip while the carton is turning. The closing command leads the
+middle of the steady rotation by the measured delay to the contact report.
+The three arms move together for a full period with the grip closed before
+settling upright. If Left rear still holds the carton, select **Open Left
+rear at the start while all arms are stationary** and confirm the displayed
+gripper state. The opening and the complete moving sequence appear in the
+same Motion Review.
+
 At **Open grasp position (0 mm)**, **Close Left rear during the return to
 upright** selects the first moving-grasp trial. **Review first moving grasp**
 shows one closing command and the complete return to upright. Both right

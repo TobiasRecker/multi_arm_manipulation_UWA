@@ -31,7 +31,7 @@ from uwa_cell_gazebo.configuration import render_description
 from uwa_cell_motion.common import default_layout_path, joint_names, load_layout
 from uwa_cell_motion.object_following import grasp_target, mean_pose, pose_twist, predict_pose
 
-from carton_sync_standoff import pilot_standoff_mm
+from carton_sync_standoff import pilot_reference_matches, pilot_standoff_mm
 from carton_sync_tracking import (
     ARMS, HOLDERS, WORKER, HOLDER_CLOSURE_OFFSET_GAIN, LIMITS, PILOT_WORKER_POSE_GAIN,
     Reference, cartesian_targets, equilibrium_command, limited, pilot_command_limits, pilot_controller_parameters,
@@ -701,11 +701,13 @@ def main():
             if args.cartesian_holders:
                 proof_path = path.with_name('proof.json')
                 proof = json.loads(proof_path.read_text())
-                standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'))
-                if (not np.allclose(reference.distance(reference.times), standoff_mm / 1000., atol=1e-9, rtol=0.)
-                        or not np.allclose(reference.distance(reference.times, 1), 0., atol=1e-9, rtol=0.)):
-                    raise ValueError(f'Cartesian pilot replay requires the fixed {standoff_mm} mm contact-free reference')
+                full_grasp = proof.get('full_grasp') is True
+                standoff_mm = pilot_standoff_mm(proof.get('approach_offsets_m'), full_grasp=full_grasp)
+                if not pilot_reference_matches(raw, standoff_mm, full_grasp=full_grasp):
+                    raise ValueError('Cartesian pilot replay requires the checked approach offsets')
                 report['pilot_standoff_mm'] = standoff_mm
+                if full_grasp:
+                    report['full_grasp'] = True
                 if proof.get('close_on_return'):
                     report['close_on_return'] = True
                 command_limits = pilot_command_limits(proof['limits']['joint_rad_s'], proof['limits']['tcp_m_s'])

@@ -39,7 +39,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         title="Synchronize and grasp held carton",
         object="Held avocado carton",
         arms=["Right front", "Right rear", "Left rear"],
-        description="Two arms turn the carton while Left rear follows, advances along its approach axis and models a moving grip.",
+        description="Two arms turn the carton while Left rear follows, advances and grips during the rotation.",
         demo_available=available,
         mock_available=available,
         video_available=available,
@@ -55,7 +55,7 @@ def catalog(runs=DEFAULT_RUNS, live=False):
         archive_blocker=None if available else REFERENCE_BLOCKER,
         stages=[
             dict(id="snapshot", title="Read the current arm positions",
-                 description="Read the four-arm N100 snapshot for a contact-free pilot."),
+                 description="Read all four arm positions from N100."),
             dict(id="planning", title="Check the coordinated path",
                  description="Use the archived held carton to plan entry, the periodic motion, axial approach and closing window."),
             dict(id="preview", title="Build the motion preview",
@@ -63,11 +63,11 @@ def catalog(runs=DEFAULT_RUNS, live=False):
             dict(id="mock", title="Rehearse in mock control",
                  description="Measure moving-frame tracking and the Left rear response to simulated force in isolated ROS control."),
             dict(id="pilot_review", title="Prepare the real pilot",
-                 description="Bind the held-carton reference, fresh arm positions and a carton photo to a contact-free rotation."),
-            dict(id="motion_review", title="Review the contact-free pilot",
+                 description="Bind the held-carton reference, fresh arm positions and a carton photo to the checked path."),
+            dict(id="motion_review", title="Review the checked motion",
                  description="Inspect the checked path, mock report and photo in UWA Robot Power."),
             dict(id="pilot_motion", title="Run the reviewed pilot",
-                 description="Follow the checked entry, maintain the selected stand-off through one rotation and finish upright."),
+                 description="Follow the checked path and finish upright."),
         ],
     )
 
@@ -95,7 +95,11 @@ def validate_pilot_request(request, mode='live'):
         return
     if not isinstance(request, dict):
         raise ValueError("Invalid pilot request options.")
-    if mode == 'live' and request.get("left_rear_open") is not True:
+    full_grasp = request.get("full_grasp", False)
+    reopen = request.get("reopen_left_first", False)
+    if type(full_grasp) is not bool or type(reopen) is not bool or (reopen and not full_grasp):
+        raise ValueError("Stationary opening belongs to the full moving-grasp sequence.")
+    if mode == 'live' and not reopen and request.get("left_rear_open") is not True:
         raise ValueError("Confirm that the left-rear gripper is open and empty.")
     if "previous_pilot_run" in request and (not isinstance(request["previous_pilot_run"], str)
             or not re.fullmatch(r"[0-9a-f]{32}", request["previous_pilot_run"])):
@@ -110,9 +114,15 @@ def validate_pilot_request(request, mode='live'):
     close_on_return = request.get("close_on_return", False)
     if type(close_on_return) is not bool or (close_on_return and distance != 0):
         raise ValueError("Closing on the return requires the open grasp position (0 mm).")
-    validate_request({key: value for key, value in request.items()
-                      if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm", "raise_carton",
-                                     "close_on_return"}}, mode=mode)
+    if full_grasp and (distance != 30 or raise_carton or close_on_return):
+        raise ValueError("The full moving-grasp sequence starts at a 30 mm stand-off at the current height.")
+    if (reopen and mode == 'live' and (request.get("left_grippers_empty") is not False or
+                                       request.get("held_carton_confirmed") is not True)):
+        raise ValueError("Confirm the starting grip before opening Left rear in the review.")
+    held_options = {key: value for key, value in request.items()
+                    if key not in {"left_rear_open", "previous_pilot_run", "pilot_standoff_mm", "raise_carton",
+                                   "close_on_return", "full_grasp", "reopen_left_first"}}
+    validate_request(held_options, mode='plan' if reopen else mode)
 
 
 def recent_pilot_presentation(runs, source):
@@ -155,6 +165,10 @@ def pilot_inputs(progress, result, runs, request, *, mode='live'):
         args.extend(("--repeat-from", repeat))
     if request.get("close_on_return"):
         args.append("--close-on-return")
+    if request.get("full_grasp"):
+        args.append("--full-grasp")
+    if request.get("reopen_left_first"):
+        args.append("--reopen-left-first")
     if request.get("raise_carton"):
         args.append("--raise-carton")
         return source, snapshot_path, args, status, distance
@@ -175,13 +189,15 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
 
     out = progress.output
     proof = load_json(proof_path)
-    distance = pilot_standoff_mm(proof.get("approach_offsets_m"))
+    full_grasp = proof.get("full_grasp") is True
+    distance = pilot_standoff_mm(proof.get("approach_offsets_m"), full_grasp=full_grasp)
     carton_raise = proof.get("pilot_carton_raise_mm", 0)
     close_on_return = proof.get("close_on_return") is True
     close_mid_cycle = proof.get("close_mid_cycle") is True
     reopen_left_first = bool(proof.get("reopen_left_first"))
     variant = " raised" if carton_raise else ""
-    subject = "first moving grasp" if close_on_return else f"{distance} mm{variant} pilot"
+    subject = ("full moving grasp" if full_grasp else
+               "first moving grasp" if close_on_return else f"{distance} mm{variant} pilot")
     progress.update("pilot_review", f"Capturing the held carton for the {subject} review package.", result=result)
     capture = capture_review_photo(out, source)
     photo = out / "pilot-photo.jpg"
@@ -190,7 +206,8 @@ def pilot_review(progress, result, source, snapshot, proof_path, request=None):
     request = request or {}
     review = dict(
         schema_version=1, kind="carton_sync_pilot_preparation",
-        profile="close_on_return" if close_on_return else f"{distance}_mm_contact_free" + ("_raised" if carton_raise else ""),
+        profile=("full_grasp" if full_grasp else "close_on_return" if close_on_return else
+                 f"{distance}_mm_contact_free" + ("_raised" if carton_raise else "")),
         pilot_standoff_mm=distance, pilot_carton_raise_mm=carton_raise, risk="high" if close_on_return else "medium",
         close_mid_cycle=close_mid_cycle, reopen_left_first=reopen_left_first,
         operator_confirmed=dict(held_carton=request.get("held_carton_confirmed") is True,
@@ -222,8 +239,11 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
         planner.extend(args)
         planner.extend(("--speed-percent", status["settings"]["speed_percent"]))
         carton_raise = PILOT_CARTON_RAISE_MM if (request or {}).get("raise_carton") else 0
-        close_on_return = (request or {}).get("close_on_return", False)
-        if close_on_return:
+        full_grasp = (request or {}).get("full_grasp", False)
+        close_on_return = full_grasp or (request or {}).get("close_on_return", False)
+        if full_grasp:
+            message = "Checking the moving approach, mid-rotation grasp, full shared period and upright hold."
+        elif close_on_return:
             message = "Checking the entry, moving close and upright hold from the measured start."
         elif carton_raise:
             message = (f"Checking a {carton_raise} mm vertical lift and ±{RAISED_PILOT_AMPLITUDE_DEG}° rotation "
@@ -256,12 +276,14 @@ def run(mode, progress, result, *, runs=DEFAULT_RUNS, request=None):
     offsets = proof.get("approach_offsets_m")
     if mode == "video" and (not offsets or offsets[0] != 0.1):
         raise ValueError("The synchronization proof must confirm the 100 mm video approach.")
-    if real_start and (pilot_standoff_mm(offsets) != distance or proof.get("profile") != "pilot"
+    if real_start and (pilot_standoff_mm(offsets, full_grasp=full_grasp) != distance or proof.get("profile") != "pilot"
                            or proof["bound_held_run"].get("snapshot_sha256") != sha(snapshot)):
         raise ValueError(f"The pilot proof must bind the measured start and fixed {distance} mm stand-off.")
     if real_start:
-        fixed_rotation = carton_raise > 0 or distance in NEAR_GRASP_STANDOFFS_MM
+        fixed_rotation = full_grasp or carton_raise > 0 or distance in NEAR_GRASP_STANDOFFS_MM
         if (proof.get("pilot_carton_raise_mm", 0) != carton_raise or
+                (proof.get("full_grasp") is True) != full_grasp or
+                bool(proof.get("reopen_left_first")) != (request or {}).get("reopen_left_first", False) or
                 (proof.get("close_on_return") is True) != close_on_return or
                 (fixed_rotation and proof.get("rotation_amplitudes_deg") != [RAISED_PILOT_AMPLITUDE_DEG] * 2)):
             raise ValueError("The pilot proof must match the selected carton motion.")
