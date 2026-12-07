@@ -416,6 +416,17 @@ def test_collision_fingerprint_uses_mesh_bytes_and_exclusions(tmp_path):
     assert fingerprint(first) != fingerprint(second)
 
 
+def test_agent_stale_read_cannot_overwrite_completed_job(tmp_path):
+    registry = CellRegistry(tmp_path / "registry", tmp_path / "runs", repo=tmp_path, workspace=tmp_path)
+    manager = CellRegistryAgentManager(registry)
+    job_id = "b" * 32
+    stale = {"id": job_id, "status": "running"}
+    manager._save_job({**stale, "status": "completed"})
+
+    assert manager._recover_if_stale(stale)["status"] == "completed"
+    assert manager.get_job(job_id)["status"] == "completed"
+
+
 def test_http_cell_registry_endpoints_and_origin_guard(tmp_path, monkeypatch):
     monkeypatch.setattr("cell_registry._latest_lightweight_cache", lambda _files: {"signature": "current"})
     repo = _init_sample_repo(tmp_path)

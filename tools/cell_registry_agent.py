@@ -562,11 +562,18 @@ class CellRegistryAgentManager:
         return job
 
     def _recover_if_stale(self, job):
-        if job.get("status") == "running" and job["id"] not in self._active_jobs:
-            job["status"] = "failed"
-            job["error"] = "The agent job was interrupted by a server restart. Start a new check."
-            self._save_job(job)
-        return job
+        if job.get("status") != "running":
+            return job
+        with self._lock:
+            if job["id"] in self._active_jobs:
+                return job
+            # The reader may have loaded "running" just before the worker finished.
+            latest = read_json(self._job_path(job["id"]))
+            if latest.get("status") == "running":
+                latest["status"] = "failed"
+                latest["error"] = "The agent job was interrupted by a server restart. Start a new check."
+                self._save_job(latest)
+            return latest
 
     def get_job(self, job_id):
         job = read_json(self._job_path(job_id))
@@ -644,7 +651,6 @@ class CellRegistryAgentManager:
                 created_at=utc_now(),
                 updated_at=utc_now(),
             )
-            self._save_job(job)
             self._spawn_turn(job, bundle, lock)
             return job
         except Exception:
@@ -668,7 +674,6 @@ class CellRegistryAgentManager:
             job["needs_input_prompt"] = None
             job["status"] = "running"
             job["error"] = None
-            self._save_job(job)
             self._spawn_turn(job, bundle, lock)
             return job
         except Exception:
@@ -690,7 +695,6 @@ class CellRegistryAgentManager:
             job["needs_input_prompt"] = None
             job["status"] = "running"
             job["error"] = None
-            self._save_job(job)
             self._spawn_turn(job, bundle, lock)
             return job
         except Exception:
@@ -763,7 +767,13 @@ class CellRegistryAgentManager:
                     self._active_jobs.discard(job_id)
                 lock.release()
 
-        Thread(target=worker, daemon=True).start()
+        try:
+            self._save_job(job)
+            Thread(target=worker, daemon=True).start()
+        except Exception:
+            with self._lock:
+                self._active_jobs.discard(job_id)
+            raise
 
     def _fail_job(self, job, wt_path, summary, error):
         job["status"] = "failed"
