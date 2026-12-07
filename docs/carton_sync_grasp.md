@@ -22,21 +22,23 @@ own offline qualification.
 
 ## Review the contact-free 100 mm pilot
 
-In the N100-enabled Library, click **Carton is still held** and confirm
-that both left grippers are empty and **Left rear** is open. The held
-reference is selected just as in **Turn and draw held carton**, using the
-latest completed drawing or carton lift. **Prepare 100 mm pilot** reads
-all four joint positions, checks the confirmed grip and plans one steady
-period at 100 mm with entry and an upright stop. If the current drawing
-pose is outside the follower's reach for the full cycle, the plan can
-include a checked transfer of the carton by both right arms.
+In the N100-enabled Library, **Prepare 100 mm pilot** uses the latest
+completed drawing or carton lift, just as **Turn and draw held carton**
+does. It reads all four joint positions and plans one steady period at
+100 mm with entry and an upright stop at the current Motion Review speed.
+Preparation can run with the confirmations unchecked. A saved compatible
+presentation can seed the search. The complete path and current start are
+checked again. If the carton is outside the follower's reach for the full
+cycle, the plan can include a checked transfer by both right arms.
 
 The preparation saves the four-arm snapshot, the qualified model replay
-and a current OAK4 photo. Use **Review 100 mm pilot** after the same grip
-and gripper confirmations to generate a fresh path, rehearse its exact
-Cartesian reference in Mock and submit the path and photograph to
-**Motion Review**. The operator approves the frozen start, pathway and
-photograph there. The task defaults to medium risk. The preview includes the
+and a current OAK4 photo. Before choosing **Review 100 mm pilot**, click
+**Carton is still held** and confirm that both left grippers are empty and
+**Left rear** is open. The review action generates a fresh path, rehearses
+its exact Cartesian reference in Mock and submits the path and photograph
+to **Motion Review**. At the default **Trust** setting, the operator approves
+the frozen start, path and photograph there. The task has medium risk.
+The preview includes the
 checked ingress and all three rotation phases.
 
 N100 runs the checked ingress on the normal pausable joint controllers.
@@ -57,6 +59,12 @@ their current positions. On completion, the carton is held upright and
 the controller owners return to the normal joint controllers. A common
 stop during Cartesian following ends that attempt. Resume leaves the
 existing hold in place. A further motion needs a new reviewed start.
+
+If the run stops while reading the snapshot, check **Safety log** for the
+arms with missing RTDE data and **Robot power** for their controller and
+External Control states. A running UR program and regular ROS joint state
+messages alone do not confirm current native RTDE data. The offline
+preview and mock actions use a recorded start and remain available.
 
 In the 100 mm pilot's three-controller Mock replay, the difference between
 the two holder-based carton pose estimates and the left TCP tracking error

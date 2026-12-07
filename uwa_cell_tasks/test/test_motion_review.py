@@ -82,15 +82,12 @@ def test_area_or_speed_change_invalidates_a_review(tmp_path):
     assert caps(START_PERCENT) == pytest.approx((.1, .25/3))
 
 
-def test_carton_sync_pilot_requires_operator_and_bound_photo(tmp_path):
+def test_carton_sync_pilot_uses_task_trust_and_bound_photo(tmp_path):
     store = ReviewStore(tmp_path)
-    store.area('new', True)
-    store.settings(task=SYNC_TASK, trust=100)
+    store.settings(task=TASK, trust=100)
     photo = 'f' * 64
-    meta = dict(packet(risk='high'), task=SYNC_TASK, components=['exact-path-and-photo'], capture_sha256=photo)
+    meta = dict(packet(risk='medium'), task=SYNC_TASK, components=['exact-path-and-photo'], capture_sha256=photo)
     image = dict(image=dict(original_sha256=photo))
-    with pytest.raises(ValueError, match='high-risk'):
-        store.submit('pilot/reduced-risk', dict(meta, risk='medium'), image)
     with pytest.raises(ValueError, match='photograph'):
         store.submit('pilot/wrong-image', meta, dict(image=dict(original_sha256='0' * 64)))
     identifier = store.submit('pilot', meta, image)
@@ -99,6 +96,11 @@ def test_carton_sync_pilot_requires_operator_and_bound_photo(tmp_path):
     assert store.claim(identifier)
     store.begin_component(identifier, 'exact-path-and-photo')
     assert store.finish(identifier, True) == 'done'
+    store.settings(task=SYNC_TASK, trust=100)
+    repeat = store.submit('pilot/repeat', meta, image)
+    assert store.claim(repeat)
+    assert store.status(SYNC_TASK)['pending'][0]['decided_by'] == 'agent'
+    assert store.finish(repeat, True) == 'done'
 
 
 def test_calibration_motion_needs_its_own_explicit_decision(tmp_path):

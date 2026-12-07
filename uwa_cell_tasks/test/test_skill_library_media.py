@@ -1,6 +1,7 @@
 """Static preview video metadata and HTTP byte-range serving for the Program Library."""
 import http.client
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 from threading import Thread
@@ -107,7 +108,7 @@ def test_synchronization_runner_uses_archive(tmp_path, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ("plan", "live"))
-def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path, monkeypatch, mode):
+def test_synchronization_pilot_uses_confirmations_only_for_live_motion(tmp_path, monkeypatch, mode):
     import run_carton_sync_grasp as synchronization
 
     archive = tmp_path / "archive"
@@ -117,10 +118,11 @@ def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path
     monkeypatch.setattr(synchronization, "REFERENCE", archive)
     options = dict(held_carton_confirmed=True, left_grippers_empty=True, held_drawing_run="2" * 32)
     runs = library.Runs(tmp_path / "runs", live_config=tmp_path / "n100.json")
-    with pytest.raises(ValueError, match="open and empty"):
-        runs.start(library.SYNC_PROGRAM, mode, options)
-    with pytest.raises(ValueError, match="current carton grip"):
-        runs.start(library.SYNC_PROGRAM, mode, dict(options, left_rear_open=True, held_carton_confirmed=False))
+    if mode == "live":
+        with pytest.raises(ValueError, match="open and empty"):
+            runs.start(library.SYNC_PROGRAM, mode, options)
+        with pytest.raises(ValueError, match="current carton grip"):
+            runs.start(library.SYNC_PROGRAM, mode, dict(options, left_rear_open=True, held_carton_confirmed=False))
     with pytest.raises(ValueError, match="N100-enabled"):
         library.Runs(tmp_path / "offline").start(
             library.SYNC_PROGRAM, mode, dict(options, left_rear_open=True))
@@ -129,7 +131,7 @@ def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path
     monkeypatch.setattr(library.subprocess, "Popen", popen)
     monkeypatch.setattr(library, "Thread", Mock())
     monkeypatch.setattr(library, "process_stamp", lambda _: "process")
-    request = dict(options, left_rear_open=True)
+    request = dict(options, left_rear_open=True) if mode == "live" else {}
     runs.start(library.SYNC_PROGRAM, mode, request)
     command = popen.call_args.args[0]
     assert command[1] == str(REPO / "tools/run_carton_sync_grasp.py")
@@ -138,9 +140,18 @@ def test_synchronization_pilot_requires_the_held_and_open_confirmations(tmp_path
     assert library.read_json(Path(command[command.index("--request") + 1])) == request
 
 
-def test_synchronization_pilot_prepares_a_bound_review_without_dispatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("mode", "confirmations", "expected_confirmations"), (
+    ("plan", {}, dict(held_carton=False, left_grippers_empty=False, left_rear_open=False)),
+    ("plan", dict(held_carton_confirmed=True),
+     dict(held_carton=True, left_grippers_empty=False, left_rear_open=False)),
+    ("live", dict(held_carton_confirmed=True, left_grippers_empty=True, left_rear_open=True),
+     dict(held_carton=True, left_grippers_empty=True, left_rear_open=True)),
+))
+def test_synchronization_pilot_binds_the_start_settings_and_review(
+        tmp_path, monkeypatch, mode, confirmations, expected_confirmations):
     import run_carton_sync_grasp as synchronization
     import stage_carton_drawing_continuation
+    import stage_carton_sync_pilot
 
     source, repeat = tmp_path / ("1" * 32), tmp_path / ("2" * 32)
     photo, metadata = tmp_path / "oak.jpg", tmp_path / "oak.json"
@@ -149,10 +160,14 @@ def test_synchronization_pilot_prepares_a_bound_review_without_dispatch(tmp_path
     monkeypatch.setattr(synchronization, "held_drawing_reference", lambda _: (repeat, source, {}))
     arms = {arm: {"samples": [{"actual_q": [0.] * 6}]}
             for arm in ("left_front", "left_rear", "right_front", "right_rear")}
-    monkeypatch.setattr(synchronization, "observe", lambda _: (
-        {"commands_sent": [], "model_identity": "fixture", "arms": arms}, {}))
+    speed_percent = 27.5
+    status = {"settings": {"speed_percent": speed_percent}}
+    observe = Mock(return_value=({"commands_sent": [], "model_identity": "fixture", "arms": arms}, status))
+    monkeypatch.setattr(synchronization, "observe", observe)
     monkeypatch.setattr(stage_carton_drawing_continuation, "capture_review_photo",
                         lambda *_: dict(photo=photo, metadata=metadata, display=None))
+    stage = Mock(return_value={"phase": "fixture"})
+    monkeypatch.setattr(stage_carton_sync_pilot, "stage_and_run", stage)
     monkeypatch.setattr(synchronization, "offline_tool", lambda *args: list(args))
 
     def simulate(command, *_):
@@ -160,25 +175,34 @@ def test_synchronization_pilot_prepares_a_bound_review_without_dispatch(tmp_path
         destination = Path(command[command.index("--output") + 1])
         if tool == "plan_carton_sync_grasp.py":
             assert Path(command[command.index("--repeat-from") + 1]) == repeat
+            assert command[command.index("--speed-percent") + 1] == speed_percent
             snapshot = Path(command[command.index("--snapshot-file") + 1])
             destination.mkdir()
             synchronization.write(destination / "proof.json", dict(
                 success=True, executable=False, robot_commands_sent=False, profile="pilot",
-                approach_offsets_m=[0.1], controller_sha256="controller",
+                approach_offsets_m=[0.1], controller_sha256="controller", speed_percent=speed_percent,
                 bound_held_run={"snapshot_sha256": synchronization.sha(snapshot)}))
+        elif tool == "run_carton_sync_mock.py":
+            assert mode == "live" and "--cartesian-holders" in command
+            synchronization.write(destination, {"success": True})
         else:
             assert tool == "export_carton_sync_preview.py"
             destination.write_text("<html></html>")
 
     monkeypatch.setattr(synchronization, "logged_command", simulate)
     result = dict(artifacts={})
-    request = dict(held_carton_confirmed=True, left_grippers_empty=True, left_rear_open=True,
-                   held_drawing_run=repeat.name)
-    synchronization.run("plan", synchronization.Progress(tmp_path), result, request=request)
+    request = dict(confirmations, held_drawing_run=repeat.name)
+    synchronization.run(mode, synchronization.Progress(tmp_path), result, request=request)
+    assert observe.call_args.kwargs["task"] == "carton_sync_pilot"
     review = library.read_json(tmp_path / result["artifacts"]["sync_review"])
+    assert review["operator_confirmed"] == expected_confirmations
     assert not review["executable"] and not review["robot_commands_sent"] and not review["motion_review_submitted"]
     assert review["photo_sha256"] == synchronization.sha(tmp_path / result["artifacts"]["sync_photo"])
     assert review["snapshot_sha256"] == review["bound_held_run"]["snapshot_sha256"]
+    if mode == "live":
+        assert stage.call_args.args[3] == status
+    else:
+        stage.assert_not_called()
 
 
 @pytest.mark.parametrize(("mode", "offset"), (("demo", 0.03), ("video", 0.1)))
@@ -264,13 +288,39 @@ def test_motion_artifact_requires_the_declared_run_artifact(tmp_path, program, k
     handler.serve_static = Mock()
     handler.json = Mock()
     handler.do_GET()
-    handler.serve_static.assert_called_once_with(path, media)
+    if key == "sync_preview":
+        handler.serve_static.assert_called_once_with(path, media, sandbox_preview=True)
+    else:
+        handler.serve_static.assert_called_once_with(path, media)
 
     run["program"] = library.DRAWING_PROGRAM
     handler.serve_static.reset_mock()
     handler.do_GET()
     handler.serve_static.assert_not_called()
     assert handler.json.call_args.args[0] == 404
+
+
+def test_synchronization_viewer_can_run_inline_script_in_sandbox(tmp_path):
+    identifier = "a" * 32
+    path = tmp_path / identifier / "sync/viewer.html"
+    path.parent.mkdir(parents=True)
+    path.write_text('<script>document.title = "Synchronization"</script>')
+    run = dict(program=library.SYNC_PROGRAM, result=dict(artifacts={"sync_preview": "sync/viewer.html"}))
+    handler = object.__new__(library.Handler)
+    handler.server = SimpleNamespace(server_port=39147, runs=SimpleNamespace(directory=tmp_path, get=lambda _: run))
+    handler.headers = {"Host": "127.0.0.1:39147"}
+    handler.path = f"/api/runs/{identifier}/artifacts/sync_preview"
+    handler.wfile = BytesIO()
+    handler.send_response = Mock()
+    handler.send_header = Mock()
+    handler.end_headers = Mock()
+    handler.do_GET()
+
+    handler.send_response.assert_called_once_with(200)
+    assert handler.wfile.getvalue() == path.read_bytes()
+    policy = dict(call.args for call in handler.send_header.call_args_list)["Content-Security-Policy"]
+    assert "sandbox allow-scripts" in policy and "allow-same-origin" not in policy
+    assert "script-src 'unsafe-inline'" in policy and "default-src 'none'" in policy
 
 
 def test_static_videos_support_range_requests(tmp_path):

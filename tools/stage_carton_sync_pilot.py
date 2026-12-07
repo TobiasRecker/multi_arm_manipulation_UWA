@@ -4,8 +4,7 @@ import json
 from shutil import copyfile
 import subprocess
 
-from build_carton_sync_dispatch import build
-from run_carton_program import CELL, REPO, WORKSPACE, logged_command, n100, upload
+from run_carton_program import CELL, REPO, WORKSPACE, logged_command, n100, offline_tool, upload
 from run_return_home import sha, write
 from stage_carton_drawing_continuation import write_display_manifest
 
@@ -14,9 +13,11 @@ def stage_and_run(progress, result, snapshot, status, capture, mock_path):
     out = progress.output
     stage = out / 'execution'
     stage.mkdir()
-    plan = build(out / 'sync', snapshot, status['settings']['speed_percent'], mock_path)
     path = stage / 'plan.json'
-    write(path, plan)
+    logged_command(offline_tool(
+        'build_carton_sync_dispatch.py', '--package', out / 'sync', '--snapshot', snapshot,
+        '--speed-percent', status['settings']['speed_percent'], '--mock-report', mock_path, '--output', path,
+    ), stage / 'dispatch.log', 120)
     plan_sha = sha(path)
     photo, metadata = capture['photo'], capture['metadata']
     display_files = ()
@@ -60,7 +61,7 @@ exec /usr/bin/python3 "$2/execute_carton_sync_pilot.py" --plan "$2/plan.json" --
                     draft.update(motion_review_submitted=True, review_id=result['review_id'],
                                  execution_plan_sha256=plan_sha)
                     write(draft_path, draft)
-                    progress.update('pilot_review', 'Inspect the current carton and full path in Motion Review.', result=result)
+                    progress.update('motion_review', 'Inspect the current carton and full path in Motion Review.', result=result)
                 elif line.startswith('REVIEW_ACCEPTED_MOTION '):
                     progress.update('pilot_review', 'Motion Review approved. Checking the frozen start on N100.', result=result)
                 elif line.startswith('SYNC_PHASE '):

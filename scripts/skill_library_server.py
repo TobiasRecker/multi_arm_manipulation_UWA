@@ -220,8 +220,18 @@ class Runs:
             preview=dict(video="/assets/oak-calibration.mp4", poster="/assets/oak-calibration-poster.jpg",
                          caption="Simulation · Board pose reference"),
             demo_available=False, live_available=False, **camera)
-        latest = max((path for path in self.directory.glob("*/run.json") if RUN_ID.fullmatch(path.parent.name)),
-                     key=lambda path: path.stat().st_mtime, default=None)
+        recorded = sorted((path for path in self.directory.glob("*/run.json") if RUN_ID.fullmatch(path.parent.name)),
+                          key=lambda path: path.stat().st_mtime, reverse=True)
+        latest = self.get(recorded[0].parent.name) if recorded else None
+        concurrent_live = None
+        if latest and latest['program'] == SYNC_PROGRAM and latest['mode'] != 'live':
+            for path in recorded[1:]:
+                if (path.parent / 'exit.json').is_file() or read_json(path).get('mode') != 'live':
+                    continue
+                candidate = self.get(path.parent.name)
+                if candidate and candidate['state'] == 'running':
+                    concurrent_live = candidate
+                    break
         multi_camera = dict(id=MULTI_CAMERA_PROGRAM, kind='multi_camera_capture', title='Multi-camera calibration capture',
             description='Prepare the four wrist-camera observation poses, then record the mobile ChArUco board with four wrists and both OAK cameras.',
             object='Mobile A4 ChArUco board', arms=['Left front', 'Left rear', 'Right front', 'Right rear'],
@@ -273,7 +283,7 @@ class Runs:
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),
-                    active_run=self.get(latest.parent.name) if latest else None)
+                    active_run=latest, concurrent_live_run=concurrent_live)
 
     def get(self, identifier):
         if RUN_ID.fullmatch(identifier) is None:
@@ -426,7 +436,7 @@ class Runs:
 class Handler(BaseHTTPRequestHandler):
     server_version = "UWAProgramLibrary"
 
-    def headers_for(self, code, length, media, extra_headers=None):
+    def headers_for(self, code, length, media, extra_headers=None, *, sandbox_preview=False):
         self.send_response(code)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(length))
@@ -435,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         policy = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                  "frame-ancestors 'none'; base-uri 'none'" if self.path in MODEL_PREVIEWS else
+                  "frame-ancestors 'none'; base-uri 'none'" if sandbox_preview or self.path in MODEL_PREVIEWS else
                   "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         self.send_header("Content-Security-Policy", policy)
         if extra_headers:
@@ -443,11 +453,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
         self.end_headers()
 
-    def response(self, code, body, media, extra_headers=None):
-        self.headers_for(code, len(body), media, extra_headers=extra_headers)
+    def response(self, code, body, media, extra_headers=None, *, sandbox_preview=False):
+        self.headers_for(code, len(body), media, extra_headers=extra_headers, sandbox_preview=sandbox_preview)
         self.wfile.write(body)
 
-    def serve_static(self, path, media):
+    def serve_static(self, path, media, *, sandbox_preview=False):
         data = path.read_bytes()
         total = len(data)
         range_header = self.headers.get("Range")
@@ -468,15 +478,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 end = min(end, total - 1)
             except ValueError:
-                self.headers_for(416, 0, media, extra_headers={"Content-Range": f"bytes */{total}"})
+                self.headers_for(416, 0, media, extra_headers={"Content-Range": f"bytes */{total}"},
+                                 sandbox_preview=sandbox_preview)
                 return
             chunk = data[start:end + 1]
             self.response(206, chunk, media, extra_headers={
                 "Accept-Ranges": "bytes",
                 "Content-Range": f"bytes {start}-{end}/{total}",
-            })
+            }, sandbox_preview=sandbox_preview)
             return
-        self.response(200, data, media, extra_headers={"Accept-Ranges": "bytes"})
+        self.response(200, data, media, extra_headers={"Accept-Ranges": "bytes"}, sandbox_preview=sandbox_preview)
 
     def json(self, code, payload):
         self.response(code, json.dumps(payload, allow_nan=False).encode(), "application/json; charset=utf-8")
@@ -523,7 +534,10 @@ class Handler(BaseHTTPRequestHandler):
                     directory = (self.server.runs.directory / identifier).resolve()
                     path = (directory / relative).resolve()
                     if path.is_relative_to(directory) and path.is_file():
-                        self.serve_static(path, media)
+                        if media.startswith("text/html"):
+                            self.serve_static(path, media, sandbox_preview=True)
+                        else:
+                            self.serve_static(path, media)
                         return
                 self.json(404, {"error": "Run artifact not found."})
             elif separator:

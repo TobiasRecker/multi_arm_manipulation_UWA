@@ -139,7 +139,7 @@ def test_reviewed_execution_order_and_failed_gripper_stops_sequence(tmp_path,mon
     from contextlib import contextmanager
     from types import SimpleNamespace
     from uwa_cell_motion import minimal_execution
-    from uwa_cell_tasks import reviewed_carton_execution
+    from uwa_cell_tasks import minimal_reviewed_execution
     events=[]
     start={'j':0.}
     cfg={};plan=lambda n:dict(config=cfg,inventory='fixture',hardware_binding='binding',mesh_sha256={},request=dict(start=start),
@@ -182,7 +182,7 @@ def test_reviewed_execution_order_and_failed_gripper_stops_sequence(tmp_path,mon
     monkeypatch.setattr(execute,'GripperClient',Gripper)
     monkeypatch.setattr(execute,'follow_frozen',lambda c,p,r:events.append(p['trajectory']['label']))
     monkeypatch.setattr(execute,'photo_packet',lambda *a:dict(original_sha256='f'*64))
-    monkeypatch.setattr(reviewed_carton_execution,'_start_matches',lambda *a:events.append('start-match'))
+    monkeypatch.setattr(minimal_reviewed_execution,'_start_matches',lambda *a:events.append('start-match'))
     out=tmp_path/'execution';out.mkdir()
     if phase=='contact':
         (out/'workflow.json').write_text(json.dumps(dict(success=True,phase='WAITING_VISUAL_REVIEW',sequence_sha256='s'*64,

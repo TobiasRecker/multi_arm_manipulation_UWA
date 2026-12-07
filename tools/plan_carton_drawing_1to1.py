@@ -31,6 +31,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 
 from lightweight_hardware_model import lightweight_hardware_problem
+from return_home_model import carton_model_identities, carton_profile_configurations
 from uwa_cell_calibration.model import CollisionModel, set_origin
 from uwa_cell_control.parallel_scan import collision_signature
 from uwa_cell_control.scan_separation import Geometry
@@ -38,7 +39,7 @@ from uwa_cell_description.configuration import load_layout, joint_names
 from uwa_cell_description.scene_assets import anchor_pose
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.carton_paths import solve_near
-from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config
+from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config, sha
 from uwa_cell_motion.geometry import SphereModel
 from uwa_cell_motion.object_transport import skew
 from uwa_cell_motion.smooth_paths import plan_segment, sample_segment
@@ -626,6 +627,19 @@ def measured_repeat_pose(problem, state, offsets):
     return pose
 
 
+def _archived_lift_binding_matches(reviewed, problem):
+    if reviewed.get('model_signature') != problem.signature:
+        return False
+    binding = reviewed.get('hardware_binding')
+    if binding == problem.binding:
+        return True
+    # Recompute the old full binding, including all current inventory and
+    # planning values. Only the exact retired watcher fields may differ.
+    return any(binding == sha(json.dumps(dict(
+        inventory=problem.profiles, model=problem.signature, config=cfg, policy='all-tool-openings-v1',
+    ), sort_keys=True)) for cfg in carton_profile_configurations(problem.cfg)[1:])
+
+
 def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=None, dimensions=None,
                         allow_repeat_replan=False):
     """Load and SHA-256-verify a completed Program Library carton weigh-lift run."""
@@ -637,8 +651,9 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=Non
 
     if proof.get('success') is not True:
         raise ValueError(f'Bound Program Library run {run_dir} has no successful weigh proof')
-    if (reviewed.get('model_signature') != problem.signature
-            or reviewed.get('hardware_binding') != problem.binding):
+    if not _archived_lift_binding_matches(reviewed, problem):
+        if reviewed.get('model_signature') == problem.signature:
+            raise ValueError(f'Bound run {run_dir} uses a different hardware configuration for the same cell geometry.')
         raise ValueError(
             f'Bound run {run_dir} belongs to a different cell model '
             f'({reviewed.get("model_signature")} != {problem.signature})'
@@ -680,7 +695,9 @@ def load_bound_held_run(run_dir, problem, snapshot_file=None, *, repeat_from=Non
         payload = json.loads(Path(snapshot_file).read_bytes())
         snap = payload.get('snapshot', payload)
         if repeat and snap.get('model_identity') != repeat['model_identity']:
-            raise ValueError('The completed drawing run used a different cell model.')
+            accepted = carton_model_identities(problem)
+            if not {snap.get('model_identity'), repeat['model_identity']} <= set(accepted):
+                raise ValueError('The completed drawing run used a different cell model.')
         arms = snap.get('arms', {})
         live_q = {}
         for arm in ROBOT_IDS:

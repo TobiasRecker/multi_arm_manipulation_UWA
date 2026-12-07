@@ -3,7 +3,9 @@
 from pathlib import Path
 import time
 
-from controller_manager_msgs.srv import ConfigureController, ListControllers, LoadController, SwitchController
+from controller_manager_msgs.srv import (
+    ConfigureController, ListControllers, LoadController, SwitchController, UnloadController,
+)
 from geometry_msgs.msg import PoseStamped, TwistStamped
 from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from rclpy.parameter import Parameter, parameter_value_to_python
@@ -62,12 +64,36 @@ class CartonSyncSession:
     def manager(self, arm, service, endpoint, request):
         return self.client.service(service, f'{self.namespaces[arm]}/controller_manager/{endpoint}', request)
 
+    def controllers(self, arm):
+        reply = self.manager(arm, ListControllers, 'list_controllers', ListControllers.Request())
+        return {row.name: row for row in reply.controller}
+
+    def load_profile(self, arm, name, directory, expected):
+        param_file = Path(directory) / (arm + '-carton-sync-controller.yaml')
+        param_file.write_text(yaml.safe_dump({name: {'ros__parameters': expected}}, sort_keys=True))
+        write = SetParametersAtomically.Request(parameters=[
+            Parameter(CONTROLLER + '.type', value=CONTROLLER_TYPE).to_parameter_msg(),
+            Parameter(CONTROLLER + '.params_file', value=[str(param_file)]).to_parameter_msg()])
+        answer = self.manager(arm, SetParametersAtomically, 'set_parameters_atomically', write)
+        if not answer.result.successful:
+            raise RuntimeError(f'{arm}: task controller parameters were rejected: {answer.result.reason}')
+        if not self.manager(arm, LoadController, 'load_controller', LoadController.Request(name=CONTROLLER)).ok:
+            raise RuntimeError(f'{arm}: task controller failed to load.')
+
+    def configure_profile(self, arm):
+        request = ConfigureController.Request(name=CONTROLLER)
+        if not self.manager(arm, ConfigureController, 'configure_controller', request).ok:
+            raise RuntimeError(f'{arm}: task controller configuration failed.')
+
+    def profile(self, name, expected):
+        response = self.client.service(GetParameters, name + '/get_parameters', GetParameters.Request(names=list(expected)))
+        return {key: parameter_value_to_python(value) for key, value in zip(expected, response.values, strict=True)}
+
     def prepare(self, directory):
         """Load and verify the inactive task profile via the standard controller manager services."""
         parameters = {}
         for arm, namespace in self.namespaces.items():
-            configured = {row.name: row for row in self.manager(
-                arm, ListControllers, 'list_controllers', ListControllers.Request()).controller}
+            configured = self.controllers(arm)
             initial = configured.get(self.jtc)
             if initial is None or initial.type != JTC_TYPE:
                 raise ValueError(f'{arm}: the normal pausable joint controller is not loaded.')
@@ -80,16 +106,7 @@ class CartonSyncSession:
                             target_frame=arm + '_carton_sync_target', **pilot_controller_parameters(arm, self.limits))
             existing = configured.get(CONTROLLER)
             if existing is None:
-                param_file = Path(directory) / (arm + '-carton-sync-controller.yaml')
-                param_file.write_text(yaml.safe_dump({name: {'ros__parameters': expected}}, sort_keys=True))
-                write = SetParametersAtomically.Request(parameters=[
-                    Parameter(CONTROLLER + '.type', value=CONTROLLER_TYPE).to_parameter_msg(),
-                    Parameter(CONTROLLER + '.params_file', value=[str(param_file)]).to_parameter_msg()])
-                answer = self.manager(arm, SetParametersAtomically, 'set_parameters_atomically', write)
-                if not answer.result.successful:
-                    raise RuntimeError(f'{arm}: task controller parameters were rejected: {answer.result.reason}')
-                if not self.manager(arm, LoadController, 'load_controller', LoadController.Request(name=CONTROLLER)).ok:
-                    raise RuntimeError(f'{arm}: task controller failed to load.')
+                self.load_profile(arm, name, directory, expected)
             elif existing.type != CONTROLLER_TYPE:
                 raise ValueError(f'{arm}: the existing task controller has incompatible type.')
             elif existing.state == 'active':
@@ -108,11 +125,22 @@ class CartonSyncSession:
                 if not self.manager(arm, SwitchController, 'switch_controller', activate_req).ok:
                     raise RuntimeError(f'{arm}: failed to reactivate joint trajectory controller.')
             if existing is None or existing.state == 'unconfigured':
-                request = ConfigureController.Request(name=CONTROLLER)
-                if not self.manager(arm, ConfigureController, 'configure_controller', request).ok:
-                    raise RuntimeError(f'{arm}: task controller configuration failed.')
-            response = self.client.service(GetParameters, name + '/get_parameters', GetParameters.Request(names=list(expected)))
-            actual = {key: parameter_value_to_python(value) for key, value in zip(expected, response.values, strict=True)}
+                self.configure_profile(arm)
+            actual = self.profile(name, expected)
+            if existing is not None and actual != expected:
+                # MATCH reads its motion limits at initialization. Reload only
+                # the task controller while the joint controller owns the arm.
+                current = self.controllers(arm)
+                owner, task = current.get(self.jtc), current.get(CONTROLLER)
+                if (owner is None or owner.state != 'active' or task is None
+                        or task.type != CONTROLLER_TYPE or task.state != 'inactive'):
+                    raise RuntimeError(f'{arm}: cannot reload the task profile while joint control is unavailable.')
+                request = UnloadController.Request(name=CONTROLLER)
+                if not self.manager(arm, UnloadController, 'unload_controller', request).ok:
+                    raise RuntimeError(f'{arm}: stale task controller could not be unloaded.')
+                self.load_profile(arm, name, directory, expected)
+                self.configure_profile(arm)
+                actual = self.profile(name, expected)
             if actual != expected:
                 raise ValueError(f'{arm}: task controller profile differs from the reviewed configuration.')
             parameters[arm] = actual

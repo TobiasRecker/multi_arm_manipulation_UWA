@@ -11,7 +11,7 @@ import numpy as np
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_tracking import PILOT_FOREARM_FLANGE_MIN_M
 from prepare_carton_air_demo import moving_model, carton_coordinates
-from return_home_model import model_identity
+from return_home_model import carton_model_identities
 from task_obstacles import robot_model
 from tool_operations_catalog import resolve_operation
 from uwa_cell_gazebo.charuco_views import Chain
@@ -66,7 +66,6 @@ class HeldCarton:
             for key in ('weigh_proof_sha256', 'object_pose_sha256', 'contact_scene_sha256'):
                 if archive[key] != lift['metadata'][key]:
                     raise ValueError(f'Archived held-carton {key} changed')
-        identity = model_identity(problem) if snapshot is not None else None
         self.archive = lift['metadata'] if source else archive
         self.start = lift['start_q']
         self.jaws = lift['nominal_jaws']
@@ -99,7 +98,7 @@ class HeldCarton:
         self.offsets = {arm: np.linalg.solve(self.center, problem.chains[arm].forward(self.start))
                         for arm in HOLDERS}
         if snapshot is not None:
-            self.bind_snapshot(source, snapshot, repeat, identity)
+            self.bind_snapshot(source, snapshot, repeat)
         self.shapes = drawing.carton_shapes(
             dict(mesh_file=asset / manifest['visual_mesh'], manifest=manifest),
             output / 'carton-shapes', WALL_THICKNESS_M, dimensions_m=outer.tolist(),
@@ -140,10 +139,10 @@ class HeldCarton:
                              f'{PILOT_FOREARM_FLANGE_MIN_M*1000:.0f} mm')
         self.forearm_flange_min_m = min(self.forearm_flange_min_m, distance)
 
-    def bind_snapshot(self, source, path, repeat, identity):
+    def bind_snapshot(self, source, path, repeat):
         snapshot = json.loads(path.read_bytes())
         if (snapshot.get('protection_backend') != 'minimal' or snapshot.get('commands_sent') != []
-                or snapshot.get('model_identity') != identity):
+                or snapshot.get('model_identity') not in carton_model_identities(self.problem)):
             raise ValueError('The four-arm observation must match the calibrated N100 model.')
         bound = drawing.load_bound_held_run(
             source, self.problem, snapshot_file=path, repeat_from=repeat,

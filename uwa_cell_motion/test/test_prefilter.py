@@ -156,7 +156,7 @@ def test_body_bounds_are_recomputed_when_budget_changes_without_geometry_change(
 
 def test_hardware_body_filter_matches_original_with_complete_opening_envelopes(tmp_path):
     from uwa_cell_motion.hardware_model import HardwareProblem,inventory_path
-    cfg=config(Path(__file__).parents[1]/'config/hardware_right_front_stop_test.yaml')
+    cfg=config(Path(__file__).parents[1]/'config/hardware_motion.yaml')
     cfg['joint_velocity_limits_rad_s']={r:[.003]*6 for r in ROBOT_IDS}
     model=HardwareProblem(tmp_path,cfg,inventory_path());rng=np.random.default_rng(1707)
     state=nominal_state(model.layout);checked=0

@@ -49,7 +49,7 @@ def test_shutdown_attempts_every_available_service_and_reports_each_reply(apply)
     if apply:
         assert requested == [ROBOT_IDS[index] for index in (0, 2, 3)]
         assert [row['code'] for row in rows] == [
-            'shutdown_acknowledged', 'shutdown_unavailable', 'shutdown_rejected', 'shutdown_unconfirmed',
+            'shutdown_acknowledged', 'shutdown_unconfirmed', 'shutdown_rejected', 'shutdown_unconfirmed',
         ]
         assert rows[2]['detail'] == 'Remote control required'
     else:

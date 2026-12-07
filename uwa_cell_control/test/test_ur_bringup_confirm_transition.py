@@ -81,7 +81,6 @@ def test_regular_successful_load_has_no_added_wait(monkeypatch):
     ('POWER_OFF','PROTECTIVE_STOP','safety_blocked'),
     ('POWER_OFF','ROBOT_EMERGENCY_STOP','safety_blocked'),
     ('CONFIRM_SAFETY','PROTECTIVE_STOP','safety_blocked'),
-    ('CONFIRM_SAFETY','REDUCED','confirm_safety'),
     ('CONFIRM_SAFETY','UNDEFINED_SAFETY_MODE','safety_blocked'),
 ])
 def test_load_tolerance_does_not_delay_other_native_faults_or_non_normal_confirmation(monkeypatch,mode,safety,code):

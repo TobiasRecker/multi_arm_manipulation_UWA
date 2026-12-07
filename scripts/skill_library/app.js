@@ -47,6 +47,7 @@ const workflowPhase = {
 const state = {
   programs: [], assets: [], assetsLoaded: false, catalogError: "", loading: true,
   run: null, pending: "", actionError: "", connectionError: "", timer: null,
+  syncRun: null, syncConnectionError: "", polling: false,
   cellInputCount: 0, heldDrawingConfirmation: null,
   nav: { programsOpen: true, assetsOpen: false, cellOpen: false },
 };
@@ -72,6 +73,13 @@ function selectedProgram() {
   const route = window.location.hash.slice(1);
   if (!route.startsWith("program/")) return null;
   return state.programs.find(program => programRoute(program.id).slice(1) === route) ?? null;
+}
+
+function visibleRun(program = selectedProgram()) {
+  if (program?.kind === "carton_sync_grasp" && state.run?.program !== program.id) {
+    return state.syncRun ?? state.run;
+  }
+  return state.run;
 }
 
 function programsFromCatalog(programs) {
@@ -224,7 +232,8 @@ function programBadgeLabel(program) {
 }
 
 function programCardStatus(program) {
-  if (state.run?.program === program.id && state.run.state === "running") {
+  const run = visibleRun(program);
+  if (run?.program === program.id && run.state === "running") {
     return { label: "Running", tone: "running" };
   }
   if (program.kind === "camera_calibration") {
@@ -318,7 +327,8 @@ function workflow(program) {
   const section = element("section", "panel workflow");
   section.append(element("h2", "", "Program steps"));
   const steps = element("ol", "steps");
-  const activeRun = state.run?.program === program.id ? state.run : null;
+  const run = visibleRun(program);
+  const activeRun = run?.program === program.id ? run : null;
   for (const stage of program.stages) {
     const item = element("li");
     const body = element("div", "step-body");
@@ -349,6 +359,19 @@ function drawingStart(program, mode) {
 
 function confirmedCartonStart(program, mode) {
   return drawingStart(program, mode) || (program?.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode));
+}
+
+function syncPlanning(program, mode) {
+  return program?.kind === "carton_sync_grasp" && ["plan", "demo", "video", "mock"].includes(mode);
+}
+
+function startBlocked(program, mode) {
+  if (state.pending) return true;
+  if (syncPlanning(program, mode)) {
+    const run = visibleRun(program);
+    return run?.program === program.id && run.state === "running";
+  }
+  return state.run?.state === "running" || state.syncRun?.state === "running";
 }
 
 function drawingConfirmationKey(program) {
@@ -570,8 +593,8 @@ function actions(program) {
       }
     }
     if (synchronizedGrasp) {
-      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the confirmed grip and current arm positions. Review 100 mm pilot sends the checked path and a current photo to Motion Review for approval."));
-      for (const blocker of new Set([program.plan_blocker, program.archive_blocker].filter(Boolean))) {
+      section.append(element("p", "", "Prepare a contact-free cycle at 100 mm from the recorded grip and current arm positions. Confirm the physical grip and gripper state before requesting Motion Review of the checked path and current photo."));
+      for (const blocker of new Set([program.plan_blocker, program.live_blocker, program.archive_blocker].filter(Boolean))) {
         section.append(element("p", "feedback", blocker));
       }
     }
@@ -911,7 +934,7 @@ function eventList(run) {
 function updateStatus() {
   const panel = document.querySelector("#run-status");
   if (!panel) return;
-  const run = state.run;
+  const run = visibleRun();
   const title = element("h2", "", "Run status");
   if (!run) {
     panel.replaceChildren(title, element("p", "", "No program has been started."));
@@ -923,7 +946,8 @@ function updateStatus() {
   summary.setAttribute("role", "status");
   summary.append(badge, element("h3", "", program?.title || run.program));
   if (run.message) summary.append(element("p", "", run.message));
-  if (state.connectionError) summary.append(element("p", "feedback", state.connectionError));
+  const connectionError = run === state.syncRun ? state.syncConnectionError : state.connectionError;
+  if (connectionError) summary.append(element("p", "feedback", connectionError));
 
   const next = [title, summary];
   if (run.perception) {
@@ -1045,7 +1069,8 @@ function renderSidebar() {
 
     let dotClass = "";
     let dotTitle = "";
-    if (state.run?.program === item.id && state.run.state === "running") {
+    const run = visibleRun(item);
+    if (run?.program === item.id && run.state === "running") {
       dotClass = "running";
       dotTitle = "Program running";
     } else if (item.kind === "camera_calibration") {
@@ -1148,7 +1173,7 @@ function updateActions() {
       }
     }
   }
-  const blocked = Boolean(state.pending) || state.run?.state === "running";
+  const blocked = startBlocked(program, "live");
   const confirm = document.querySelector("#confirm-held-drawing");
   const repeatConfirmed = drawingConfirmationKey(program) === state.heldDrawingConfirmation;
   if (confirm) {
@@ -1165,7 +1190,7 @@ function updateActions() {
       !repeatConfirmed || document.querySelector("#held-carton-confirmed")?.checked !== true ||
       document.querySelector("#corner-gripper-closed")?.checked !== true
     );
-    button.disabled = blocked || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
+    button.disabled = startBlocked(program, button.dataset.mode) || cornerConfirmationNeeded || !program[`${button.dataset.mode}_available`];
   }
   const feedback = document.querySelector("#action-feedback");
   if (feedback) {
@@ -1313,28 +1338,42 @@ function render(syncNav = false) {
 
 async function poll() {
   clearTimeout(state.timer);
-  const run = state.run;
-  if (!run || run.state !== "running") return;
-  try {
-    state.run = normalizeRun(await request(`/api/runs/${encodeURIComponent(run.id)}`));
-    state.connectionError = "";
-  } catch (error) {
-    state.connectionError = `Run status unavailable. Retrying. ${error.message}`;
+  if (state.polling) return;
+  const runs = [["run", "connectionError"], ["syncRun", "syncConnectionError"]]
+    .filter(([slot]) => state[slot]?.state === "running");
+  if (!runs.length) return;
+  state.polling = true;
+  let refreshCatalog = false;
+  await Promise.all(runs.map(async ([slot, errorField]) => {
+    const run = state[slot];
+    try {
+      const next = normalizeRun(await request(`/api/runs/${encodeURIComponent(run.id)}`));
+      if (state[slot]?.id !== run.id) return;
+      state[slot] = next;
+      state[errorField] = "";
+      if (next.state !== "running" && (run.mode === "calibrate" || (run.mode === "live" &&
+        ["carton-turn-draw-v1", "carton-corners-v1", "carton-sync-grasp-v1"].includes(run.program)))) {
+        refreshCatalog = true;
+      }
+    } catch (error) {
+      if (state[slot]?.id === run.id) state[errorField] = `Run status unavailable. Retrying. ${error.message}`;
+    }
+  }));
+  state.polling = false;
+  if (refreshCatalog) {
+    await loadCatalog({ preserveRuns: true });
+    return;
   }
   updateActions();
   updateStatus();
-  if (state.run?.state === "running") state.timer = setTimeout(poll, 1250);
-  else if (run.mode === "calibrate" || (run.mode === "live" && ["carton-turn-draw-v1", "carton-corners-v1"].includes(run.program))) {
-    await loadCatalog();
-  }
+  if (state.run?.state === "running" || state.syncRun?.state === "running") state.timer = setTimeout(poll, 1250);
 }
 
 async function start(program, mode) {
   const heldStart = confirmedCartonStart(program, mode);
   const cornerStart = program.kind === "carton_corner_contact" && mode !== "demo";
   const synchronizedPilot = program.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode);
-  const busy = state.pending || state.run?.state === "running";
-  if (busy || (!heldStart && !program[`${mode}_available`])) {
+  if (startBlocked(program, mode) || (!heldStart && !program[`${mode}_available`])) {
     if (heldStart) {
       state.actionError = "Wait for the current program run to finish.";
       updateActions();
@@ -1368,14 +1407,23 @@ async function start(program, mode) {
       } else {
         payload.options = {};
       }
-      if (program.held_drawing_run) payload.options.held_drawing_run = program.held_drawing_run;
+      if (program.held_drawing_run && (!synchronizedPilot || mode === "live")) {
+        payload.options.held_drawing_run = program.held_drawing_run;
+      }
     }
-    state.run = normalizeRun(await request("/api/runs", {
+    const run = normalizeRun(await request("/api/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
-    state.connectionError = "";
+    if (syncPlanning(program, mode) && state.run?.program !== program.id && state.run?.state === "running") {
+      state.syncRun = run;
+      state.syncConnectionError = "";
+    } else {
+      state.run = run;
+      state.connectionError = "";
+      if (program.kind === "carton_sync_grasp") state.syncRun = null;
+    }
     updateStatus();
     poll();
   } catch (error) {
@@ -1386,7 +1434,7 @@ async function start(program, mode) {
   }
 }
 
-async function loadCatalog() {
+async function loadCatalog({ preserveRuns = false } = {}) {
   state.loading = true;
   state.catalogError = "";
   render();
@@ -1396,7 +1444,12 @@ async function loadCatalog() {
       scanUI ??= await import("./object-scan.js");
     }
     state.programs = programsFromCatalog(catalog.programs);
-    state.run = normalizeRun(catalog.active_run);
+    if (!preserveRuns) {
+      const latest = normalizeRun(catalog.active_run);
+      const concurrentLive = normalizeRun(catalog.concurrent_live_run);
+      state.run = concurrentLive ?? latest;
+      state.syncRun = concurrentLive ? latest : null;
+    }
   } catch (error) {
     state.catalogError = `Could not load the library. ${error.message}`;
   } finally {

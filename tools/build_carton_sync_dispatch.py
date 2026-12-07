@@ -1,8 +1,10 @@
 """Bind the full checked 100 mm pilot to the observed start and its review preview."""
 
+import argparse
 import hashlib
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -160,3 +162,19 @@ def build(package, snapshot_path, speed_percent, mock_path):
                                  holder_spread_m=mock['replay']['holder_object_position_spread_m']['max'],
                                  neighbor_gap_m=mock['geometry']['minimum_neighbor_gap_m'],
                                  forearm_flange_m=mock['geometry']['minimum_forearm_flange_m']))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--snapshot', type=Path, required=True)
+    parser.add_argument('--speed-percent', type=float, required=True)
+    parser.add_argument('--mock-report', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    plan = build(args.package, args.snapshot, args.speed_percent, args.mock_report)
+    args.output.write_text(json.dumps(plan, indent=2, allow_nan=False) + '\n')
+
+
+if __name__ == '__main__':
+    main()

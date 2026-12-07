@@ -72,13 +72,13 @@ def test_native_output_keeps_both_scaling_factors_and_base_frame():
 def test_offline_bundle_is_never_an_executable_hardware_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(prep, 'observe', lambda *a: pytest.fail('Offline preparation accessed devices'))
     repo = Path(__file__).parents[2]
-    result = prep.prepare(tmp_path/'bundle', repo/'uwa_cell_tasks/config/carton_hardware_first_test.yaml',
+    result = prep.prepare(tmp_path/'bundle', repo/'uwa_cell_motion/config/hardware_motion.yaml',
                           repo/'config/hardware_inventory.yaml')
     assert result['prepared'] and not result['motion_ready'] and not result['hardware_plan']
     assert not result['actuation_capability'] and result['commands_sent'] == []
     assert json.loads((tmp_path/'bundle/observations.json').read_text())['arms'] == {}
     with pytest.raises(FileExistsError):
-        prep.prepare(tmp_path/'bundle', repo/'uwa_cell_tasks/config/carton_hardware_first_test.yaml',
+        prep.prepare(tmp_path/'bundle', repo/'uwa_cell_motion/config/hardware_motion.yaml',
                      repo/'config/hardware_inventory.yaml')
 
 

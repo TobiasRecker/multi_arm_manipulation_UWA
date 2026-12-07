@@ -33,7 +33,8 @@ exec(sys.argv[2], binding)
 lightweight = {"__self_sha256__": hashlib.sha256(sys.argv[4].encode()).hexdigest()}
 exec(sys.argv[4], lightweight)
 repo = Path(sys.argv[1]).resolve()
-status = ReviewStore().status("return_to_home")
+task = sys.argv[5]
+status = ReviewStore().status(task)
 if sys.argv[3] == "live":
     from uwa_cell_motion.minimal_execution import protection_call
     try:
@@ -48,12 +49,26 @@ with TemporaryDirectory(prefix="return-home-model-") as folder:
     model = lightweight["lightweight_hardware_problem"](
         Path(folder), config(repo / "uwa_cell_motion/config/hardware_carton_supported_trend.yaml"),
         repo / "config/hardware_inventory.yaml")
-    snapshot = observe()
+    try:
+        snapshot = observe()
+    except TimeoutError as error:
+        if task != "carton_sync_pilot":
+            raise
+        try:
+            from uwa_cell_motion.minimal_execution import protection_call
+            missing = protection_call("status")["detail"].get("unavailable_arms", [])
+        except (RuntimeError, OSError):
+            missing = []
+        if missing:
+            names = ", ".join(arm.replace("_", " ").title() for arm in missing)
+            raise TimeoutError(f"No current N100 RTDE positions for {names}. "
+                               "Check Robot Power and Safety log, then retry.") from error
+        raise
     if snapshot["model_signature"] != model.signature:
         raise ValueError("The active N100 collision model differs from its local planning model.")
     snapshot["model_identity"] = binding["model_identity"](model)
 print(json.dumps(dict(snapshot=snapshot, status=status), allow_nan=False))
-' "$1" "$2" "$3" "$4"
+' "$1" "$2" "$3" "$4" "$5"
 """
 
 
@@ -131,12 +146,12 @@ def recorded_fixture(out, runs):
     return request, snapshot
 
 
-def observe(out, *, live=False):
+def observe(out, *, live=False, task="return_to_home"):
     if selected_runtime() is None:
         raise ValueError("Open the Library from the active N100 minimal Robot Power instance.")
     module = (REPO / "tools/return_home_model.py").read_text()
     lightweight = (REPO / "tools/lightweight_hardware_model.py").read_text()
-    raw = logged_command(n100(OBSERVE, CELL, module, "live" if live else "plan", lightweight),
+    raw = logged_command(n100(OBSERVE, CELL, module, "live" if live else "plan", lightweight, task),
                          out / "n100-observation.log", 30, separate_stdout=True)
     data = json.loads(raw)
     if data["snapshot"].get("protection_backend") != "minimal":

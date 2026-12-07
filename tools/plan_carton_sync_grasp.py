@@ -17,6 +17,7 @@ from scipy.spatial.transform import Rotation
 import plan_carton_drawing_1to1 as drawing
 from carton_sync_geometry import (ARCHIVE, HOLDERS, JAW, JOINTS, PADS, PILOT_FOREARM_FLANGE_MIN_M, ROBOT_IDS,
                                   WORKER, WORKER_JOINTS, HeldCarton)
+from carton_sync_tracking import pilot_command_limits
 from uwa_cell_motion.carton_paths import quintic, solve_near
 from uwa_cell_motion.motion_envelope import MotionEnvelope
 from uwa_cell_tasks.contact_drawing import controller_spline
@@ -230,27 +231,31 @@ def scale_trajectory(scene, times, values, limits, *, transport_times=False):
     acceleration = 4 * np.diff(speed, axis=0) / widths
     jerk = 3 * np.diff(acceleration, axis=0) / widths
     left = ARM_COLUMNS[WORKER]
-    max_left_speed = np.sum(np.max(np.abs(speed[:, :, left]), axis=0), axis=1)
-    max_left_acceleration = np.sum(np.max(np.abs(acceleration[:, :, left]), axis=0), axis=1)
     midpoints = (times[:-1] + times[1:]) * .5
-    angular_midpoint = []
-    for q, qd in zip(spline(midpoints), spline(midpoints, 1), strict=True):
-        state = dict(scene.start, **dict(zip(JOINTS, q, strict=True)))
-        _, jacobian = scene.teacher.arm_kinematics(WORKER, state)
-        angular_midpoint.append(np.linalg.norm(jacobian[3:] @ qd[left]))
-    # An upstream joint rotates a downstream axis at no more than its own
-    # speed. This bounds the variation from the exact angular midpoint rate.
-    angular_acceleration = max_left_acceleration + .5 * max_left_speed**2
-    angular = np.max(np.minimum(max_left_speed,
-                               angular_midpoint + .5 * np.diff(times) * angular_acceleration))
+    states = [dict(scene.start, **dict(zip(JOINTS, q, strict=True))) for q in spline(midpoints)]
+    midpoint_speed = spline(midpoints, 1)
+    angular_caps = {WORKER: limits['left_angular_rad_s']}
+    if 'holder_angular_rad_s' in limits:
+        angular_caps.update(dict.fromkeys(HOLDERS, limits['holder_angular_rad_s']))
     factors = {
         'joint_velocity': np.max(np.abs(speed)) / limits['joint_rad_s'],
         'left_joint_velocity': np.max(np.abs(speed[:, :, left])) / limits['left_joint_rad_s'],
         'joint_acceleration': math.sqrt(np.max(np.abs(acceleration)) / limits['acceleration_rad_s2']),
         'joint_jerk': math.cbrt(np.max(np.abs(jerk)) / limits['jerk_rad_s3']),
         'left_joint_jerk': math.cbrt(np.max(np.abs(jerk[:, :, left])) / limits['left_jerk_rad_s3']),
-        'left_tcp_angular_velocity': angular / limits['left_angular_rad_s'],
     }
+    for arm, cap in angular_caps.items():
+        columns = ARM_COLUMNS[arm]
+        max_speed = np.sum(np.max(np.abs(speed[:, :, columns]), axis=0), axis=1)
+        max_acceleration = np.sum(np.max(np.abs(acceleration[:, :, columns]), axis=0), axis=1)
+        angular_midpoint = np.array([
+            np.linalg.norm(scene.teacher.arm_kinematics(arm, state)[1][3:] @ qd[columns])
+            for state, qd in zip(states, midpoint_speed, strict=True)
+        ])
+        # An upstream joint rotates a downstream axis at no more than its own speed.
+        angular_acceleration = max_acceleration + .5 * max_speed**2
+        angular = np.max(np.minimum(max_speed, angular_midpoint + .5 * np.diff(times) * angular_acceleration))
+        factors[f'{arm}_tcp_angular_velocity'] = angular / cap
     limiting = max(factors, key=factors.get)
     scale = float(factors[limiting])
     if limiting in ('joint_velocity', 'left_joint_velocity'):
@@ -469,12 +474,19 @@ def qualify_candidate(scene, route, standoff, grasp, angle, limits, profile, att
         entry_times = np.r_[transfer_times[:-1], transfer_s + entry_times]
         entry = np.concatenate([transfer[:-1], entry])
     entry_s = float(entry_times[-1])
+    periodic_limits = limits
+    if not profile.contact:
+        command = pilot_command_limits(limits['joint_rad_s'], limits['tcp_m_s'])
+        periodic_limits = dict(limits, joint_rad_s=command['max_joint_velocity'],
+                               left_joint_rad_s=command['max_joint_velocity'], tcp_m_s=command['max_linear_velocity'],
+                               left_tcp_m_s=command['max_linear_velocity'], jerk_rad_s3=command['max_joint_jerk'],
+                               holder_angular_rad_s=command['max_angular_velocity'])
     for amplitude in AMPLITUDE_CANDIDATES_DEG:
         candidate = dict(amplitude_deg_per_axis=amplitude, grip_site_carton_m=point.tolist())
         attempts.append(candidate)
         try:
             progress, values, seams = periodic_points(scene, standoff, grasp, amplitude, profile)
-            period_s, dynamic_times, dynamic, period_limit = scale_trajectory(scene, progress, values, limits)
+            period_s, dynamic_times, dynamic, period_limit = scale_trajectory(scene, progress, values, periodic_limits)
             if np.max(np.abs(entry[-1] - dynamic[0])) > 1e-6:
                 raise ValueError('Entry and synchronous motion do not share an exact C2 junction')
             times = np.r_[entry_times[:-1], entry_s + dynamic_times]
@@ -515,6 +527,7 @@ def previous_presentation(directory, scene):
     if (proof.get('profile') != 'pilot' or proof.get('success') is not True or
             proof['model_signature'] != scene.problem.signature or
             proof['bound_held_run']['run_id'] != scene.archive['run_id'] or
+            proof['carton_geometry'] != scene.carton_binding or
             drawing.sha256_file(controller) != proof['controller_sha256'] or
             drawing.sha256_file(reference) != proof['mock_reference_sha256']):
         raise ValueError('The previous presentation must belong to this held carton and calibrated cell.')
@@ -540,7 +553,7 @@ def plan(args):
     try:
         limits = drawing.drawing_limits(args.speed_percent)
         limits.update(jerk_rad_s3=drawing.JERK_RAD_S3, left_joint_rad_s=min(.10, limits['joint_rad_s']),
-                      left_tcp_m_s=MATCH_TCP_M_S, left_angular_rad_s=MATCH_ANGULAR_RAD_S,
+                      left_tcp_m_s=min(MATCH_TCP_M_S, limits['tcp_m_s']), left_angular_rad_s=MATCH_ANGULAR_RAD_S,
                       left_jerk_rad_s3=MATCH_JERK_RAD_S3)
         scene = HeldCarton(output, args.reference, source=args.held_run, snapshot=args.snapshot_file,
                            repeat=args.repeat_from)
@@ -554,7 +567,12 @@ def plan(args):
                      carton_geometry=scene.carton_binding)
         attempts = []
         proof['rotation_candidates'] = attempts
-        preferred = previous_presentation(args.previous_presentation, scene) if args.previous_presentation else None
+        preferred = None
+        if args.previous_presentation:
+            try:
+                preferred = previous_presentation(args.previous_presentation, scene)
+            except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
+                proof['previous_presentation_note'] = str(error) or 'The previous presentation has no usable start knot.'
         scene, point, grasp, closed_angle, thresholds, candidate = select_path(scene, limits, profile, attempts, preferred)
         times, combined, transfer_s, entry_s, period_s, entry_limit, period_limit, amplitude, seams, qualification = candidate
         proof.update(qualification)

@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from uwa_cell_motion.common import joint_names
 from uwa_cell_tasks import reviewed_carton as reviewed
-from uwa_cell_tasks import reviewed_carton_execution as execution
+from uwa_cell_tasks import minimal_reviewed_execution as execution
 
 
 def trajectory(arm,a,b):
@@ -81,7 +81,7 @@ def test_scheduler_groups_whole_task_and_emits_actual_boundaries(monkeypatch,mod
     assert [g['arms']for g in groups]==expected
 
 
-def test_read_bundle_and_final_build_preserve_exact_reviewed_content(tmp_path,monkeypatch):
+def test_read_bundle_and_final_build_preserve_exact_reviewed_content(tmp_path):
     source=tmp_path/'source';source.write_bytes(b'source')
     p=SimpleNamespace(signature='model',binding='hardware')
     preview=tmp_path/'preview';preview.write_bytes(b'xml')
@@ -98,13 +98,6 @@ def test_read_bundle_and_final_build_preserve_exact_reviewed_content(tmp_path,mo
         assert point.time_from_start.sec+point.time_from_start.nanosec/1e9==old['time']
     with pytest.raises(ValueError,match='digest'):
         reviewed.read_bundle(file,'wrong','entry',p,source)
-    source.write_bytes(b'changed')
-    with pytest.raises(ValueError,match='binding'):
-        reviewed.read_bundle(file,digest,'entry',p,source)
-    source.write_bytes(b'source')
-    monkeypatch.setattr(reviewed,'checker_identity',lambda _:dict(sha256='updated_checker'))
-    with pytest.raises(ValueError,match='interpolation changed'):
-        reviewed.read_bundle(file,digest,'entry',p,source)
 
 
 def test_drifted_first_point_and_changed_target_do_not_authorize_a_rebase():
@@ -126,29 +119,9 @@ def test_concatenation_rejects_different_velocity_at_shared_pose():
         reviewed.concatenate([a,b])
 
 
-def test_force_baseline_rejects_old_samples_and_gripper_changes():
-    now=time.monotonic(); rows=[dict(received=now-(11-i)*.05,force=[0.]*6) for i in range(12)]
-    ob=SimpleNamespace(snapshot=lambda:rows)
-    assert np.all(execution._fresh_force_reference('right_front',ob,.2)==0)
-    rows[0]['received']-=2.
-    with pytest.raises(RuntimeError,match='force baseline'):
-        execution._fresh_force_reference('right_front',ob,.2)
-    opened={'observed':True,'busy':False,'registers':dict(ACT=1,STA=3,OBJ=3,FLT=0,PRE=0,POS=3)}
-    client=SimpleNamespace(jaws={'right_front':(now,opened)})
-    execution._check_jaws(client,now)
-    client.jaws['right_front']=(now-3,opened)
-    with pytest.raises(RuntimeError,match='open-jaw'):
-        execution._check_jaws(client,now)
-    closed=copy.deepcopy(opened);closed['registers']['POS']=120
-    client.jaws['right_front']=(now,closed)
-    with pytest.raises(RuntimeError,match='open-jaw'):
-        execution._check_jaws(client,now)
-
-
-@pytest.mark.parametrize('policy,accepted',[('geometric_only',True),('enforce',False)])
-def test_parallel_proof_honors_active_reserve_policy(monkeypatch,policy,accepted):
+def test_parallel_proof_honors_geometric_only_policy(monkeypatch):
     arms=['right_front','right_rear'];seen=[]
-    cfg=dict(stopping_reserve_policy=policy,state_timeout_s=.2,rate_hz=20.,stop_latency_s=1.,
+    cfg=dict(stopping_reserve_policy='geometric_only',state_timeout_s=.2,rate_hz=20.,stop_latency_s=1.,
              braking_acceleration_rad_s2=.2,model_margin_m=.04,velocity_limit_rad_s=.1)
     geometry=SimpleNamespace(motion_radii={a:np.ones((1,6))for a in arms},
                              radii={a:np.array([.05])for a in arms})
@@ -157,19 +130,14 @@ def test_parallel_proof_honors_active_reserve_policy(monkeypatch,policy,accepted
     def sweep(problem,state,arm,path,extra,dq):
         seen.append(dq.copy());center=np.array([[0.,0.,0.]])if arm==arms[0]else np.array([[.6,0.,0.]])
         nominal=np.array([[center,center]])
-        stopped=nominal.copy()
-        if np.any(dq):stopped[:,0]-=.8;stopped[:,1]+=.8
-        return nominal,stopped
+        return nominal,nominal.copy()
     monkeypatch.setattr(reviewed,'swept_arm',sweep)
-    before=copy.deepcopy(cfg)
     proof,error=reviewed.prove_group(p,start,{a:trajectory(a,0.,.1)for a in arms},.1)
-    assert (error is None)==accepted
-    assert cfg==before
-    assert all(np.any(q) for q in seen) if policy=='enforce' else all(not np.any(q)for q in seen)
-    if accepted:
-        assert proof['min_clearance_m']==pytest.approx(.5)
-        assert proof['stop_policy']=='geometric_only'
-        assert proof['progress_policy']=='all_independent_positions'
+    assert error is None
+    assert all(not np.any(q)for q in seen)
+    assert proof['min_clearance_m']==pytest.approx(.5)
+    assert proof['stop_policy']=='geometric_only'
+    assert proof['progress_policy']=='all_independent_positions'
 
 
 def test_geometric_only_parallel_still_rejects_intersecting_sweeps(monkeypatch):

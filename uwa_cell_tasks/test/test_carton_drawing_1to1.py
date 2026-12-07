@@ -1,4 +1,6 @@
 """Unit tests for 1:1 Sim-to-Real carton drawing extensions."""
+from dataclasses import dataclass, replace
+import hashlib
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -16,6 +18,61 @@ from uwa_cell_tasks.scene import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def test_archived_lift_accepts_only_the_retired_carton_watcher_metadata(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'tools'))
+    from plan_carton_drawing_1to1 import _archived_lift_binding_matches
+
+    @dataclass
+    class Model:
+        cfg: dict
+        profiles: dict
+        signature: str = 'geometry'
+        binding: str = 'active'
+
+    model = Model(dict(stopping_reserve_policy='geometric_only', model_margin_m=0.04),
+                  profiles={'left_rear': {'ur_type': 'ur7e'}})
+    former_config = dict(model.cfg, heartbeat_timeout_s=0.25, hold_config_max_age_s=1.0,
+                         measured_joint_speed_tolerance_ratio=0.15, reset_hysteresis_m=0.01,
+                         standstill_velocity_rad_s=0.001, standstill_window_s=0.5,
+                         standstill_velocity_measure='position_trend')
+    payload = dict(inventory=model.profiles, model=model.signature, config=former_config,
+                   policy='all-tool-openings-v1')
+    former_binding = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    review = dict(model_signature=model.signature, hardware_binding=former_binding)
+
+    assert _archived_lift_binding_matches(review, model)
+    assert _archived_lift_binding_matches(dict(review, hardware_binding=model.binding), model)
+    assert not _archived_lift_binding_matches(review, replace(model, signature='changed'))
+    assert not _archived_lift_binding_matches(review, replace(model, profiles={}))
+    assert not _archived_lift_binding_matches(review, replace(model, cfg=dict(model.cfg, model_margin_m=0.05)))
+    assert not _archived_lift_binding_matches(review, replace(model, cfg=dict(model.cfg, hold_config_max_age_s=2.0)))
+
+
+def test_carton_reference_identity_keeps_mesh_and_collision_exemptions(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'tools'))
+    from types import SimpleNamespace
+    from return_home_model import carton_model_identities, model_identity
+
+    moveit = tmp_path / 'moveit'
+    moveit.mkdir()
+    mesh = tmp_path / 'cell.stl'
+    mesh.write_bytes(b'geometry')
+    desc = (f'<robot name="cell"><link name="base"><collision><geometry>'
+            f'<mesh filename="{mesh.as_uri()}"/></geometry></collision></link><link name="tool"/></robot>')
+    (moveit / 'robot.urdf').write_text(desc)
+    srdf = moveit / 'robot.srdf'
+    srdf.write_text('<robot name="cell"/>')
+    model = SimpleNamespace(cfg={'stopping_reserve_policy': 'geometric_only'}, description=desc, directory=tmp_path)
+    expected = carton_model_identities(model)
+    assert len(expected) == 2 and model_identity(model) == expected[0]
+
+    srdf.write_text('<robot name="cell"><disable_collisions link1="tool" link2="base"/></robot>')
+    assert set(expected).isdisjoint(carton_model_identities(model))
+    srdf.write_text('<robot name="cell"/>')
+    mesh.write_bytes(b'changed geometry')
+    assert set(expected).isdisjoint(carton_model_identities(model))
 
 
 def _minimal_right_table_urdf():

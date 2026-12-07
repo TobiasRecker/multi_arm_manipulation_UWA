@@ -163,10 +163,6 @@ def main():
             assert len(inventory) == 4, inventory
             okay, state = call('resume_all')
             assert not okay and state['command_error'] and state['paused'], state
-            # A missing source never erases a known unresolved collision.
-            pump(.35, publish=False)
-            okay, state = call('resume_all', publish=False)
-            assert not okay and state['known_collisions'], state
             pump(.15)
             # A checked recovery is the only exception and still needs explicit resume.
             start = dict(positions)

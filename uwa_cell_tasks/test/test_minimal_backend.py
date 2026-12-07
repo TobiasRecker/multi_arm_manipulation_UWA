@@ -12,8 +12,7 @@ for directory in ('uwa_cell_motion', 'uwa_cell_tasks', 'uwa_cell_gripper_control
     sys.path.insert(0, str(REPO/directory))
 
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
-from uwa_cell_tasks import hardware_preparation, minimal_gripper_phase, minimal_reviewed_execution
-from uwa_cell_tasks import reviewed_carton_execution, minimal_snapshot
+from uwa_cell_tasks import hardware_preparation, minimal_gripper_phase, minimal_reviewed_execution, minimal_snapshot
 
 
 ARMS = ('right_front', 'right_rear')
@@ -63,7 +62,7 @@ def test_two_reviewed_tasks_route_to_minimal_and_ignore_legacy_dependencies(tmp_
         output.mkdir()
         report = {}
         args = Box(review_id=None, reviewed_sha256=None, start_ros_programs=False)
-        assert reviewed_carton_execution.run_bundle(Box(), bundle(), args, output, report,
+        assert minimal_reviewed_execution.run_bundle(Box(), bundle(), args, output, report,
             client_type=forbidden, observer_type=forbidden, read_gripper=forbidden,
             start_programs=forbidden, end_phase='HIGH_COMPLETE') == 0
         saved = json.loads((output/'result.json').read_text())
