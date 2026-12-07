@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "asset_id": "cell_tables",
+  "title": "Left and right worktables",
+  "use": "cell_model_reference",
+  "scope_note": "Two separate tabletop planes and estimated edges in the measured layout. Legs and floor are approximate model geometry.",
+  "repo_files": {
+    "uwa_cell_description/config/cell_layout_calibrated.yaml": "06c47ff5f29d8d09e1b3f0ea55248ff1016125ece19b57b294abc873f30f3d3a",
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "uwa_cell_description/urdf/cell.urdf.xacro": "bcd34870f7a0435fb7370aa90a872dfd926474307fe68614faeb7f7dcff5ea09"
+  }
+}

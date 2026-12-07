@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "asset_id": "mobile_charuco_board",
+  "title": "Mobile ChArUco PRO board",
+  "use": "cell_model_reference",
+  "scope_note": "Removable 450 × 360 × 3 mm board used for the table bridge. The right-edge mount is shown as a planned assembly.",
+  "repo_files": {
+    "uwa_cell_description/config/mobile_charuco_a4.yaml": "d89aa0a173a4d3dd7d05616b83cac7abbe4b4bb4594ffceb4b587a68771a2af0",
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "hardware/oak_4d_right/README.md": "a4a48ec3fa0050e5c29386c50f505271c92cfa72beffd872cc0c0d1accb3daa9"
+  }
+}

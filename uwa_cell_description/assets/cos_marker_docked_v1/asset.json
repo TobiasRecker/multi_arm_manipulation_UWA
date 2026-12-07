@@ -51,5 +51,7 @@
   },
   "files": {
     "model.dae": "dd74fab490d967ac1417a65f18a52ed1ce2f20093474f3bd449ced9e44f72ff3"
-  }
+  },
+  "title": "COS marker in dock",
+  "scope_note": "Static scene visualization with provisional tabletop placement."
 }

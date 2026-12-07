@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "asset_id": "fixed_charuco_boards",
+  "title": "Fixed left and right ChArUco PRO boards",
+  "use": "cell_model_reference",
+  "scope_note": "The two fixed PRO boards supply the shared base and table references.",
+  "repo_files": {
+    "uwa_cell_description/config/hardware_charuco_pro_v1.yaml": "a23b80986feb8f0991895d77d76c285a48008796d24aca4a86528128765908e9",
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "uwa_cell_description/config/calibration/pro_boards_20261130/base_bindings.json": "7b2d55d4ebb550a9fc46a211bb93d401c1abf160158b8e6a5a0091bfebba4e22",
+    "uwa_cell_description/urdf/charuco_boards.xacro": "bfac1dec9c57f58c5bb5f0dbbe949e95ff9f07188d0bd611dce93cc17e721288"
+  }
+}

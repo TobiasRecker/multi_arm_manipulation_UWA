@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
 from cell_registry import CellRegistry, active_work_claims, read_n100_todos
+from cell_registry_geometry import collision_fingerprint
 from cell_registry_agent import CellRegistryAgentManager
 from carton_trajectory_catalog import TrajectoryCatalog, source_file
 
@@ -129,7 +130,7 @@ def _wait_for_job(manager, job_id, timeout=5.0):
     raise TimeoutError(f"Job {job_id} stayed running")
 
 
-def test_real_repo_revision_and_assets_summary(tmp_path):
+def test_real_repo_revision_and_assets_summary(tmp_path, monkeypatch):
     runs = tmp_path / "runs"
     scans = runs / "object-scans/e6fa878e0efe44d0aefbc0e4186ca121"
     scans.mkdir(parents=True)
@@ -143,20 +144,20 @@ def test_real_repo_revision_and_assets_summary(tmp_path):
         "asset": None,
     }), encoding="utf-8")
 
-    catalog_dir = runs / "trajectory-catalog"
-    catalog_dir.mkdir(parents=True)
+    catalog = TrajectoryCatalog(runs / "trajectory-catalog")
     sig_cur = "3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd"
-    (catalog_dir / "index.json").write_text(json.dumps({
-        "version": 1,
-        "programs": {
-            "carton-supported-weigh-v1": {
-                "high": [
-                    {"completed_at": "2026-12-01T10:00:00Z", "context": {"clearance_scope": {"model": sig_cur, "checker": "chk1"}}},
-                    {"completed_at": "2026-11-26T10:00:00Z", "context": {"clearance_scope": {"model": "old000000000", "checker": "chk0"}}},
-                ]
-            }
-        }
-    }), encoding="utf-8")
+    monkeypatch.setattr("cell_registry._latest_lightweight_cache", lambda _files: {"signature": sig_cur})
+    source = tmp_path / "proof.json"
+    source.write_text("{}")
+    points = [dict(time=t, positions=[q], velocities=[0.], accelerations=[0.])
+              for t, q in ((0., 0.), (1., .1))]
+    for index, model in enumerate((sig_cur, "old000000000")):
+        prefix = f"j{index}"
+        group = dict(arms=["right_front"], start={prefix: 0.}, duration_s=1.,
+                     trajectories={"right_front": dict(joint_names=[prefix], points=points)})
+        catalog.record("carton-supported-weigh-v1", "high", run_id=prefix, status="offline_qualified",
+                       completed_at=f"2026-12-0{2-index}T00:00:00Z", groups=[group], source=source_file(source),
+                       context={"clearance_scope": {"model": model, "checker": "chk1"}})
 
     registry = CellRegistry(tmp_path / "cell-reg", runs, repo=REPO, workspace=REPO.parents[1])
     overview = registry.overview()
@@ -175,13 +176,20 @@ def test_real_repo_revision_and_assets_summary(tmp_path):
     assert "440.0 × 342.5 × 180.0 mm" in carton["findings"][1]
     assert "440.0 × 345.0 × 180.0 mm" in carton["findings"][1]
     assert by_id["right_table_mount"]["in_urdf"] is True
+    for asset in ("ur_arms", "oak4_right", "oak_pro_left", "mobile_charuco_board", "pen_grasp_v1", "robotiq_2f85_v1"):
+        assert by_id[asset]["compatibility"] == "compatible"
     assert by_id["scan:e6fa878e0efe44d0aefbc0e4186ca121"]["kind"] == "object_scan"
 
     prog = overview["programs"]["catalog_entries"][0]
     assert prog["total_entries"] == 2
     assert prog["matching_current"] == 1
     assert prog["outdated_entries"] == 1
-    assert prog["compatibility"] == "partial"
+    assert prog["compatibility"] == "compatible"
+    source.write_text("changed")
+    changed = registry.collect_programs(rev)["catalog_entries"][0]
+    assert changed["matching_current"] == 0
+    assert changed["unverified_entries"] == 1
+    assert changed["compatibility"] == "needs_check"
 
 
 def test_carton_scaling_compatibility_requires_checked_asset_and_profile(tmp_path):
@@ -360,7 +368,56 @@ def test_n100_refresh_queries_configured_runtime_and_reads_status_detail(tmp_pat
     assert "UWA_MINIMAL_RUNTIME" in result["error"]
 
 
-def test_http_cell_registry_endpoints_and_origin_guard(tmp_path):
+def test_n100_geometry_comparison_preserves_live_data_status(tmp_path, monkeypatch):
+    registry = CellRegistry(tmp_path / "registry", tmp_path / "runs", repo=tmp_path, workspace=tmp_path)
+    ssh_config = tmp_path / "setup/n100/ssh_config"
+    ssh_config.parent.mkdir(parents=True)
+    ssh_config.touch()
+    monkeypatch.setenv("UWA_MINIMAL_RUNTIME", "/n100/runtime")
+    fingerprint = "f" * 64
+    monkeypatch.setattr(registry, "revision_summary",
+                        lambda: {"model_signature": "local", "collision_fingerprint": fingerprint})
+
+    def run_ssh(cmd, **kwargs):
+        command = shlex.split(cmd[-1])
+        if command[0] == "bash":
+            output = json.dumps({"detail": {"model_signature": "remote",
+                                            "collision_data_available": False,
+                                            "unavailable_arms": ["right_front", "right_rear"]}})
+        else:
+            assert command[:2] == ["python3", "-c"]
+            assert command[-2:] == ["/n100/runtime/prepared-protection/model-config.json", "remote"]
+            output = fingerprint
+        return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr("cell_registry.subprocess.run", run_ssh)
+    result = registry.refresh_n100_status()
+    assert result["state"] == "geometry_match"
+    assert result["collision_data_available"] is False
+    assert result["unavailable_arms"] == ["right_front", "right_rear"]
+    assert registry.n100_status("local", "different")["state"] == "mismatch"
+
+
+def test_collision_fingerprint_uses_mesh_bytes_and_exclusions(tmp_path):
+    first = tmp_path / "first.stl"
+    second = tmp_path / "second.stl"
+    first.write_bytes(b"mesh")
+    second.write_bytes(first.read_bytes())
+
+    def fingerprint(path, excluded="b"):
+        urdf = f'<robot><joint name="j"/><link name="a"><collision><geometry>' \
+               f'<mesh filename="{path.as_uri()}"/></geometry></collision></link></robot>'
+        srdf = f'<robot><disable_collisions link1="a" link2="{excluded}"/></robot>'
+        return collision_fingerprint(urdf, srdf)
+
+    assert fingerprint(first) == fingerprint(second)
+    assert fingerprint(first) != fingerprint(second, "c")
+    second.write_bytes(b"changed mesh")
+    assert fingerprint(first) != fingerprint(second)
+
+
+def test_http_cell_registry_endpoints_and_origin_guard(tmp_path, monkeypatch):
+    monkeypatch.setattr("cell_registry._latest_lightweight_cache", lambda _files: {"signature": "current"})
     repo = _init_sample_repo(tmp_path)
     runs_dir = tmp_path / "runs"
     catalog = TrajectoryCatalog(runs_dir / "trajectory-catalog")

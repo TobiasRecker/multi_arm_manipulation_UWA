@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "asset_id": "oak4_right",
+  "title": "OAK 4 D right overview camera",
+  "use": "cell_model_reference",
+  "scope_note": "OAK4 optical and mounting references for the shared layout. The Program Library checks the separate live calibration and its expiry.",
+  "repo_files": {
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/oak4_camera_info.yaml": "82213f814c8b12d3fe7418e257c035eac2c2615d437273dc1c7fb4c6f43c15bd",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/oak_factory_intrinsics.json": "5245bd996de9de92840cf7af8ef729b1dafae21ec2a649fa51f095200e250f76"
+  }
+}

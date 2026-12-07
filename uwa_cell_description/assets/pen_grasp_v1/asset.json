@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "asset_id": "pen_grasp_v1",
+  "title": "COS pen with keyed adapters and dock",
+  "use": "registered_tool",
+  "scope_note": "Left-rear pen model for pickup and drawing. The CAD and operation profile bind the virtual tool tip 283.5 mm along tool0 +Z.",
+  "files": {
+    "manifest.json": "67399af1769bdbfc51eb994079f309c61b282a36e5df22d802c1893a031b5675",
+    "operations.json": "6e10dc95cab9a8b3e0c4a7dcf3013ca2c8815d9c79128326721ce1d040b4a473",
+    "adapter-1.stl": "6ad0250167f5a90c7298b600ce5e01f05156ae30fbe6ff47050b4fe798041cf4",
+    "adapter-2.stl": "cf14cd6f07964952b82635d8ebea8e078524eac6296d36a795fe6c6706ec97e9",
+    "dock.stl": "2dc99c19de8a15a140edccd056d454ad7e61b81c6ba43d28cd564910e431ee3e"
+  },
+  "repo_files": {
+    "config/pen_programs/pen-left-rear-v1.json": "394e52912b18d4a4967032bf5f081c3e4eb314f6cc6c27e14537b9e294896bf4"
+  }
+}

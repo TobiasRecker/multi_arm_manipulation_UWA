@@ -12,5 +12,7 @@
   "files": {
     "assembly.dae": "8c0b71b26cb3b8e3652d8e638faa23b8e0db475ded9f20d3c76ae3c9ee76daad",
     "textures/part_10.jpg": "9860c9bd4ea5202763394720b857d529d07b2e3267f0a880fb38bfde0be79a64"
-  }
+  },
+  "title": "Right table clamp, mast and mobile board fixture",
+  "scope_note": "Planned CAD assembly in the URDF visualization. The physical pass fit and the slider print correction remain open."
 }

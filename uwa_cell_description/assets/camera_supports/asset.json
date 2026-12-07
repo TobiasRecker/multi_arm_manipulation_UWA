@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "asset_id": "camera_supports",
+  "title": "Camera support collision geometry",
+  "use": "cell_model_reference",
+  "scope_note": "Cylindrical support models for the two existing camera mounts. The measured layout adds 40 mm radially.",
+  "repo_files": {
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "uwa_cell_description/uwa_cell_description/physical_geometry.py": "6546898aa5fd2105a25e186fbf45fe1cd1e998a821434b683617fb2ed1ffc44d"
+  }
+}

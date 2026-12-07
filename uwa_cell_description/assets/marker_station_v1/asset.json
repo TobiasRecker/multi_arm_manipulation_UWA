@@ -51,5 +51,7 @@
   },
   "files": {
     "model.dae": "50dbac23379ec543315bef034688c5c9899560ef6c02137e991995f9e372fc77"
-  }
+  },
+  "title": "Marker station",
+  "scope_note": "Static scene visualization with provisional tabletop placement."
 }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "asset_id": "ptfe_l_assembly_v1",
-  "title": "PTFE L assembly with20mm aluminium supports",
+  "title": "PTFE L assembly with 20 mm aluminium supports",
   "version": 1,
   "units": "m",
   "up_axis": "Z",
@@ -69,5 +69,6 @@
     "textures/part_4.jpg": "62426915588ab6afc0ad55068dc0762fbd02064f7f30b7bc39f1f79ac684ba25",
     "textures/part_5.jpg": "ca01af250aff02c13c3827f7dd53a6fcf97cfd24a1c9a9b2f152ff6398e668cd",
     "textures/part_6.jpg": "76ec1fcf47c032e842d0f43a38f8090936f9cd1fb967c2fbe78894384d5f6a58"
-  }
+  },
+  "scope_note": "Image-based static model using the reported profile and plate dimensions."
 }

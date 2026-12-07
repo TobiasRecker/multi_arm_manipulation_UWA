@@ -23,29 +23,31 @@ PREVIEWS = {
 }
 
 
-def preferred_drawing_reference():
-    path = DRAWING_REFERENCE / 'hardware_0p1/proof.json'
+def preferred_drawing_reference(*, workspace=WORKSPACE):
+    root = workspace / DRAWING_REFERENCE.relative_to(WORKSPACE)
+    path = root / 'hardware_0p1/proof.json'
     try:
         data = path.read_bytes()
     except OSError:
         return None
     if hashlib.sha256(data).hexdigest() != DRAWING_PROOF_SHA256:
         return None
-    return DRAWING_REFERENCE, json.loads(data)
+    return root, json.loads(data)
 
 
-def checked_wood_plan():
+def checked_wood_plan(*, workspace=WORKSPACE):
+    path = workspace / WOOD_PLAN.relative_to(WORKSPACE)
     try:
-        stamp = WOOD_PLAN.stat()
+        stamp = path.stat()
     except OSError:
         return None
-    return _checked_wood_plan(stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns)
+    return _checked_wood_plan(path, stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns)
 
 
 @lru_cache(maxsize=1)
-def _checked_wood_plan(_size, _modified, _changed):
+def _checked_wood_plan(path, _size, _modified, _changed):
     try:
-        data = WOOD_PLAN.read_bytes()
+        data = path.read_bytes()
     except OSError:
         return None
     if hashlib.sha256(data).hexdigest() != WOOD_FILE_SHA256:

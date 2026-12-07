@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "asset_id": "ur_arms",
+  "title": "UR arms (UR5, UR7e and two UR5e)",
+  "use": "cell_model_reference",
+  "scope_note": "Left front UR5, left rear UR7e and two right UR5e. All four base placements use the adopted fixed references.",
+  "repo_files": {
+    "uwa_cell_description/config/cell_layout_calibrated.yaml": "06c47ff5f29d8d09e1b3f0ea55248ff1016125ece19b57b294abc873f30f3d3a",
+    "uwa_cell_description/config/cell_layout.yaml": "e109e084fe53751557aa1ed07e07558b8f3062d231007f73e1710da21f156128",
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/profile.json": "9e8f87820116bfd0b442f0c1523fb7e71ee84e1cd291674cc8ce7b3f3cb3df20",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/base_bindings.json": "a327ad498ec8c42c80e583012cbf089d9ca8c1d1b6b5d2ee89ad40168bf9fae6",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/left_front_base_binding_source.json": "c37a0571153375e1026a337ff02055a731ef7c5357d11f77755f1eb125fd6935",
+    "uwa_cell_description/urdf/cell.urdf.xacro": "bcd34870f7a0435fb7370aa90a872dfd926474307fe68614faeb7f7dcff5ea09",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/left_rear_kinematics.yaml": "bb92bea2073fe81efc918de6825c4c271d6ab6ea0790780b5a749bfd42aeb340",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/right_front_kinematics.yaml": "5f8fbcf5b8fa4d8f166a08fc7612ce62ecf9aa4fb0f87a4ec12661a364fdbf90",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/right_rear_kinematics.yaml": "70f7e7753abb1068b9dc6ccb171e1bb9f4ae8d0be65b772b55abc8838331573e"
+  }
+}

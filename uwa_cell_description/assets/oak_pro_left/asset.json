@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "asset_id": "oak_pro_left",
+  "title": "OAK-D Pro left camera and stand",
+  "use": "cell_model_reference",
+  "scope_note": "Left overview camera, measured-layout registration and visual stand. The modeled support cylinder includes the documented 40 mm radial inflation.",
+  "repo_files": {
+    "uwa_cell_description/config/calibration/pro_boards_20261130/offline_geometry.json": "d8b0a03557294358d85c0a6a53d5227e103728a9f3748a777d7299e73c27b86b",
+    "hardware/oak_d_pro_left/README.md": "64921c1e662b87094d09ca948c7bdb1ac1a3120afc1bce9e65636e4b651287ad",
+    "uwa_cell_description/meshes/visual/oak_d_pro_mount/carrier.stl": "fbb908ddf8345b585c6fbeb24417c4912de1870bb4c9a126b6ad787188cfe9c1",
+    "uwa_cell_description/meshes/visual/oak_d_pro_mount/foot.stl": "23660795b97cbad9a81689ff08aaa2bea7df67f4b9e97ea2a28cfc87b120d229",
+    "uwa_cell_description/meshes/visual/oak_d_pro_mount/provenance.json": "d2a27e37544b62efdc211e2f4272b7eece61558416c08d2a13931a00d82b796c",
+    "uwa_cell_description/meshes/visual/oak_d_pro_mount/shoe.stl": "f37a976181896d06e01a6abfd3191d84b14ef8574bf2d30b8bb6f3b1baeee700"
+  }
+}

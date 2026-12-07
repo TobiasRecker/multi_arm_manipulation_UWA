@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "asset_id": "wrist_cameras",
+  "title": "Four wrist cameras",
+  "use": "cell_model_reference",
+  "scope_note": "Wrist camera frames in the UR model. The calibration profile includes the qualified right-rear PRO optics.",
+  "repo_files": {
+    "uwa_cell_description/urdf/robotiq_tools.xacro": "0b6d4ab4b01d7468d108bfb42077c5244fbc6c00737f66424bead85f962403d7",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/profile.json": "9e8f87820116bfd0b442f0c1523fb7e71ee84e1cd291674cc8ce7b3f3cb3df20",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/right_rear_pro_handeye_result.json": "9c1a57f5b936fcac5065459a1d53b93e47260c1d124d3845ebfd328e7e02893d",
+    "uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/right_rear_pro_intrinsics.json": "51889569391be6f7c7f898a33f129315b5c8e4727fed5ec7ca4d078e115aacc3"
+  }
+}

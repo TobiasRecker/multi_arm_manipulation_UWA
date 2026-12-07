@@ -10,8 +10,12 @@ import shlex
 import subprocess
 from uuid import uuid4
 import yaml
+import xml.etree.ElementTree as ET
+
+import cell_registry_geometry
 
 from carton_trajectory_catalog import TrajectoryCatalog
+from published_motion import checked_wood_plan, preferred_drawing_reference
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -171,10 +175,10 @@ def load_profile_history(config_dir, active_profile_id=None):
     return entries
 
 
-def _latest_lightweight_cache_signatures(expected_files):
+def _latest_lightweight_cache(expected_files):
     cache_dir = Path.home() / ".cache/uwa_cell/lightweight_hardware_model"
-    if not cache_dir.is_dir():
-        return None, None, None
+    if not expected_files or not cache_dir.is_dir():
+        return {}
     candidates = sorted(cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     for cache_file in candidates[:12]:
         payload = read_json(cache_file)
@@ -182,12 +186,17 @@ def _latest_lightweight_cache_signatures(expected_files):
         sig = payload.get("signature")
         if not isinstance(inputs, dict) or not isinstance(sig, str) or not sig:
             continue
-        if all(inputs.get(str(path)) == sha for path, sha in expected_files.items() if sha):
-            return sig, payload.get("binding"), "lightweight_cache"
-    return None, None, None
+        if not all(inputs.get(str(path)) == sha for path, sha in expected_files.items()):
+            continue
+        try:
+            if all(file_sha256(path) == sha for path, sha in inputs.items()):
+                return payload
+        except OSError:
+            continue
+    return {}
 
 
-def _trajectory_catalog_signatures(runs_dir):
+def _trajectory_catalog_signatures(runs_dir, model_signature=None):
     index = read_json(Path(runs_dir) / "trajectory-catalog/index.json")
     programs = index.get("programs") if isinstance(index, dict) else None
     if not isinstance(programs, dict):
@@ -208,7 +217,8 @@ def _trajectory_catalog_signatures(runs_dir):
                 model = scope.get("model")
                 checker = scope.get("checker")
                 ts = str(item.get("completed_at") or "")
-                if isinstance(model, str) and model and (best_model is None or ts >= best_ts):
+                if (isinstance(model, str) and model and (not model_signature or model == model_signature)
+                        and (best_model is None or ts >= best_ts)):
                     best_ts = ts
                     best_model = model
                     best_checker = checker if isinstance(checker, str) else None
@@ -390,12 +400,18 @@ class CellRegistry:
         active_profile_id = profile_data.get("profile_id")
 
         cache_inputs = {str(path): sha for path, sha in paths["file_hashes"].items()}
-        model_sig, binding, sig_source = _latest_lightweight_cache_signatures(cache_inputs)
-        checker_sig = None
-        if model_sig is None:
-            model_sig, checker_sig, sig_source = _trajectory_catalog_signatures(self.runs_dir)
-        else:
-            _, checker_sig, _ = _trajectory_catalog_signatures(self.runs_dir)
+        cache = _latest_lightweight_cache(cache_inputs)
+        model_sig = cache.get("signature")
+        binding = cache.get("binding")
+        sig_source = "lightweight_cache" if model_sig else None
+        _, checker_sig, _ = _trajectory_catalog_signatures(self.runs_dir, model_sig)
+        collision_fingerprint = None
+        if cache.get("robot_urdf") and cache.get("srdf_text"):
+            try:
+                collision_fingerprint = cell_registry_geometry.collision_fingerprint(
+                    cache["robot_urdf"], cache["srdf_text"])
+            except (OSError, ValueError, KeyError, ET.ParseError):
+                pass
 
         revisions = load_profile_history(paths["config_dir"], active_profile_id=active_profile_id)
         git = self._git_info()
@@ -428,6 +444,7 @@ class CellRegistry:
             model_signature_short=short_hash(model_sig),
             model_signature_source=sig_source,
             hardware_binding=binding,
+            collision_fingerprint=collision_fingerprint,
             checker_identity=checker_sig,
             checker_identity_short=short_hash(checker_sig),
             tracked_files=rev_input,
@@ -450,13 +467,14 @@ class CellRegistry:
                 best_run = snap.parent.name
         return best_sig, best_run
 
-    def n100_status(self, current_model_signature=None):
+    def n100_status(self, current_model_signature=None, current_fingerprint=None):
         cached = read_json(self.n100_status_path)
         sig = cached.get("model_signature")
         source = cached.get("source")
         checked_at = cached.get("checked_at")
         error = cached.get("error")
         run_id = cached.get("run_id")
+        remote_fingerprint = cached.get("collision_fingerprint")
         if not sig and not error:
             snap_sig, snap_run = self._latest_cached_n100_run_signature()
             if snap_sig:
@@ -467,6 +485,13 @@ class CellRegistry:
             match_state = "error"
         elif not sig:
             match_state = "not_checked"
+        elif source == "run_snapshot":
+            match_state = "snapshot"
+        elif current_fingerprint and remote_fingerprint:
+            if current_fingerprint != remote_fingerprint:
+                match_state = "mismatch"
+            else:
+                match_state = "match" if sig == current_model_signature else "geometry_match"
         elif current_model_signature and sig == current_model_signature:
             match_state = "match"
         elif current_model_signature:
@@ -481,12 +506,16 @@ class CellRegistry:
             source=source or "none",
             run_id=run_id,
             error=error,
+            collision_comparison_error=cached.get("collision_comparison_error"),
+            collision_data_available=cached.get("collision_data_available"),
+            unavailable_arms=cached.get("unavailable_arms", []),
             todos=read_n100_todos(self.repo),
         )
 
     def refresh_n100_status(self):
         revision = self.revision_summary()
         current_sig = revision.get("model_signature")
+        current_fingerprint = revision.get("collision_fingerprint")
         checked_at = utc_now()
         if self.n100_probe is not None:
             try:
@@ -500,7 +529,7 @@ class CellRegistry:
             except Exception as exc:
                 payload = dict(model_signature=None, source="n100_live", checked_at=checked_at, error=str(exc))
             write_json(self.n100_status_path, payload)
-            return self.n100_status(current_sig)
+            return self.n100_status(current_sig, current_fingerprint)
 
         ssh_config = self.workspace / "setup/n100/ssh_config"
         runtime = Path(os.environ.get("UWA_MINIMAL_RUNTIME", ""))
@@ -517,7 +546,7 @@ class CellRegistry:
                 error=error,
             )
             write_json(self.n100_status_path, payload)
-            return self.n100_status(current_sig)
+            return self.n100_status(current_sig, current_fingerprint)
 
         remote_command = shlex.join(["bash", str(runtime / "protection.sh"), "status", "--mode", "hardware"])
         last_err = "Could not query N100 minimal protection status."
@@ -547,14 +576,22 @@ class CellRegistry:
                         if isinstance(candidate, str) and candidate.strip():
                             sig = candidate.strip()
                             break
+                detail = data.get("detail")
+                detail = detail if isinstance(detail, dict) else data
+                unavailable_arms = detail.get("unavailable_arms")
                 payload = dict(
                     model_signature=sig,
                     source=f"n100_ssh:{host_alias}",
                     checked_at=checked_at,
                     error=None if sig else (data.get("error") or "N100 protection did not report model_signature."),
+                    collision_data_available=detail.get("collision_data_available"),
+                    unavailable_arms=[arm for arm in unavailable_arms if isinstance(arm, str)]
+                    if isinstance(unavailable_arms, list) else [],
                 )
+                if sig and current_fingerprint:
+                    self._compare_n100_geometry(payload, cmd[:-1], runtime, sig)
                 write_json(self.n100_status_path, payload)
-                return self.n100_status(current_sig)
+                return self.n100_status(current_sig, current_fingerprint)
             stderr = proc.stderr.strip() or proc.stdout.strip()
             if stderr:
                 last_err = f"{host_alias}: {stderr.splitlines()[-1]}"
@@ -562,7 +599,22 @@ class CellRegistry:
         write_json(self.n100_status_path, dict(
             model_signature=None, source="n100_ssh", checked_at=checked_at, error=last_err,
         ))
-        return self.n100_status(current_sig)
+        return self.n100_status(current_sig, current_fingerprint)
+
+    @staticmethod
+    def _compare_n100_geometry(payload, ssh, runtime, reported_signature):
+        source = Path(cell_registry_geometry.__file__).read_text(encoding="utf-8")
+        remote = shlex.join(["python3", "-c", source,
+                             str(runtime / "prepared-protection/model-config.json"), reported_signature])
+        try:
+            proc = subprocess.run([*ssh, remote], text=True, capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+        fingerprint = proc.stdout.strip() if proc and proc.returncode == 0 else ""
+        if re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+            payload["collision_fingerprint"] = fingerprint
+        else:
+            payload["collision_comparison_error"] = "Could not verify the mounted N100 collision geometry."
 
     def _verification_path(self, asset_id):
         return self.verifications_dir / f"{safe_asset_filename(asset_id)}.json"
@@ -658,21 +710,26 @@ class CellRegistry:
 
             findings = []
             integrity_errors = []
-            files_map = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
             if not manifest_kind:
                 mesh_files = [p.name for p in sorted(directory.iterdir()) if p.is_file()]
                 findings.append(f"No asset.json manifest ({len(mesh_files)} file(s): {', '.join(mesh_files[:4])}).")
             else:
-                for rel_name, expected_sha in files_map.items():
-                    rel_path = Path(rel_name)
-                    if rel_path.is_absolute() or ".." in rel_path.parts:
-                        integrity_errors.append(f"Unsafe relative path in manifest: {rel_name}")
+                for field, base in (("files", directory), ("repo_files", self.repo)):
+                    files = manifest.get(field, {})
+                    if not isinstance(files, dict):
+                        integrity_errors.append(f"Invalid {field} map in {manifest_kind}.")
                         continue
-                    target = directory / rel_path
-                    if not target.is_file():
-                        integrity_errors.append(f"Missing file: {rel_name}")
-                    elif file_sha256(target) != expected_sha:
-                        integrity_errors.append(f"SHA-256 mismatch: {rel_name}")
+                    for rel_name, expected_sha in files.items():
+                        rel_path = Path(rel_name)
+                        target = (base / rel_path).resolve()
+                        if rel_path.is_absolute() or ".." in rel_path.parts or not target.is_relative_to(base):
+                            integrity_errors.append(f"Unsafe relative path in manifest: {rel_name}")
+                            continue
+                        try:
+                            if file_sha256(target) != expected_sha:
+                                integrity_errors.append(f"SHA-256 mismatch: {rel_name}")
+                        except OSError:
+                            integrity_errors.append(f"Unreadable file: {rel_name}")
                 findings.extend(integrity_errors)
 
             ref_pose = manifest.get("reference_pose") if isinstance(manifest.get("reference_pose"), dict) else None
@@ -692,7 +749,15 @@ class CellRegistry:
 
             in_urdf = f"assets/{asset_id}/" in urdf_text
             use_mode = manifest.get("use") or ("urdf_visual_mount" if in_urdf else "unclassified")
-            is_visual_only = str(use_mode).startswith("visual_only") or (in_urdf and not manifest_kind)
+            scope_note = manifest.get("scope_note")
+            known_use = (
+                bool(manifest.get("files") or manifest.get("repo_files"))
+                and isinstance(scope_note, str) and bool(scope_note)
+                and (str(use_mode).startswith("visual_only")
+                     or use_mode in {"cell_model_reference", "registered_tool"}
+                     or (use_mode == "urdf_visual_mount" and in_urdf))
+            )
+            is_visual_only = str(use_mode).startswith("visual_only")
             quality_status = (manifest.get("quality") or {}).get("status")
             verification = self.read_verification(asset_id)
             scaled_findings = []
@@ -713,8 +778,10 @@ class CellRegistry:
                 compat = "incompatible"
             elif scaled_findings:
                 compat = "compatible"
-            elif verified_current and not dim_findings:
+            elif (known_use or verified_current) and not dim_findings:
                 compat = "compatible"
+                if scope_note:
+                    findings.append(scope_note)
             elif dim_findings or not manifest_kind:
                 compat = "needs_check"
             elif is_visual_only and not verification:
@@ -784,7 +851,9 @@ class CellRegistry:
             if asset is None:
                 findings.append("No published Asset Library draft yet.")
             elif not asset.get("manipulation_approved"):
-                findings.append("Scan draft not yet qualified for cell manipulation.")
+                findings.append("Published photo or model draft. Physical manipulation qualification is pending.")
+                if summary := (data.get("coverage") or {}).get("summary"):
+                    findings.append(summary)
 
             verification = self.read_verification(asset_id)
             verified_current = bool(
@@ -797,7 +866,7 @@ class CellRegistry:
             elif asset is None or not photos:
                 compat = "needs_check"
             else:
-                compat = "needs_check"
+                compat = "draft"
                 if verification and verification.get("cell_revision_id") != revision["revision_id"]:
                     findings.append(
                         f"Previously checked for cell revision {verification.get('cell_revision_id')} "
@@ -828,6 +897,7 @@ class CellRegistry:
     def collect_programs(self, revision, jobs_by_phase=None):
         current_sig = revision.get("model_signature")
         checker_sig = revision.get("checker_identity")
+        catalog = TrajectoryCatalog(self.runs_dir / "trajectory-catalog")
         index_path = self.runs_dir / "trajectory-catalog/index.json"
         index = read_json(index_path)
         catalog_programs = index.get("programs") if isinstance(index, dict) else {}
@@ -842,8 +912,7 @@ class CellRegistry:
                 if not isinstance(records, list):
                     continue
                 total = len(records)
-                matching = 0
-                outdated = 0
+                same_model = 0
                 sigs = set()
                 checkers = set()
                 for record in records:
@@ -856,16 +925,20 @@ class CellRegistry:
                         sigs.add(msig[:12])
                     if isinstance(csig, str) and csig:
                         checkers.add(csig[:12])
-                    if current_sig and msig == current_sig and (not checker_sig or csig == checker_sig):
-                        matching += 1
-                    else:
-                        outdated += 1
+                    if current_sig and msig == current_sig:
+                        same_model += 1
+                matching = (len(catalog.candidates(prog_id, phase_name, model_signature=current_sig))
+                            if same_model else 0)
+                outdated = total - same_model
+                unverified = max(0, same_model - matching)
                 if total == 0:
                     compat = "empty"
-                elif matching == total:
+                elif not current_sig:
+                    compat = "needs_check"
+                elif unverified:
+                    compat = "partial" if matching else "needs_check"
+                elif matching:
                     compat = "compatible"
-                elif matching > 0:
-                    compat = "partial"
                 else:
                     compat = "outdated"
                 phase_id = f"{prog_id}:{phase_name}"
@@ -880,17 +953,45 @@ class CellRegistry:
                     total_entries=total,
                     matching_current=matching,
                     outdated_entries=outdated,
+                    unverified_entries=unverified,
                     signatures=sorted(sigs),
                     checkers=sorted(checkers),
                     compatibility=compat,
                     agent_job=(jobs_by_phase or {}).get(phase_id),
                 ))
         return dict(
+            published_references=self._published_references(current_sig),
             current_model_signature=current_sig,
             current_model_signature_short=short_hash(current_sig),
             current_checker_identity_short=short_hash(checker_sig),
             catalog_entries=entries,
         )
+
+    def _published_references(self, current_signature):
+        rows = []
+        if drawing := preferred_drawing_reference(workspace=self.workspace):
+            root, proof = drawing
+            hashes = proof.get("controller_files") or {}
+            try:
+                valid = bool(hashes) and all(
+                    Path(name).name == name
+                    and file_sha256(root / "hardware_0p1" / f"{name}.json") == digest
+                    for name, digest in hashes.items()
+                )
+            except OSError:
+                valid = False
+            matching = current_signature and proof.get("model_signature") == current_signature
+            rows.append(dict(name="Turn and draw held carton", href="/model-previews/carton",
+                             compatibility="compatible" if valid and matching else "needs_check",
+                             info=f"{len(hashes)} controller phases · {proof['total_duration_s']:.3f} s · "
+                                  "published offline drawing reference"))
+        if wood := checked_wood_plan(workspace=self.workspace):
+            _, metadata = wood
+            rows.append(dict(name="Wood frame assembly", href="/model-previews/wood-frame",
+                             compatibility="compatible",
+                             info=f"{metadata['phases']} phases · {metadata['duration_s']:.3f} s · "
+                                  "verified model plan"))
+        return rows
 
     def build_context_bundle(self, asset_id, *, program=False):
         revision = self.revision_summary()
@@ -918,7 +1019,7 @@ class CellRegistry:
             asset=asset,
             asset_details=extra,
             cell_revision=revision,
-            n100_status=self.n100_status(revision.get("model_signature")),
+            n100_status=self.n100_status(revision.get("model_signature"), revision.get("collision_fingerprint")),
             programs=self.collect_programs(revision),
             active_work_claims=active_work_claims(self.repo),
         )
@@ -953,7 +1054,7 @@ class CellRegistry:
             program=dict(row, name=f"{row['name']} · {row['phase']}", findings=findings),
             evidence=evidence,
             cell_revision=revision,
-            n100_status=self.n100_status(current_model),
+            n100_status=self.n100_status(current_model, revision.get("collision_fingerprint")),
             active_work_claims=active_work_claims(self.repo),
         )
 
@@ -971,7 +1072,7 @@ class CellRegistry:
         return dict(
             generated_at=utc_now(),
             revision=revision,
-            n100=self.n100_status(revision.get("model_signature")),
+            n100=self.n100_status(revision.get("model_signature"), revision.get("collision_fingerprint")),
             assets=assets,
             programs=self.collect_programs(revision, jobs_by_phase),
             jobs=jobs,

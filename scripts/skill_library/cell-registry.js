@@ -7,10 +7,11 @@ const dateFmt = new Intl.DateTimeFormat("en-AU", {
 const compatMeta = {
   compatible: { label: "Compatible", tone: "valid" },
   visual_only: { label: "Visual only", tone: "neutral" },
+  draft: { label: "Draft", tone: "warn" },
   needs_check: { label: "Needs check", tone: "warn" },
   incompatible: { label: "Incompatible", tone: "danger" },
   partial: { label: "Partial", tone: "warn" },
-  outdated: { label: "Outdated", tone: "danger" },
+  outdated: { label: "Recheck required", tone: "warn" },
   empty: { label: "No entries", tone: "neutral" },
 };
 
@@ -121,7 +122,7 @@ function renderRevisionPanel(view, data) {
   grid.append(
     card("Active profile", el("strong", "cell-kpi-val", rev.active_profile_id || "nominal"), rev.layout_file || ""),
     card("ROSmini model signature", hashChip(rev.model_signature_short, rev.model_signature), rev.model_signature_source || "not cached"),
-    card("Checker identity", hashChip(rev.checker_identity_short, rev.checker_identity), rev.right_table_mount_in_urdf ? "Right table mount in URDF" : "Standard URDF"),
+    card("Last catalog checker", hashChip(rev.checker_identity_short, rev.checker_identity), rev.right_table_mount_in_urdf ? "Right table mount in URDF" : "Standard URDF"),
     card("Git HEAD", hashChip(rev.head_short, rev.head_commit), rev.dirty_description_files?.length ? `${rev.dirty_description_files.length} uncommitted description file(s)` : "Description tree clean")
   );
   section.append(grid);
@@ -130,7 +131,9 @@ function renderRevisionPanel(view, data) {
   const n100Head = el("div", "cell-n100-head");
   const badgeMap = {
     match: { label: "N100 MATCH", tone: "valid" },
-    mismatch: { label: "N100 DIFFERS", tone: "danger" },
+    geometry_match: { label: "COLLISION GEOMETRY MATCHES", tone: "valid" },
+    mismatch: { label: "N100 MODEL DIFFERS", tone: "danger" },
+    snapshot: { label: "N100 ARCHIVED SNAPSHOT", tone: "neutral" },
     not_checked: { label: "N100 NOT CHECKED", tone: "warn" },
     error: { label: "N100 QUERY ERROR", tone: "danger" },
     known: { label: "N100 KNOWN", tone: "neutral" },
@@ -151,6 +154,19 @@ function renderRevisionPanel(view, data) {
   const note = el("p", "cell-n100-note", metaText);
   if (n100.error) note.setAttribute("role", "status");
   n100Box.append(note);
+  if (n100.state === "geometry_match") {
+    n100Box.append(el("p", "cell-n100-note",
+      "The joints, collision bodies, mesh contents and excluded pairs agree across both hosts. Runtime signatures are shown above."));
+  }
+  if (n100.collision_comparison_error) {
+    n100Box.append(el("p", "cell-n100-note", n100.collision_comparison_error));
+  }
+  if (n100.collision_data_available === false) {
+    const arms = (n100.unavailable_arms || []).map(arm => arm.replaceAll("_", " "));
+    const message = arms.length ? `Live collision data unavailable for ${arms.join(", ")}.` :
+      "Live collision data unavailable.";
+    n100Box.append(el("p", "feedback", message));
+  }
 
   if (n100.todos?.length) {
     const todoDetails = el("details", "cell-details");
@@ -212,6 +228,13 @@ function renderRevisionPanel(view, data) {
 
   section.append(timeline);
   return section;
+}
+
+function assetJobMeta(asset) {
+  if (asset.agent_job?.status === "failed" && asset.compatibility === "compatible") {
+    return { label: "Previous agent check failed", tone: "neutral" };
+  }
+  return jobMeta[asset.agent_job?.status];
 }
 
 function renderAssetsSection(view, data) {
@@ -299,7 +322,7 @@ function renderAssetsSection(view, data) {
 
     const tdAgent = el("td", "cell-col-agent");
     if (job) {
-      tdAgent.append(statusPill(jobMeta[job.status], job.status));
+      tdAgent.append(statusPill(assetJobMeta(asset), job.status));
       if (job.escalated) tdAgent.append(statusPill({ label: "Escalated", tone: "escalated" }));
       tdAgent.append(el("div", "cell-submeta", job.model_label || ""));
       if (job.git?.apply_commit_sha && !job.git?.reverted) {
@@ -311,7 +334,7 @@ function renderAssetsSection(view, data) {
         tdAgent.append(el("p", "cell-input-preview", job.needs_input_prompt));
       }
     } else {
-      tdAgent.append(el("span", "cell-muted", "Not checked yet"));
+      tdAgent.append(el("span", "cell-muted", "No agent check"));
     }
 
     const tdActions = el("td", "cell-col-actions");
@@ -407,9 +430,19 @@ function renderProgramsSection(view, data) {
   section.id = "cell-programs-section";
   section.append(
     el("h2", "", "Program & trajectory catalog compatibility"),
-    el("p", "", "Check saved trajectories against the active ROSmini model and checker. The agent reviews evidence and suggests offline updates.")
+    el("p", "", "References with matching ROSmini model and intact controller data are available for planning. The planner checks the checker version and the specific start before reusing a path.")
   );
   appendCheckError(section, view, "programs");
+  if (progData.published_references?.length) {
+    const published = el("ul", "cell-list");
+    for (const item of progData.published_references) {
+      const row = el("li", "");
+      row.append(link(item.href, "text-link", item.name), " ", statusPill(compatMeta[item.compatibility]),
+        el("div", "cell-submeta", item.info));
+      published.append(row);
+    }
+    section.append(el("h3", "", "Published offline plans"), published);
+  }
   if (!entries.length) {
     section.append(el("p", "cell-muted", "No saved trajectory catalog entries found yet."));
     return section;
@@ -418,7 +451,7 @@ function renderProgramsSection(view, data) {
   const table = el("table", "cell-table");
   const thead = el("thead");
   const trH = el("tr");
-  for (const col of ["Program · Phase", "Status", "Matching / Total", "Recorded model signatures", "Agent", "Actions"]) {
+  for (const col of ["Program · Phase", "Status", "Model-matched references", "Recorded model signatures", "Agent", "Actions"]) {
     trH.append(el("th", "", col));
   }
   thead.append(trH);
@@ -442,10 +475,17 @@ function renderProgramsSection(view, data) {
     }
     const actions = el("td", "cell-col-actions");
     actions.append(renderCheckActions(view, "programs", item));
+    const counts = el("td", "", `${item.matching_current} / ${item.total_entries}`);
+    if (item.outdated_entries) {
+      counts.append(el("div", "cell-submeta", `${item.outdated_entries} on other model versions`));
+    }
+    if (item.unverified_entries) {
+      counts.append(el("div", "cell-submeta", `${item.unverified_entries} with missing or changed files`));
+    }
     tr.append(
       renderProgramName(view, item),
       status,
-      el("td", "", `${item.matching_current} / ${item.total_entries} (${item.outdated_entries} older)`),
+      counts,
       el("td", "", (item.signatures || []).join(", ") || "—"),
       agent,
       actions

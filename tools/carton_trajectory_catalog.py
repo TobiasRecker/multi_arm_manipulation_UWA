@@ -222,7 +222,7 @@ class TrajectoryCatalog:
             return None
         return dict(reference, groups=groups)
 
-    def candidates(self, program, phase, *, statuses=None):
+    def candidates(self, program, phase, *, statuses=None, model_signature=None):
         """Return newest-first references whose source and controller data still verify."""
         if not self.index.is_file():
             return []
@@ -231,8 +231,13 @@ class TrajectoryCatalog:
             raise ValueError('Unknown trajectory catalogue evidence status')
         with self._locked(fcntl.LOCK_SH):
             references = self._read().get(program, {}).get(phase, ())
-            return [candidate for reference in references if reference.get('status') in statuses
-                    and (candidate := self._checked(reference)) is not None]
+            return [
+                candidate for reference in references
+                if reference.get('status') in statuses
+                and (model_signature is None
+                     or ((reference.get('context') or {}).get('clearance_scope') or {}).get('model') == model_signature)
+                and (candidate := self._checked(reference)) is not None
+            ]
 
     def record(self, program, phase, *, run_id, status, completed_at, groups, source,
                context=None, clearance_m=None, poses=()):
