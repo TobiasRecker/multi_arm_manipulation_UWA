@@ -5,6 +5,8 @@
 Der [Offline-Pilot für Werkstücktoleranzen](carton_tolerance_corridor.md)
 prüft Längen- und Griffvarianten auf derselben Referenzbahn und bindet
 einen lokalen Vierarmstart separat an.
+Der [Offline-Kartonwechsel](carton_workpiece_transfer.md) übernimmt dieselbe
+Zeichenaufgabe für ein anderes Karton-Asset aus dessen eigenem Greifplan.
 
 In **UWA Robot Power → Program library** nutzt **Turn and draw held carton**
 einen abgeschlossenen **Supported carton grasp** mit Wiegehub als Referenz.

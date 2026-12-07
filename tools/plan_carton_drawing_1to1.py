@@ -1275,33 +1275,49 @@ def _init_audit_worker(worker_cfg):
     _AUDIT_WORKER_CTX['teacher'] = w_teacher
 
 
-def _audit_phase_worker(task):
+def _audit_phase_result(teacher, task, keep_failures):
     pid, start, names, samples, face, stroke = task
-    return pid, audit_controller_samples(_AUDIT_WORKER_CTX['teacher'], pid, start, names, samples, face, stroke)
+    try:
+        return pid, audit_controller_samples(teacher, pid, start, names, samples, face, stroke)
+    except ValueError as error:
+        if keep_failures:
+            return pid, error
+        raise
 
 
-def _audit_phase_records(teacher, records_with_tasks, *, workers=None):
+def _audit_phase_worker(task, keep_failures=False):
+    return _audit_phase_result(_AUDIT_WORKER_CTX['teacher'], task, keep_failures)
+
+
+def _audit_phase_records(teacher, records_with_tasks, *, workers=None, failures=None):
     """Audit all prepared phase records inline or across a MoveIt/FCL worker pool."""
     if not records_with_tasks:
         return
+    by_id = {task[0]: record for record, task in records_with_tasks}
+    keep_failures = failures is not None
+
+    def apply_result(pid, result):
+        if isinstance(result, ValueError):
+            failures[pid] = result
+        else:
+            by_id[pid].update(result)
+
     worker_cfg = getattr(teacher, 'audit_worker_cfg', None)
     if workers is None:
         workers = getattr(teacher, 'audit_workers', 0)
     if workers <= 1 or worker_cfg is None or len(records_with_tasks) <= 1:
-        for record, task in records_with_tasks:
-            pid, start, names, samples, face, stroke = task
-            record.update(audit_controller_samples(teacher, pid, start, names, samples, face, stroke))
+        for _, task in records_with_tasks:
+            apply_result(*_audit_phase_result(teacher, task, keep_failures))
         return
 
-    by_id = {task[0]: record for record, task in records_with_tasks}
     # Longest processing time first (LPT): start largest sample phases first across cores.
     ordered_tasks = sorted((task for _, task in records_with_tasks), key=lambda t: len(t[3]), reverse=True)
     ctx = multiprocessing.get_context('spawn')
     max_workers = min(workers, len(ordered_tasks))
     with ProcessPoolExecutor(max_workers=max_workers, mp_context=ctx,
                              initializer=_init_audit_worker, initargs=(worker_cfg,)) as pool:
-        for pid, audit in pool.map(_audit_phase_worker, ordered_tasks):
-            by_id[pid].update(audit)
+        for pid, result in pool.map(_audit_phase_worker, ordered_tasks, itertools.repeat(keep_failures)):
+            apply_result(pid, result)
 
 
 def phase_controller_arrays(phase, names):
@@ -1339,14 +1355,15 @@ def drawing_mark(pid, dimensions):
     return face, None
 
 
-def checked_reference(reference, teacher):
+def checked_reference(reference, teacher, *, allow_workpiece_transfer=False):
     hw = reference / 'hardware_0p1'
     path = hw / 'proof.json'
     proof = json.loads(path.read_bytes())
     if (proof['success'] is not True or proof['executable'] is not False
             or proof['robot_commands_sent'] is not False or proof['model_signature'] != teacher.problem.signature
             or proof['worker_arm'] != WORKER or proof['pen_length_m'] != PEN_LENGTH_M
-            or not np.array_equal(proof['measured_carton']['dimensions_nominal_m'], teacher.dimensions)):
+            or (not allow_workpiece_transfer
+                and not np.array_equal(proof['measured_carton']['dimensions_nominal_m'], teacher.dimensions))):
         raise ValueError('Reference has incompatible model, tool or carton dimensions')
     ids = [row['id'] for row in proof['phases']]
     first = ids.index('approach_y_max')
@@ -1566,7 +1583,13 @@ def write_continuation_viewer(out, teacher, proof, model, *, records=None):
     )
 
 
-def plan_and_qualify(args):
+def plan_and_qualify(args, *, workpiece=None, model_hold=None, retarget_reference=None):
+    if (workpiece is None) != (model_hold is None):
+        raise ValueError('An offline workpiece and its modeled lift are required together')
+    if workpiece is not None:
+        from carton_workpiece_drawing import minimum_pattern_edge
+
+        pattern_edge = minimum_pattern_edge(workpiece)
     begun = time.monotonic()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -1602,20 +1625,25 @@ def plan_and_qualify(args):
     orig_env_urdf_path = out / 'model/env-moveit/orig_robot.urdf'
     orig_env_urdf_path.write_text(orig_env_urdf)
 
-    # Measured carton dimensions & thin-wall shell
-    dims_path = REPO / 'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json'
-    asset_dir = dims_path.parent
-    manifest = json.loads((asset_dir / 'asset.json').read_text())
-    measurement = json.loads(dims_path.read_bytes())
-    length = float(measurement['length_m'])
-    width_nom = float(sum(measurement['width_range_m']) / 2.0)
-    height_max = float(max(measurement['rim_height_range_m']))
-    dims_nom = np.array([length, width_nom, height_max], float)
-    outer = [length, float(max(measurement['width_range_m'])), height_max]
-    origin_offset = (0.0, (width_nom - outer[1]) / 2.0, 0.0)
-    shapes = carton_shapes(dict(mesh_file=asset_dir / manifest['visual_mesh'], manifest=manifest),
-                           out / 'carton-shapes', float(task_cfg['wall_thickness_m']),
-                           dimensions_m=outer, origin_offset_m=origin_offset)
+    if workpiece is None:
+        # Preserve the stock measured avocado model used in the deployed planner.
+        dims_path = REPO / 'uwa_cell_description/assets/carton_avocado_v1/physical_dimensions.json'
+        asset_dir = dims_path.parent
+        manifest = json.loads((asset_dir / 'asset.json').read_text())
+        measurement = json.loads(dims_path.read_bytes())
+        length = float(measurement['length_m'])
+        width_nom = float(sum(measurement['width_range_m']) / 2.0)
+        height_max = float(max(measurement['rim_height_range_m']))
+        dims_nom = np.array([length, width_nom, height_max], float)
+        outer = [length, float(max(measurement['width_range_m'])), height_max]
+        origin_offset = (0.0, (width_nom - outer[1]) / 2.0, 0.0)
+        shapes = carton_shapes(dict(mesh_file=asset_dir / manifest['visual_mesh'], manifest=manifest),
+                               out / 'carton-shapes', float(task_cfg['wall_thickness_m']),
+                               dimensions_m=outer, origin_offset_m=origin_offset)
+    else:
+        dims_nom = np.asarray(workpiece.dimensions_m, dtype=float)
+        outer = list(workpiece.collision_dimensions_m)
+        shapes = workpiece.shapes(out / 'carton-shapes')
 
     # Extract triangles from scaled collision shapes for viewer
     triangles = np.vstack([
@@ -1632,7 +1660,12 @@ def plan_and_qualify(args):
     repeat_from = getattr(args, 'repeat_from', None)
     if repeat_from is not None and not (getattr(args, 'keep_holding', False) and args.bind_held_run):
         raise ValueError('A repeat requires the original lift and a held-carton continuation.')
-    if getattr(args, 'bind_held_run', None):
+    if model_hold is not None:
+        from carton_workpiece_drawing import bound_model_start
+
+        start_table_q, nominal_jaws, T_table_center, offsets_table = bound_model_start(workpiece, model_hold, problem)
+        bound = dict(metadata=dict(kind='offline_grasp_lift', workpiece=workpiece.to_record(), grip=model_hold['grip']))
+    elif getattr(args, 'bind_held_run', None):
         bound = load_bound_held_run(
             args.bind_held_run, problem, snapshot_file=getattr(args, 'snapshot_file', None),
             repeat_from=repeat_from, dimensions=dims_nom, allow_repeat_replan=True,
@@ -1650,8 +1683,9 @@ def plan_and_qualify(args):
         )
         T_table_center = T_world_table_carton @ center_offset
 
-    offsets_table = (bound['grasp_offsets'] if repeat_from else
-                     {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS})
+    if model_hold is None:
+        offsets_table = (bound['grasp_offsets'] if repeat_from else
+                         {a: np.linalg.inv(T_table_center) @ problem.chains[a].forward(start_table_q) for a in HOLDERS})
 
     env_boxes = []
     frames0 = problem.spheres.geometry.fk.frames(start_table_q)
@@ -1760,7 +1794,28 @@ def plan_and_qualify(args):
     model.episode = _DummyEpisode()
 
     rejected_references = []
-    if keep_holding:
+    if keep_holding and model_hold is not None and retarget_reference is not None:
+        from carton_workpiece_drawing import retarget_reference as transfer
+
+        try:
+            records, continuation = transfer(workpiece, teacher, model, retarget_reference)
+        except (ValueError, KeyError, OSError) as error:
+            rejected_references.append(dict(reference=str(retarget_reference), reason=str(error)))
+            print(f'Workpiece transfer rejected: {error}', flush=True)
+        else:
+            proof = dict(schema_version=1, success=True, executable=False, robot_commands_sent=False,
+                         phase='FINITE_CONTROLLER_INTERPOLATION_AUDIT_PASSED',
+                         model_signature=hw_signature, worker_arm=WORKER, pen_model='pen_grasp_v1',
+                         pen_length_m=PEN_LENGTH_M, physical_tool_modes=['dry_run_empty_gripper'],
+                         measured_carton=dict(dimensions_nominal_m=dims_nom.tolist(), collision_outer_m=outer),
+                         task_obstacles=obstacles, bound_held_run=bound['metadata'],
+                         grasp_offsets=model_hold['grip']['grasp_offsets'], speed_percent=speed_percent, limits=limits,
+                         geometry_check_step_rad=.0025, wall_s=time.monotonic() - begun, continuation=continuation,
+                         checked_samples=sum(p['checked_samples'] for p in records), minimum_pattern_edge_m=pattern_edge)
+            continuation_proof(out, records, proof)
+            write_continuation_viewer(out, teacher, proof, model, records=records)
+            return
+    if keep_holding and model_hold is None:
         from carton_drawing_operation_route import choose_drawing_operation_route
         from published_motion import DRAWING_PROOF_SHA256, preferred_drawing_reference
 
@@ -1829,6 +1884,7 @@ def plan_and_qualify(args):
             continuation_proof(out, records, proof)
             write_continuation_viewer(out, teacher, proof, model, records=records)
             return
+    if keep_holding:
         print('Planning the full drawing sequence for the current grip', flush=True)
         lift_states, lift_poses = _plan_bound_lift(teacher, T_table_center, start_table_q)
         lifted_center, lifted_state = lift_poses[-1].copy(), dict(lift_states[-1])
@@ -1976,7 +2032,7 @@ def plan_and_qualify(args):
 
     _audit_phase_records(teacher, replan_audit_jobs)
     operation = None
-    if keep_holding:
+    if keep_holding and model_hold is None:
         hw_records, operation = choose_drawing_operation_route(
             teacher, hw_records, reference_only=reference_only, seed_reference=operation_seed,
         )
@@ -2022,13 +2078,16 @@ def plan_and_qualify(args):
         controller_files=hw_controller_files,
         bound_held_run=(bound['metadata'] if bound is not None else None),
         grasp_offsets={a: v.tolist() for a, v in teacher.offsets.items()},
-        continuation=dict(kind='optimized' if operation['selection'] == 'qualified_alternative' else 'replanned',
+        continuation=dict(kind='optimized' if operation and operation['selection'] == 'qualified_alternative' else 'replanned',
                           join='approach_y_max', rejected_references=rejected_references)
         if keep_holding else None,
         required_followup='Explicit Motion Review and current N100 state binding before any real execution',
     )
     if operation is not None:
         hw_proof['operation_planning'] = operation
+    if workpiece is not None:
+        hw_proof.update(checked_samples=sum(p['checked_samples'] for p in hw_records),
+                        minimum_pattern_edge_m=pattern_edge)
     write_json(hw_dir / 'proof.json', hw_proof)
 
     if keep_holding:

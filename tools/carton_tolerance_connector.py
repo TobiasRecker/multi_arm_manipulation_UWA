@@ -49,12 +49,12 @@ def _qualify(case, teacher, phase_id, states):
     return phase
 
 
-def plan_start_connector(case, teacher, start_q, entry_q):
+def plan_start_connector(case, teacher, start_q, entry_q, *, worker_route=None):
     """Bind an offline four-arm snapshot to the adapted at-rest entry.
 
     The connector first moves the holders together while the other arms hold
     position. The worker then takes a checked direct joint-space connector.
-    Configurations needing a different parked arm or worker route are rejected.
+    The caller can supply a planner for a worker route around obstructions.
     """
     teacher = copy.copy(teacher)
     teacher.speed_percent = case.proof['speed_percent']
@@ -91,5 +91,11 @@ def plan_start_connector(case, teacher, start_q, entry_q):
         phases.append(_qualify(case, teacher, 'connect_held_carton', states))
 
     if worker_moves:
-        phases.append(_qualify(case, teacher, 'connect_working_arm', [at_pose, entry_record]))
+        try:
+            phases.append(_qualify(case, teacher, 'connect_working_arm', [at_pose, entry_record]))
+        except ValueError:
+            if worker_route is None:
+                raise
+            route = worker_route(teacher, entry_pose, at_pose, entry_record)
+            phases.append(_qualify(case, teacher, 'connect_working_arm', route))
     return phases

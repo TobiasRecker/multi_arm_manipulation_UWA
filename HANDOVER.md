@@ -1,5 +1,22 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Offline-Kartonwechsel für Greifen und Zeichnen, 07.12.2026
+
+- Die Offline-Planung bindet Greifen, Hub und Zeichnen an dasselbe
+  Werkstückprofil. Die Übergabe enthält beide festen Griffe, Schließstellungen,
+  Kartonpose und Vierarmstellung am Hubende. Der alte Dreifachkarton erhält
+  eigene Kollisionskörper einschließlich beider Trennwände.
+- Der Zeichenplaner kann die archivierte Werkstückbahn an die Flächen und
+  Griffe des neuen Kartons anpassen. Der Dreifachkarton bestand Greifen und
+  Hub in 47,226 s Arm-Sollfahrzeit. Der modellierte Restspalt am Gegenpad
+  beim ersten Kontakt beträgt rund 0,21 mm. Die übertragene Zeichenfolge
+  bestand mit zwei Startanschlüssen, 26 Zeichenphasen und 13.716 Prüfpunkten
+  bei 396,493 s Sollzeit. Korrekturen in Karton-X halten in zwei Übergängen
+  den rechten hinteren Oberarm frei. Aus demselben Hubendzustand fand der
+  reguläre Präsentationsplaner unter 40 Varianten keine geprüfte
+  Präsentation der abgewandten Seite.
+  [Bedienung und Geltungsbereich](docs/carton_workpiece_transfer.md)
+
 ## Kartonpilot nach manueller Rückbewegung, 07.12.2026
 
 - Die bei Review `6ad480dd` fehlende Übernahme des inaktiven Gelenkreglers

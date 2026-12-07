@@ -1,0 +1,17 @@
+{
+  "asset_id": "carton_three_compartment_v1",
+  "version": 1,
+  "title": "Open three-compartment carton",
+  "use": "offline_workpiece_profile",
+  "quality": {"status": "image_based_estimate"},
+  "dimensions_m": [0.524, 0.102, 0.100],
+  "wall_thickness_m": 0.0025,
+  "divider_x_m": [0.172, 0.347],
+  "provenance": {
+    "date": "2026-11-12",
+    "source": "Rectangular fit to archived colour images of the open three-compartment carton",
+    "archive_entry": 375,
+    "dimension_source": "image_based_estimate",
+    "wall_thickness_measured": false
+  }
+}

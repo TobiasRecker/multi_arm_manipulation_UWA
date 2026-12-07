@@ -65,6 +65,10 @@ fordert deshalb eine Sichtprüfung an. [Webtest und Ergebnis](../../../setup/tas
 
 ### Gespeicherte Bahnen im Offline-Pilot
 
+Für einen anders geformten Karton bindet der
+[Offline-Kartonwechsel](carton_workpiece_transfer.md) dasselbe Asset an
+Greifen, Hub und anschließendes Zeichnen.
+
 **Run offline demo** sucht im Bahnkatalog nach passenden Controllergruppen.
 Der Laufstatus **Trajectory reuse** zeigt die Referenz und die Abschnitte der
 aktuellen Revision. **REUSED 1:1** kennzeichnet unveränderte Controllerdaten
