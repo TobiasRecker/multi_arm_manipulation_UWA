@@ -55,12 +55,25 @@ Der reale Lauf verwendet ein eigenes Trust- und Transporttempo in
 
 Standardmäßig verwendet der Pilot den vordersten Punkt eines geschlossenen
 Robotiq-Fingers aus dem Zellmodell und die Nominalecke des Karton-Assets.
+Bei abweichenden Halterschätzungen prüft der Planer die Mittelpose und beide
+aus den ursprünglichen Griffbeziehungen berechneten Einzelposen. Für obere
+Ecken prüft er zusätzlich einen seitlichen Versatz von 1 mm, der der zweiten
+Backe Platz lassen kann. Der räumliche Toleranzradius beträgt nominal 12 mm.
 Die Suche läuft axial entlang `left_rear_tool0 +Z`, der Zustellrichtung des
 Greifers. Für die Nominalvariante liegt der erwartete Kontakt nach 25 mm.
 Der geprüfte Korridor behandelt eine axiale Abweichung von ±3 mm. Der erste
 mögliche Kontakt liegt damit bei 22 mm, der letzte bei 28 mm. Der gesamte
 Suchweg ist höchstens 30 mm. Der Kraftanstieg lokalisiert den Kontakt entlang
 der Achse. Der Bericht enthält das Intervall im Welt- und Kartonrahmen.
+
+Das aktuelle Nominalrezept erprobt die Seitenwand 10 mm unter dem oberen
+Rand. Beide Fingerspitzen dürfen in einem Radius von 18 mm um den gewählten
+Wandpunkt Kontakt haben. Die übrigen Greiferteile bleiben in der
+Kollisionsprüfung. Die Zustellachse bleibt annähernd horizontal.
+Nach einem Lauf ohne Kraftkontakt kann das Rezept den angenommenen
+Wandpunkt entlang derselben Achse näher zur Zellenmitte versetzen. Für den
+Wiederholversuch beträgt die Korrektur 10 mm. Der Such- und Rückweg wird aus
+dem korrigierten Vorpunkt mit höchstens 30 mm Suchweg neu geprüft.
 
 Ein optionales genauer vermessenes Profil in
 `setup/skill_library/carton-closed-gripper-contact.json` wählt die bisherige
@@ -78,18 +91,19 @@ Messvariante. Die Koordinaten sind in Metern.
 Die [Messvariante](../config/carton_programs/carton-corners-contact-v1.json)
 verwendet eine vermessene linke Ecke und höchstens 3 mm Weg ab dem
 frühestmöglichen Kontakt. Ihre summierte Messunsicherheit muss unter
-1,5 mm liegen. Für beide Varianten beschreibt der 10-mm-Eckbereich den
-räumlichen Treffer. Die Zustellung besteht aus bis zu 60 Teilstrecken
+1,5 mm liegen. In der Messvariante gilt ein räumlicher Toleranzradius von
+10 mm. Die Zustellung besteht aus bis zu 60 Teilstrecken
 von höchstens 0,5 mm. Jeder mögliche Rückweg ist vorab geprüft.
 **Motion Review** bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.
 
 Am Vorpunkt werden die drei UR-Kraftsignale tariert. Die beiden rechten
 Arme bleiben während der Suche an ihrer geprüften Haltepose. Nach jedem
-Schritt erfasst der N100 ein endliches Kraftfenster. Der Arbeitsarm und
+Schritt erfasst der N100 ein endliches gemeinsames Kraftfenster ab dem
+ersten Paket des zuletzt verfügbaren Kraftdatenstroms. Der Arbeitsarm und
 die vorzeichenrichtig addierten Halterkräfte werden auf dieselbe Achse
 projiziert. Ab 4 N auf einem Kanal endet der Vorschub. Die Bestätigung
 braucht ein gleichgerichtet ausgewertetes Gegenkraftsignal aus dem
-anderen Kanal und einen möglichen Kontakt innerhalb der 10 mm.
+anderen Kanal und einen möglichen Kontakt im Toleranzradius der Variante.
 
 Die Versuchsausgabe enthält Ergebnis, Suchweg, räumliches Trefferintervall
 und den bestätigten Rückzug. Die Kraftspur legt Einzelwerte, Zeitstempel,
@@ -97,3 +111,14 @@ Kraftprojektionen und unvollständige Messfenster offen. Bei unklarem
 Kontakt oder erschöpftem Suchweg erfolgt der bereits geprüfte Rückweg
 aus passender Iststellung. Ein unbestätigter Controllerzustand beendet
 die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-am-real-gehaltenen-karton-antasten)
+
+## Vier zugewandte Ecken
+
+**Review four facing corners** plant die vier Ziele auf der Seite `y_max`
+aus der aktuellen Stellung. Die beiden rechten Arme versetzen den gehaltenen
+Karton gemeinsam um 50 mm nach hinten. Links hinten tastet die Seitenwand
+10 mm unter der oberen beziehungsweise über der unteren Kante an. Für
+jeden Kontakt tariert der N100 die Kräfte erneut. Die vorab geprüfte
+Sequenz enthält die Rückzüge nach jedem Kontakt und die gemeinsame
+Rückkehr zur Startstellung. Eine Motion Review zeigt die gesamte Folge.
+Die Library meldet das Kraftergebnis je Ziel.

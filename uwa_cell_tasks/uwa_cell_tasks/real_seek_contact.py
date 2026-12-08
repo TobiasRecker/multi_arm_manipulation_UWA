@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import math
 from numbers import Real
 from pathlib import Path
+from threading import Lock
 import time
 
 import numpy as np
@@ -77,24 +78,43 @@ class ProbeForceSession:
         time.sleep(self.profile.settle_s)
         start = time.monotonic()
         raw = {arm: [] for arm in self.arms}
+        first_receipt = {}
+        receipt_lock = Lock()
+        common_start = None
+        measured = {}
         errors = {}
+
+        def record(arm, row):
+            nonlocal common_start
+            raw[arm].append(row)
+            with receipt_lock:
+                first_receipt.setdefault(arm, row['received_monotonic_s'])
+                if common_start is None and len(first_receipt) == len(self.arms):
+                    common_start = max(first_receipt.values())
+
+        def window_start():
+            with receipt_lock:
+                return common_start
+
         try:
             with ThreadPoolExecutor(max_workers=len(self.arms)) as pool:
                 reads = {arm: pool.submit(sample_arm, self.hosts[arm], duration,
-                                          on_sample=raw[arm].append) for arm in self.arms}
+                                          on_sample=lambda row, arm=arm: record(arm, row),
+                                          window_start=window_start) for arm in self.arms}
                 for arm, read in reads.items():
                     try:
-                        read.result()
+                        measured[arm] = read.result()
                     except Exception as exc:
                         errors[arm] = str(exc)
         finally:
             if self.trace is not None:
                 self.trace(dict(event='force_window', label=label, arms=raw, errors=errors,
                                 started_monotonic_s=start, requested_device_window_s=duration,
+                                common_window_start_monotonic_s=common_start,
                                 axis_world_inward=self.axis_world.tolist()))
         if errors:
             raise RuntimeError('; '.join(arm + ': ' + error for arm, error in errors.items()))
-        return self._summarize(raw)
+        return self._summarize(measured)
 
     def _summarize(self, raw):
         # Local receipt times select contemporaneous static windows. Device time
@@ -219,7 +239,11 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
         entry = dict(event=event, monotonic_s=time.monotonic(), **details)
         report['trace'].append(entry)
         if trace is not None:
-            trace(entry)
+            try:
+                trace(entry)
+            except Exception as exc:
+                # A failing trace cannot interrupt the checked reverse.
+                report.setdefault('trace_error', str(exc))
 
     def failed(outcome, stage, error):
         report.update(outcome=outcome, stage=stage, error=str(error))
@@ -244,6 +268,9 @@ def run_checked_probe(steps, *, send, check_start, force, contact_position, trac
         except Exception as exc:
             return failed('start_mismatch', 'forward', exc)
         record('forward_dispatch', distance_m=step.distance_m)
+        if 'trace_error' in report:
+            report.update(outcome='measurement_unavailable', error=report['trace_error'])
+            break
         try:
             send(step.forward)
         except Exception as exc:

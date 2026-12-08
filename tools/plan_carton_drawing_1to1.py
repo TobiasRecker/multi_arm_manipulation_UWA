@@ -953,7 +953,7 @@ def interpolated_samples(times, values):
 
 
 def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke=None, *,
-                             knots=None, envelope=None, audit=True):
+                             knots=None, envelope=None, audit=True, allow_retime=False):
     all_names_24 = [j for a in ROBOT_IDS for j in joint_names(a)]
     limits = drawing_limits(teacher.speed_percent)
     envelope_hw = envelope or drawing_envelope(teacher.problem, list(ROBOT_IDS), teacher.speed_percent)
@@ -965,7 +965,7 @@ def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke
     rows[0] = [prev_state[j] for j in all_names_24]
     if knots is None:
         knots = np.linspace(0.0, 1.0, len(rows))
-    times, values, _, _ = controller_spline(rows, knots, hw_limits, pid)
+    times, values, _, _ = controller_spline(rows, knots, hw_limits, pid, allow_retime=allow_retime)
     # A fixed joint stays exactly fixed in the dispatched spline, even if
     # interpolation of a short connector gives it numerical derivatives.
     fixed = np.all(np.asarray(rows) == rows[0], axis=0)

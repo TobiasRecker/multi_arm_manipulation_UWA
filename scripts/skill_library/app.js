@@ -346,12 +346,12 @@ function workflow(program) {
   return section;
 }
 
-function startButton(program, mode, label, style) {
+function startButton(program, mode, label, style, options) {
   const button = element("button", `button ${style}`, label);
   button.type = "button";
   button.dataset.mode = mode;
   button.disabled = !confirmedCartonStart(program, mode) && !program[`${mode}_available`];
-  button.addEventListener("click", () => start(program, mode));
+  button.addEventListener("click", () => start(program, mode, options));
   return button;
 }
 
@@ -618,7 +618,7 @@ function actions(program) {
       section.append(label);
     }
     if (corners) {
-      section.append(element("p", "", "Plan corners checks all eight targets. Review first corner prepares a review of one real contact and its return path in UWA Robot Power."));
+      section.append(element("p", "", "Review four facing corners includes a 50 mm rearward carton shift by the two holding arms and a return to the starting pose."));
       if (program.contact_geometry === "nominal") {
         section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));
       }
@@ -729,7 +729,8 @@ function actions(program) {
     if (program.demo_available) buttons.append(startButton(program, "demo", "Run recorded drawing demo", "secondary"));
   } else if (corners) {
     buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
-      startButton(program, "live", "Review first corner", "primary"));
+      startButton(program, "live", "Review first corner", "secondary"),
+      startButton(program, "live", "Review four facing corners", "primary", { facing_shift_mm: 50 }));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
     if (program.live_available) buttons.append(startButton(program, "live", syncPilotLabel(program, "live"), "primary"));
@@ -830,19 +831,22 @@ function summarizeResult(result, mode) {
     ["Wrist check", result.wrist],
   ];
   if (Array.isArray(result.corner_ids)) {
-    if (mode !== "live") rows.push(["Corner order", result.corner_ids.join(" → ")]);
-    rows.push(["First corner", result.first_corner]);
-    rows.push([mode === "live" ? "First-corner path" : "Eight-corner path",
+    const facing = mode === "live" && result.corner_ids.length === 4;
+    if (mode !== "live" || facing) rows.push(["Corner order", result.corner_ids.join(" → ")]);
+    if (!facing) rows.push(["First corner", result.first_corner]);
+    rows.push([facing ? "Facing-side path" : mode === "live" ? "First-corner path" : "Eight-corner path",
       result.qualified === true ? "OFFLINE QUALIFIED" : "INCOMPLETE"]);
     rows.push(["Blocker", result.blocked_reason]);
     if (Number.isFinite(result.duration_s)) rows.push(["Nominal motion", `${result.duration_s.toFixed(1)} s`]);
-    if (typeof result.outcome === "string") {
-      rows.push(["First contact", {
-        contact_found: "CONFIRMED",
-        contact_inconclusive: "INCONCLUSIVE",
-        travel_exhausted: "SEARCH COMPLETED WITHOUT CONTACT",
-        measurement_unavailable: "MEASUREMENT UNAVAILABLE",
-      }[result.outcome] || result.outcome.replaceAll("_", " ").toUpperCase()]);
+    const outcomes = {
+      contact_found: "CONFIRMED",
+      contact_inconclusive: "INCONCLUSIVE",
+      travel_exhausted: "SEARCH COMPLETED WITHOUT CONTACT",
+      measurement_unavailable: "MEASUREMENT UNAVAILABLE",
+    };
+    if (typeof result.outcome === "string") rows.push(["First contact", outcomes[result.outcome] || result.outcome]);
+    for (const [corner, outcome] of Object.entries(result.contacts || {})) {
+      rows.push([corner, outcomes[outcome] || outcome]);
     }
   }
   if (typeof result.sync_qualified === "boolean") {
@@ -1490,7 +1494,7 @@ async function poll() {
   if (state.run?.state === "running" || state.syncRun?.state === "running") state.timer = setTimeout(poll, 1250);
 }
 
-async function start(program, mode) {
+async function start(program, mode, cornerOptions) {
   const heldStart = confirmedCartonStart(program, mode);
   const cornerStart = program.kind === "carton_corner_contact" && mode !== "demo";
   const synchronizedPilot = program.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode);
@@ -1524,6 +1528,7 @@ async function start(program, mode) {
             throw new Error("Confirm that the left-rear gripper is closed and empty.");
           }
           payload.options.worker_gripper_closed = true;
+          Object.assign(payload.options, cornerOptions);
         }
       } else {
         payload.options = {};

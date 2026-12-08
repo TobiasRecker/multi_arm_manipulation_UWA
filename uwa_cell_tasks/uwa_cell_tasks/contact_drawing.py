@@ -20,7 +20,7 @@ from .scene import apply_object
 from .workpiece_paths import point_segment_distance
 
 
-def controller_spline(rows, knots, limits, phase_id):
+def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False):
     """Joint limits and timing of the actual shared-controller interpolant."""
     law = plan_segment(dict(kind='CARTESIAN_LINE' if len(rows)>2 else 'JOINT',
         knots=knots.tolist(),positions=rows,check={}),
@@ -53,7 +53,7 @@ def controller_spline(rows, knots, limits, phase_id):
     # Correct only the controller polynomial's measured excess, using
     # one time factor for all 18 axes. No lower velocity cap is used.
     if controller_scale > 1.:
-        if controller_scale > 1.01:
+        if controller_scale > 1.01 and not allow_retime:
             raise ValueError(f'{phase_id}: controller interpolation cannot preserve reviewed timing')
         times *= controller_scale
         duration *= controller_scale

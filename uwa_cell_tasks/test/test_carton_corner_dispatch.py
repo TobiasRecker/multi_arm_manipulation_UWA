@@ -84,6 +84,62 @@ def test_only_exact_single_probe_and_reverses_are_reviewed(monkeypatch):
         execution.validated_pilot(plan, model)
 
 
+def test_facing_review_covers_four_distinct_targets_and_returns(monkeypatch):
+    plan, model = pilot(monkeypatch)
+    approach, probe, retreat = plan['sequence']
+    corner_ids = [f'x_{x}_y_max_z_{z}' for x in ('max', 'min') for z in ('max', 'min')]
+    plan.update(end=plan['start'], corner_ids=corner_ids, sequence=[])
+    for corner in corner_ids:
+        plan['sequence'].extend((approach, dict(probe, corner_id=corner), retreat))
+
+    legs, after, groups, _, _ = execution.validated_sequence(plan, model, 4)
+    assert [entry['corner_id'] for _, entry in legs] == corner_ids
+    assert after == [retreat['group']]
+    assert len(groups) == 16
+
+    plan['sequence'][-2]['corner_id'] = corner_ids[0]
+    with pytest.raises(ValueError, match='cover all four corners'):
+        execution.validated_sequence(plan, model, 4)
+
+
+def test_facing_shift_is_accepted_by_the_live_library_request():
+    options = dict(held_carton_confirmed=True, left_grippers_empty=True, worker_gripper_closed=True,
+                   facing_shift_mm=50)
+    library.validate_request(options, mode='live')
+    library.validate_request(None, mode='plan')
+    with pytest.raises(ValueError, match='rearward carton shift'):
+        library.validate_request(dict(options, facing_shift_mm=-50), mode='live')
+
+
+@pytest.mark.parametrize(('target', 'object_status', 'busy', 'closed'), [
+    (255, 3, False, True),
+    (255, 2, False, False),
+    (230, 3, False, False),
+    (255, 3, True, False),
+])
+def test_nominal_probe_uses_the_gripper_completion_state(monkeypatch, target, object_status, busy, closed):
+    registers = dict(ACT=1, STA=3, FLT=0, POS=239, PRE=target, OBJ=object_status)
+    monkeypatch.setattr(execution, 'read_register_status', lambda *_: dict(registers=registers, busy=busy))
+    profile = dict(geometry_source='nominal')
+    if closed:
+        assert execution.worker_gripper(None, profile) == registers
+    else:
+        with pytest.raises(ValueError, match='fully closed without the carton'):
+            execution.worker_gripper(None, profile)
+
+
+def test_side_wall_radius_requires_a_nominal_two_finger_contact():
+    pads = [f'{execution.WORKER}_robotiq_85_{side}_finger_tip_link' for side in ('left', 'right')]
+    plan = dict(corner_tolerance_m=.012, side_contact_radius_m=.018,
+                tool_profile=dict(geometry_source='nominal', contact_links=pads),
+                sequence=[dict(kind='probe', side_contact_below_m=.010)])
+    assert execution.corner_tolerance_mm(plan) == pytest.approx(18.)
+    with pytest.raises(ValueError, match='two-finger side contact'):
+        execution.corner_tolerance_mm(dict(plan, sequence=[dict(kind='probe')]))
+    with pytest.raises(ValueError, match='two-finger side contact'):
+        execution.corner_tolerance_mm(dict(plan, side_contact_radius_m=.0185))
+
+
 @pytest.mark.parametrize('changed', ['reverse', 'unqualified', 'clearance'])
 def test_corner_execution_rejects_changed_branch_or_preview_only(monkeypatch, changed):
     plan, model = pilot(monkeypatch)
@@ -187,6 +243,19 @@ def test_corner_possible_dispatch_invalidates_previous_grasp(tmp_path):
     assert latest_cell_run(tmp_path)[0] == grasp
     (corner / 'motion-may-have-run').touch()
     assert latest_cell_run(tmp_path)[0] == corner
+
+
+def test_corner_catalog_allows_nominal_live_without_measured_profile(tmp_path, monkeypatch):
+    """Anti-regression: no invented measured-profile requirement for the nominal pilot."""
+    source, repeat = (tmp_path / name for name in ('a' * 32, 'b' * 32))
+    monkeypatch.setattr(library, 'TOOL_PROFILE', tmp_path / 'missing-profile.json')
+    monkeypatch.setattr(library, 'held_drawing_reference', lambda _: (repeat, source, {}))
+    entry = library.catalog(tmp_path, live=True)
+    assert entry['plan_available'] is True
+    assert entry['live_available'] is True
+    assert entry['live_blocker'] is None
+    assert entry['contact_geometry'] == 'nominal'
+    assert entry['grasp_run'] == source.name and entry['held_drawing_run'] == repeat.name
 
 
 def test_archive_proof_survives_interrupted_extra_search(tmp_path, monkeypatch):

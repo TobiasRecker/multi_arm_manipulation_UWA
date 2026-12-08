@@ -127,6 +127,17 @@ Verbindliche Nutzervorgaben aus der Bereinigung vom 07.12.2026 (in der Zelle bef
   modellierten Kontakt sind für diese Variante zugelassen. Die Schritte
   bis 0,5 mm und die Kraftauswertung bleiben. Die Plattenreferenz kann bei
   Bedarf als eigener Kontaktversuch vorbereitet werden.
+- Nutzerentscheidung 08.12.2026 (Nominal-Erstkontakt & Program Library, löst
+  ältere Mess-/10-mm-Pflichten im Nominalmodus ab): Der geschlossene
+  Nominal-Greifer ohne `carton-closed-gripper-contact.json` ist der Standard
+  (`live_available: true`, `contact_geometry: nominal`). Wegen der
+  `27 × 31 mm` Robotiq-Fingerbreite gilt `12 mm` Nominal-Toleranz
+  (`carton-corners-nominal-contact-v1.json`) mit Suchweg strikt über `latest`
+  (`28,5 mm > 28,0 mm`). Halter-FK-Streuung innerhalb `MEASURED_GRIP_LIMITS`
+  wird konservativ über Mittelpose + beide Einzelposen (`stationary_poses`)
+  geprüft. Keine Stützbox- oder `support_bounds`-Pflicht im Live-Standard; ein
+  exakter `model_identity`-Layout-Abgleich gegen einen unveränderten N100
+  bleibt zulässig.
 
 ## Objektbezogene Mehrarm-Bahnplanung, Nutzerauftrag 03.12.2026
 

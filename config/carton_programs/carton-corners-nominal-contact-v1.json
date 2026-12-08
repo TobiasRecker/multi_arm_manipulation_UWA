@@ -7,6 +7,9 @@
     "x_max_y_min_z_min", "x_min_y_min_z_min", "x_min_y_min_z_max", "x_max_y_min_z_max"
   ],
   "corner_tolerance_m": 0.012,
+  "side_contact_below_m": 0.010,
+  "side_contact_radius_m": 0.018,
+  "side_wall_recess_m": 0.010,
   "probe": {
     "clearance_m": 0.022,
     "maximum_travel_m": 0.03,

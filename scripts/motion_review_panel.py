@@ -411,7 +411,9 @@ class ReviewPanel(QtWidgets.QWidget):
         arms = ', '.join(arm.replace('_', ' ').capitalize() for arm in item['arms'])
         corner = item['task'] == CORNER_TASK
         if corner:
-            clock = f"  ·  {item['duration_s']:.1f} s nominal · One corner"
+            count = item.get('corner_count', 1)
+            target_count = 'One corner' if count == 1 else f'{count} corners'
+            clock = f"  ·  {item['duration_s']:.1f} s nominal · {target_count}"
         else:
             clock = f"  ·  {item['duration_s']:.1f} s" if item['stage'] == 'motion' else '  ·  Held in place'
         cap = speed_text(item['speed_percent'], item['task'])

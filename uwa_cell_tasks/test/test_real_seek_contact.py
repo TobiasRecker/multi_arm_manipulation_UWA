@@ -29,13 +29,15 @@ def test_three_signed_tared_wrenches(monkeypatch, forces, decision):
     rotations['right_front'] = [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]]
     bias = (8., -2., 10.)
 
-    def read(arm, duration, *, on_sample):
+    def read(arm, duration, *, on_sample, window_start):
         index = ARMS.index(arm)
         value = bias[index] + (0. if duration == 1. else forces[index])
-        for row in sample(value, noise=.1):
+        rows = sample(value, noise=.1)
+        for row in rows:
             if arm == 'right_front':
                 row['wrench_base'][:2] = [12., -row['wrench_base'][0]]
             on_sample(row)
+        return rows
 
     monkeypatch.setattr(probe, 'sample_arm', read)
     events = []
@@ -53,7 +55,7 @@ def test_three_signed_tared_wrenches(monkeypatch, forces, decision):
 
 @pytest.mark.parametrize('problem', ['changed_settings', 'stale', 'partial', 'misaligned'])
 def test_force_failure_preserves_raw_window(monkeypatch, problem):
-    def read(arm, duration, *, on_sample):
+    def read(arm, duration, *, on_sample, window_start):
         rows = sample(0.)
         if duration != 1. and arm == 'right_rear':
             if problem == 'changed_settings':
@@ -67,6 +69,7 @@ def test_force_failure_preserves_raw_window(monkeypatch, problem):
                 rows = sample(0., receipt=200.)
         for row in rows:
             on_sample(row)
+        return rows
 
     monkeypatch.setattr(probe, 'sample_arm', read)
     events = []
@@ -150,6 +153,21 @@ def test_exhausting_travel_has_no_hit_and_retracts_all_steps():
     assert result['outcome'] == 'travel_exhausted'
     assert result['retracted']
     assert execution.motions == [(0, 1), (1, 2), (2, 3), (3, 2), (2, 1), (1, 0)]
+
+
+def test_hit_trace_failure_cannot_interrupt_the_reviewed_reverse():
+    execution = MeasuredProbe(['continue', 'contact'])
+
+    def trace(entry):
+        if entry['event'] == 'hit_geometry':
+            raise TypeError('contact payload could not be written')
+
+    result = probe.run_checked_probe(execution.steps, send=execution.send, check_start=execution.check_start,
+                                     force=execution, contact_position=execution.contact_position, trace=trace)
+    assert result['outcome'] == 'contact_found'
+    assert result['trace_error'] == 'contact payload could not be written'
+    assert result['retracted']
+    assert execution.motions == [(0, 1), (1, 2), (2, 1), (1, 0)]
 
 
 def test_approved_30_mm_travel_retracts_all_sixty_checked_steps():

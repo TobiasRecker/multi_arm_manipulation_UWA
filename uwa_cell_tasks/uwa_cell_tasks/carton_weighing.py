@@ -15,7 +15,7 @@ FIELDS = ('timestamp,actual_q,actual_qd,actual_TCP_pose,actual_TCP_force,'
 TYPES = b'DOUBLE,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,DOUBLE,VECTOR3D'
 
 
-def sample_arm(host, seconds=2., *, on_sample=None):
+def sample_arm(host, seconds=2., *, on_sample=None, window_start=None):
     if not math.isfinite(seconds) or not .1 <= seconds <= 10:
         raise ValueError('Finite weighing window must be between .1 and 10 seconds')
     from uwa_cell_control.capture_rtde import OutputReader
@@ -31,6 +31,7 @@ def sample_arm(host, seconds=2., *, on_sample=None):
         if reader.request(83) != b'\x01':
             raise ValueError('RTDE output stream rejected')
         rows = []
+        previous_device_time = None
         deadline = time.monotonic() + seconds + 4.
         while time.monotonic() < deadline:
             kind, payload = reader.receive()
@@ -41,14 +42,20 @@ def sample_arm(host, seconds=2., *, on_sample=None):
             values = struct.unpack('>35d', payload[1:])
             if not all(math.isfinite(x) for x in values):
                 raise ValueError('Nonfinite weighing frame')
-            if rows and values[0] <= rows[-1]['device_time_s']:
+            if previous_device_time is not None and values[0] <= previous_device_time:
                 raise ValueError('Weighing device time did not advance')
-            rows.append(dict(device_time_s=values[0], received_monotonic_s=time.monotonic(),
+            previous_device_time = values[0]
+            row = dict(device_time_s=values[0], received_monotonic_s=time.monotonic(),
                 q=list(values[1:7]), qd=list(values[7:13]), tcp_pose=list(values[13:19]),
                 wrench_base=list(values[19:25]), tcp_offset=list(values[25:31]),
-                payload_kg=values[31], payload_cog=list(values[32:35])))
+                payload_kg=values[31], payload_cog=list(values[32:35]))
             if on_sample is not None:
-                on_sample(rows[-1])
+                on_sample(row)
+            if window_start is not None:
+                cutoff = window_start()
+                if cutoff is None or row['received_monotonic_s'] < cutoff:
+                    continue
+            rows.append(row)
             if len(rows) >= 3 and rows[-1]['device_time_s']-rows[0]['device_time_s'] >= seconds:
                 return rows
         raise TimeoutError('Weighing measurement window incomplete')

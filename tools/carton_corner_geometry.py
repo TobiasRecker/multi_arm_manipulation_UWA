@@ -64,6 +64,16 @@ def read_recipe(path, *, physical=False, nominal=False):
             raise ValueError('The reviewed nominal corner tolerance is 10 to 12 mm')
     elif tolerance != .01:
         raise ValueError('The reviewed corner tolerance is 10 mm')
+    side_drop = recipe.get('side_contact_below_m')
+    if side_drop is not None and (not nominal or type(side_drop) not in (float, int) or not 0 < side_drop < .03):
+        raise ValueError('A side contact drop must target the upper wall in the nominal pilot')
+    side_radius = recipe.get('side_contact_radius_m')
+    if side_radius is not None and (side_drop is None or type(side_radius) not in (float, int)
+                                    or not tolerance <= side_radius <= .018):
+        raise ValueError('The two-finger side contact radius must be at most 18 mm')
+    recess = recipe.get('side_wall_recess_m')
+    if recess is not None and (side_drop is None or type(recess) not in (float, int) or not 0 < recess <= .010):
+        raise ValueError('The nominal side-wall correction must be at most 10 mm')
     return recipe
 
 
@@ -217,10 +227,10 @@ def holder_grip_center(problem, start, offsets, holders):
     except ValueError:
         from carton_sync_geometry import fit_pilot_grip
 
-        center, offsets, grip_error = fit_pilot_grip(problem, start, offsets)
         measured = tuple(problem.chains[arm].forward(start) @ np.linalg.inv(offsets[arm])
                          for arm in holders)
-        return center, offsets, (center, *measured), grip_error
+        center, bound_offsets, grip_error = fit_pilot_grip(problem, start, offsets)
+        return center, bound_offsets, (center, *measured), grip_error
     return center, offsets, (), None
 
 
@@ -371,6 +381,25 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                            tool=tool, tool_cloud=tool_cloud, identity=identity, binding=binding, bound=bound,
                            shell_boxes=shell_boxes, stationary_poses=stationary_poses, support_bounds=support_bounds,
                            tip_clouds=tip_clouds)
+
+
+def apply_side_wall_recess(scene, recess):
+    """Rebind the held model to an updated nominal location of its y_max wall."""
+    delta = -recess * scene.center[:3, 1]
+    center = scene.center.copy()
+    center[:3, 3] += delta
+    alternatives = []
+    for original in scene.stationary_poses[1:]:
+        shifted = original.copy()
+        shifted[:3, 3] += delta
+        alternatives.append(shifted)
+    scene.stationary_poses = (center, *alternatives)
+    scene.center = center
+    scene.teacher.initial = center
+    for arm in drawing.HOLDERS:
+        scene.teacher.offsets[arm] = np.linalg.solve(center, scene.teacher.problem.chains[arm].forward(scene.start))
+    scene.binding.update(nominal_side_wall_recess_m=recess,
+                         T_world_held_corner=(center @ scene.teacher.inv_center).tolist())
 
 
 def approach_directions(signs):

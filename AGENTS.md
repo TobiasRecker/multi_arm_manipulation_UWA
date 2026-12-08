@@ -63,6 +63,12 @@
   One-Shot-Sperren, Quellhash-Vergleiche nach Upload, Codex-Review-Wartepflicht,
   Work-Area-/Testreihen-Gates oder separate Trust-Ausnahme für den regulären
   Programmstart.
+- **Pragmatische Diagnose & Nominalbetrieb (08.12.2026).** Nominalmodus ohne
+  Messdatei (`carton-closed-gripper-contact.json`) nutzbar halten;
+  Bedienerbestätigungen zum Kartonhalt gelten statt Stützbox- oder
+  `support_bounds`-Workarounds. Bei `0` Planer-Lösungen erst eigene Vorfilter,
+  Toleranzen, Schleifenreihenfolge/Budget und Werkzeugbreite an allen Zielen
+  prüfen. Nach Library-Edits auf Server-Neustart hinweisen.
 - **Abweichungen und Diagnose.** Start-/Gelenkvergleich auf beteiligte Arme begrenzen.
   Richtwerte sind 0,01 rad Startkorridor, 1–2 s Zustandsfrische beim Startvergleich, 10
   mm / 0,02 rad Handgelenk-FK, `1e-4` Monotonie-Slack und `ACT=1/STA=3/FLT=0/POS` am

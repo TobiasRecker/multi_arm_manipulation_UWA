@@ -186,11 +186,12 @@ def cancel_submitted_goals(client, pending, segment, timeout_s):
                                    and future.result().goals_canceling]
 
 
-def follow_loaded(client, group, segment, observation=None):
+def follow_loaded(client, group, segment, observation=None, *, verify_start=True):
     """Coordinate ordinary provisional Action acceptance before the scheduled start."""
     trajectories = group["trajectories"]
     client.activate(trajectories)
-    check_start(client, group["start"], trajectories)
+    if verify_start:
+        check_start(client, group["start"], trajectories)
     goals = {arm: build_goal(value) for arm, value in trajectories.items()}
     for arm in goals:
         client.wait(client.actions[arm].server_is_ready, timeout=3.)

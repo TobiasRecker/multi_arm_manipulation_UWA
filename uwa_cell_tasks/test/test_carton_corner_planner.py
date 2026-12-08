@@ -114,8 +114,8 @@ def test_layout_fallback_only_accepts_an_exact_identity_match(monkeypatch, tmp_p
     assert calls == [None, (tmp_path / 'model2' / 'n100-matched-layout.yaml')]
 
 
-@pytest.mark.parametrize('disagreement', [0., .00288])
-def test_holder_grip_center_falls_back_only_outside_the_fixed_grip_bound(monkeypatch, disagreement):
+@pytest.mark.parametrize('disagreement', [0., .00288, .005])
+def test_holder_grip_center_keeps_the_two_estimates_before_rebinding(disagreement):
     from carton_corner_geometry import holder_grip_center
 
     holders = planning.drawing.HOLDERS
@@ -131,32 +131,13 @@ def test_holder_grip_center_falls_back_only_outside_the_fixed_grip_bound(monkeyp
             pose[0, 3] = self.shift
             return pose
 
-    problem = SimpleNamespace(chains={arm: Chain(0.) for arm in holders})
-
-    def strict(problem, state, offsets, limits=None):
-        if disagreement:
-            raise ValueError(f'The current holders disagree ({disagreement * 1000:.2f} mm, 0.08°)')
-        pose = np.eye(4)
-        return pose
-
-    monkeypatch.setattr(planning.drawing, 'measured_repeat_pose', strict)
-    import carton_sync_geometry
-
-    def fake_fit(problem, state, offsets):
-        problem.chains[holders[1]] = Chain(disagreement)
-        center = np.eye(4)
-        center[0, 3] = disagreement / 2
-        return center, offsets, dict(translation_m=disagreement, rotation_rad=.0014)
-
-    monkeypatch.setattr(carton_sync_geometry, 'fit_pilot_grip', fake_fit)
-
+    problem = SimpleNamespace(chains={holders[0]: Chain(0.), holders[1]: Chain(disagreement)})
     center, new_offsets, poses, error = holder_grip_center(problem, start, offsets, holders)
     if disagreement:
-        assert error['translation_m'] == disagreement
-        # Mean plus both individual right-holder estimates.
-        assert len(poses) == 1 + len(holders)
-        np.testing.assert_allclose(poses[0][0, 3], disagreement / 2)
-        assert max(poses[i][0, 3] for i in range(1, len(poses))) > 0
+        assert error['translation_m'] == pytest.approx(disagreement)
+        np.testing.assert_allclose([pose[0, 3] for pose in poses], [disagreement / 2, 0., disagreement])
+        for arm in holders:
+            np.testing.assert_allclose(center @ new_offsets[arm], problem.chains[arm].forward(start))
     else:
         assert error is None and poses == ()
 
@@ -169,6 +150,25 @@ def test_nominal_roll_order_is_coarse_to_fine():
     assert len(order) == len(set(order)) == 24
     # The z-axis approach must be reachable before any inset or 15-deg step.
     assert order[0] == 0
+
+
+def test_side_wall_recess_moves_the_model_and_preserves_both_holder_estimates():
+    from carton_corner_geometry import apply_side_wall_recess
+
+    mean, first, second = (np.eye(4) for _ in range(3))
+    first[0, 3], second[0, 3] = -.002, .002
+    holders = planning.drawing.HOLDERS
+    chain = SimpleNamespace(forward=lambda state: np.eye(4))
+    teacher = SimpleNamespace(problem=SimpleNamespace(chains=dict.fromkeys(holders, chain)),
+                              offsets={}, inv_center=np.eye(4))
+    scene = SimpleNamespace(center=mean, stationary_poses=(mean, first, second),
+                            teacher=teacher, binding={}, start={})
+    apply_side_wall_recess(scene, .010)
+    np.testing.assert_allclose([pose[:3, 3] for pose in scene.stationary_poses],
+                               [[0., -.010, 0.], [-.002, -.010, 0.], [.002, -.010, 0.]])
+    for arm in holders:
+        np.testing.assert_allclose(scene.center @ teacher.offsets[arm], np.eye(4))
+    assert scene.binding['nominal_side_wall_recess_m'] == .010
 
 
 def test_nominal_travel_grid_includes_the_latest_contact_position():
@@ -223,7 +223,7 @@ def test_check_only_applies_the_support_envelope_when_it_is_installed():
     problem = SimpleNamespace(chains={holder: SimpleNamespace(forward=lambda state: np.eye(4))}, spheres={})
     planner.teacher = SimpleNamespace(problem=problem, offsets={holder: np.eye(4)},
                                       full_check=lambda pose, state: True)
-    planner.scene = SimpleNamespace(stationary_poses=(np.eye(4), np.eye(4)), support_bounds=None)
+    planner.scene = SimpleNamespace(center=np.eye(4), stationary_poses=(np.eye(4), np.eye(4)), support_bounds=None)
     planner.worker_chain = SimpleNamespace(forward=lambda state: np.eye(4))
     planner.tool_point = np.zeros(3)
     planner.object_pose = lambda state: np.eye(4)

@@ -2,6 +2,7 @@
 """Plan and compare bounded contact searches with one three-arm held-carton task."""
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
 from itertools import product
 import math
@@ -20,7 +21,7 @@ from carton_corner_viewer import write_viewer
 from carton_corner_operation_route import improve_corner_prefix, load_qualified_reference, preview_groups
 from carton_pen_operations import resolve_pen_operation
 from carton_corner_geometry import (
-    CORNERS, HERE, PHYSICAL_LINKS, approach_directions, approach_rotation, build_scene, clip_contact_cloud,
+    CORNERS, HERE, PHYSICAL_LINKS, apply_side_wall_recess, approach_directions, approach_rotation, build_scene, clip_contact_cloud,
     first_surface, hull_box_vertices,
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
 )
@@ -90,17 +91,21 @@ class HeldPath(list):
 
 
 class CornerPlanner:
-    def __init__(self, scene, recipe, recipe_sha256=None):
+    def __init__(self, scene, recipe, recipe_sha256=None, *, facing_shift_m=None):
         self.scene = scene
         self.binding = dict(recipe_sha256=recipe_sha256, reference_sha256=scene.reference_sha256,
                             model_identity=scene.identity, speed_percent=scene.teacher.speed_percent,
                             tool_profile=scene.tool)
         self.teacher = scene.teacher
         self.probe = recipe['probe']
-        self.tolerance = recipe['corner_tolerance_m']
+        self.tolerance = (recipe.get('side_contact_radius_m', recipe['corner_tolerance_m'])
+                          if scene.tool.get('contact_links') else recipe['corner_tolerance_m'])
         self.tool_point = np.asarray(scene.tool['tool0_point_m'])
         self.physical = scene.tool['kind'] == 'closed_gripper'
         self.nominal = scene.tool.get('geometry_source') == 'nominal'
+        self.side_contact_drop = recipe.get('side_contact_below_m')
+        self.side_wall_recess = recipe.get('side_wall_recess_m')
+        self.facing_shift_m = facing_shift_m
         self.entry_distance = .015 if self.nominal else .025
         if self.nominal:
             faces = ConvexHull(scene.tool_cloud).simplices
@@ -119,6 +124,7 @@ class CornerPlanner:
         self.inverse_grasp = np.linalg.inv(self.teacher.offsets[drawing.HOLDERS[0]])
         self.bounds = np.asarray([self.teacher.collision.bounds[name] for name in WORKER_NAMES])
         self.audit_samples = self.ik_calls = 0
+        self.nominal_search_diagnostics = {}
         self.contact_link = scene.tool.get('contact_link')
         holder = drawing.HOLDERS[0]
         reference_inverse = np.linalg.inv(scene.proof['grasp_offsets'][holder])
@@ -194,6 +200,10 @@ class CornerPlanner:
 
     def check(self, state, approach=None, *, intersect_allowed=False):
         pose = self.object_pose(state)
+        alternatives = ()
+        if len(self.scene.stationary_poses) > 1:
+            relative = pose @ np.linalg.inv(self.scene.center)
+            alternatives = tuple(relative @ variant for variant in self.scene.stationary_poses[1:])
         bound = None
         if approach is not None:
             fk = self.worker_chain.forward(state)
@@ -209,6 +219,11 @@ class CornerPlanner:
                                                    local_rotation @ (point - approach.pose[:3, 3]),
                                                    approach.corner, local_rotation @ approach.outward,
                                                    approach.uncertainty)
+                for alternative in alternatives:
+                    local_rotation = alternative[:3, :3].T
+                    bound = max(bound, self.nominal_contact_bound(
+                        local_rotation @ fk[:3, :3], local_rotation @ (point - alternative[:3, 3]),
+                        approach.corner, local_rotation @ approach.outward, 0.))
             elif self.physical and intersect_allowed:
                 cloud = self.scene.tool_cloud @ fk[:3, :3].T + fk[:3, 3]
                 cloud = (cloud - approach.pose[:3, 3]) @ approach.pose[:3, :3]
@@ -216,14 +231,13 @@ class CornerPlanner:
                 if radius is not None:
                     bound = max(bound, radius + approach.uncertainty)
             if intersect_allowed and bound > self.tolerance:
-                raise ValueError('Possible contact is outside the 10 mm corner region')
+                raise ValueError(f'Possible contact is outside the {1000 * self.tolerance:g} mm corner region')
         self._allow_tip(intersect_allowed)
         try:
             if not self.teacher.full_check(pose, state):
                 raise ValueError('Collision with cell or held carton')
             if self.scene.stationary_poses:
-                if any(not self.teacher.full_check(alternative, state)
-                       for alternative in self.scene.stationary_poses[1:]):
+                if any(not self.teacher.full_check(alternative, state) for alternative in alternatives):
                     raise ValueError('Collision with a holder-based carton pose')
                 if self.scene.support_bounds is not None:
                     centers, _ = self.teacher.problem.spheres.planning_world(state)
@@ -302,7 +316,8 @@ class CornerPlanner:
               axial_endpoints=None):
         start, end = states[0], states[-1]
         record, _ = drawing.qualify_controller_phase(
-            self.teacher, name, states, start, envelope=self.scene.envelope, audit=False)
+            self.teacher, name, states, start, envelope=self.scene.envelope, audit=False,
+            allow_retime=search)
         # A uniform scale preserves the entire interpolant. The 5 mm/s check is
         # at the selected physical feature instead of the generic flange TCP.
         if search:
@@ -341,6 +356,7 @@ class CornerPlanner:
 
     def approach_candidates(self, corner_id, pose, held, current, *, budget, pen_operation=None):
         signs = CORNERS[corner_id]
+        side_contact = self.side_contact_drop is not None
         corner = signs * self.teacher.dimensions / 2
         uncertainty = 0.
         if self.physical:
@@ -363,9 +379,16 @@ class CornerPlanner:
             for index, other, angle in product(range(3), range(3), np.deg2rad((15, 30))):
                 if index != other:
                     directions.append(np.cos(angle) * axes[index] + np.sin(angle) * axes[other])
+        if side_contact:
+            directions = [direction for direction in directions if abs(direction[2]) < 1e-12]
+        if self.side_wall_recess is not None:
+            directions = [direction for direction in directions if direction[1] > .99]
         directions.sort(key=lambda direction: -direction @ toward_worker)
         guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
         checked, candidates, counts = 0, [], {}
+        if self.nominal:
+            counts_by_stage = self.nominal_search_diagnostics.setdefault(corner_id, Counter())
+            counts_by_stage['searches'] += 1
         if pen_operation is None:
             rolls = nominal_roll_order() if self.nominal else (0., np.pi / 2, np.pi, -np.pi / 2)
             local_rolls = [(Rotation.from_rotvec([0., 0., roll]).as_matrix(), None) for roll in rolls]
@@ -379,6 +402,12 @@ class CornerPlanner:
         def hits_for(direction):
             direction_key = tuple(direction)
             if direction_key not in surfaces:
+                if side_contact:
+                    surfaces[direction_key] = self.side_contact_surfaces(corner, direction, signs)
+                    counts_by_stage['directions_tested'] += 1
+                    if not surfaces[direction_key]:
+                        counts_by_stage['no_surface'] += 1
+                    return surfaces[direction_key]
                 hit = self.corner_surface(corner, direction, signs)
                 hits = [] if hit is None else [hit]
                 if self.nominal:
@@ -391,6 +420,10 @@ class CornerPlanner:
                         if new is not None and all(np.linalg.norm(new - old) > .0001 for old in hits):
                             hits.append(new)
                 surfaces[direction_key] = hits
+                if self.nominal:
+                    counts_by_stage['directions_tested'] += 1
+                    if not hits:
+                        counts_by_stage['no_surface'] += 1
             return surfaces[direction_key]
 
         def targets():
@@ -399,10 +432,16 @@ class CornerPlanner:
                     for surface in hits_for(direction):
                         yield direction, roll, surface
                 return
-            # Coarse-to-fine: every direction first offers only its primary
-            # corner hit at the coarse rolls, so an inset surface or a 15-deg
-            # step can never exhaust the IK budget before the main axes and
-            # their 15/30-deg tilts have been tried.
+            # A millimetre of outward offset at the top rim can clear the
+            # second jaw while the selected fingertip still covers the rim.
+            # Check both offsets at the four coarse rolls before fine IK work.
+            if signs[2] > 0 and not side_contact:
+                above = np.array([0., 0., 1.])
+                for roll, surface, axis in product(rolls[:4], hits_for(above)[:1], range(2)):
+                    shifted = surface + .001 * signs[axis] * np.eye(3)[axis]
+                    yield above, (Rotation.from_rotvec([0., 0., roll]).as_matrix(), None), shifted
+            # Offer the primary surface in each direction before insets and
+            # retain the coarse-to-fine wrist-roll ordering.
             for roll in rolls:
                 local = (Rotation.from_rotvec([0., 0., roll]).as_matrix(), None)
                 for direction in directions:
@@ -417,6 +456,7 @@ class CornerPlanner:
 
         for direction, (relative_rotation, roll_value), surface in targets():
             direction_key = tuple(direction)
+            target_point = surface if side_contact else corner
             if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
                 continue
             if self.physical and not self.nominal and np.linalg.norm(surface - corner) > .006:
@@ -431,8 +471,9 @@ class CornerPlanner:
                 increment = self.probe['maximum_step_m']
                 travels = [travel for travel in nominal_travel_grid(travels[0], latest, increment)
                            if self.nominal_contact_bound(nominal_rotation, surface + direction * (pre_distance - travel),
-                                                         corner, direction, uncertainty) <= self.tolerance]
+                                                         target_point, direction, uncertainty) <= self.tolerance]
                 if not travels:
+                    counts_by_stage['contact_bound'] += 1
                     continue
             outward = pose[:3, :3] @ direction
             surface_world = pose[:3, :3] @ surface + pose[:3, 3]
@@ -443,8 +484,13 @@ class CornerPlanner:
             near_target = point_for_tool(rotation, pre, self.tool_point)
             for guess in guesses:
                 if checked >= budget:
+                    if self.nominal:
+                        counts_by_stage['ik_budget_reached'] += 1
                     return sorted(candidates, key=lambda item: item.estimate)
                 checked += 1
+                if self.nominal:
+                    counts_by_stage['ik_seeds'] += 1
+                stage = 'clear_ik'
                 try:
                     try:
                         clear = self.worker_ik(clear_target, held, guess, local=False)
@@ -452,6 +498,8 @@ class CornerPlanner:
                         q = drawing.solve_near(self.teacher.problem, drawing.WORKER, held, clear_target, guess)
                         clear = dict(held, **dict(zip(WORKER_NAMES, q)))
                 except ValueError:
+                    if self.nominal:
+                        counts_by_stage[stage] += 1
                     continue
                 positions = self.worker_positions(clear)
                 options = [positions] if pen_operation is None else drawing.expand_periodic_branches(
@@ -461,29 +509,58 @@ class CornerPlanner:
                         continue
                     clear = dict(held, **dict(zip(WORKER_NAMES, q)))
                     try:
+                        stage = 'clear_collision'
                         self.check(clear)
+                        stage = 'near_ik'
                         near = self.worker_ik(near_target, clear)
+                        stage = 'near_collision'
                         self.check(near)
                         estimate = np.max(np.abs(q - self.worker_positions(current)))
-                        candidate = Approach(pose, corner, outward, rotation, pre, clear, near,
+                        candidate = Approach(pose, target_point, outward, rotation, pre, clear, near,
                                              uncertainty, float(estimate), roll_value)
                         for travel in travels:
                             end = point_for_tool(rotation, pre - travel * outward, self.tool_point)
                             try:
-                                self.check(self.worker_ik(end, near), candidate, intersect_allowed=True)
-                            except ValueError:
+                                stage = 'deep_ik'
+                                deep = self.worker_ik(end, near)
+                                stage = 'deep_collision_or_contact_bound'
+                                self.check(deep, candidate, intersect_allowed=True)
+                                if self.nominal and self.teacher.full_check(pose, deep):
+                                    counts_by_stage['nominal_tip_misses'] += 1
+                                    continue
+                            except ValueError as error:
+                                if self.nominal:
+                                    counts_by_stage[stage] += 1
+                                    counts_by_stage[f'{stage}: {error}'] += 1
                                 continue
                             candidate.travel_m = float(travel)
                             break
                         if candidate.travel_m is None:
                             continue
                         candidates.append(candidate)
+                        if self.nominal:
+                            counts_by_stage['candidates'] += 1
                         counts[direction_key] = counts.get(direction_key, 0) + 1
                     except ValueError:
+                        if self.nominal:
+                            counts_by_stage[stage] += 1
                         continue
                 if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
                     break
         return sorted(candidates, key=lambda item: item.estimate)
+
+    def side_contact_surfaces(self, corner, direction, signs):
+        """Sample solid wall beside the corner at the requested height."""
+        hits = []
+        for inset in (.006, .012, .020, .030, .045):
+            point = corner.copy()
+            point[2] -= signs[2] * self.side_contact_drop
+            tangent = int(np.argmin(np.abs(direction[:2])))
+            point[tangent] -= inset * signs[tangent]
+            hit = first_surface(self.teacher.triangles, point, direction)
+            if hit is not None:
+                hits.append(hit)
+        return hits
 
     def corner_surface(self, corner, direction, signs):
         surface = first_surface(self.teacher.triangles, corner, direction)
@@ -665,6 +742,11 @@ class CornerPlanner:
                      first_possible_contact_m=clearance)
         if self.nominal:
             probe['last_possible_contact_m'] = clearance + 2 * approach.uncertainty
+        if self.side_contact_drop is not None:
+            offset_key = 'side_contact_below_m' if CORNERS[corner_id][2] > 0 else 'side_contact_above_m'
+            probe[offset_key] = self.side_contact_drop
+        if self.side_wall_recess is not None:
+            probe['side_wall_recess_m'] = self.side_wall_recess
         if approach.roll_rad is not None:
             probe['tool_roll_rad'] = approach.roll_rad
         return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
@@ -687,6 +769,8 @@ class CornerPlanner:
 
     def poses(self, mode, corner_id, state):
         pose = self.object_pose(state)
+        if self.facing_shift_m is not None:
+            return [_offset_pose(self.scene.center, np.array([0., self.facing_shift_m, 0.]))]
         if self.scene.stationary_poses:
             return [pose]
         if mode == 'archived_turn':
@@ -825,6 +909,9 @@ class CornerPlanner:
                     resumed_virtual_checkpoint=prefix is not None)
         proof['minimum_neighbor_gap_m'] = min(
             (group['qualification']['minimum_neighbor_gap_m'] for group in preview_groups(sequence)), default=None)
+        if self.nominal:
+            proof['approach_diagnostics'] = {corner: dict(self.nominal_search_diagnostics.get(corner, {}))
+                                             for corner in order}
         return proof, sequence
 
 
@@ -846,7 +933,8 @@ def main():
     parser.add_argument('--recipe', type=Path, help='Use the default recipe for the selected tool unless overridden')
     parser.add_argument('--reference', type=Path, default=DEFAULT_REFERENCE)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--scope', choices=('all', 'first'), default='all')
+    parser.add_argument('--scope', choices=('all', 'first', 'facing'), default='all')
+    parser.add_argument('--facing-shift-mm', type=float, default=0., help='Translate the held carton rearward once')
     parser.add_argument('--mode', choices=('both', 'archived_turn', 'pose_search'), default='both')
     parser.add_argument('--bind-held-run', type=Path)
     parser.add_argument('--snapshot-file', type=Path)
@@ -855,7 +943,7 @@ def main():
     tool_options.add_argument('--tool-profile', type=Path)
     tool_options.add_argument('--nominal-gripper', action='store_true',
                               help='Preview a first contact using the closed CAD gripper and nominal corners.')
-    parser.add_argument('--nominal-finger', choices=('left', 'right', 'both'), default='right')
+    parser.add_argument('--nominal-finger', choices=('left', 'right', 'both'))
     parser.add_argument('--layout', type=Path)
     parser.add_argument('--supported-preview', action='store_true',
                         help='Plan a model-only upper corner with stationary holders and supports underneath.')
@@ -872,33 +960,45 @@ def main():
         parser.error('Supply the qualified route and its SHA-256 together')
     if args.qualified_route and (args.scope != 'all' or args.bind_held_run or args.snapshot_file or args.tool_profile):
         parser.error('A qualified route replay requires the archived virtual eight-corner case')
-    if args.nominal_gripper and args.scope != 'first':
-        parser.error('The nominal-gripper pilot requires --scope first.')
+    if args.nominal_gripper and args.scope == 'all':
+        parser.error('The nominal-gripper pilot requires --scope first or facing.')
+    if args.scope == 'facing' and not args.nominal_gripper:
+        parser.error('The facing side uses the nominal closed-gripper geometry.')
+    if args.facing_shift_mm and (args.scope != 'facing' or not 0 < args.facing_shift_mm <= 100):
+        parser.error('A facing shift must be a rearward translation of at most 100 mm.')
     if args.supported_preview and not (args.nominal_gripper and args.bind_held_run and args.repeat_from):
         parser.error('The supported preview requires a nominal first-corner plan with a measured repeated grip.')
-    tool = (dict(kind='closed_gripper', geometry_source='nominal', contact_link=PHYSICAL_LINKS[args.nominal_finger == 'right'])
-            if args.nominal_gripper else read_tool(args.tool_profile))
-    if args.nominal_gripper and args.nominal_finger == 'both':
-        tool['contact_links'] = list(PHYSICAL_LINKS)
-    physical = tool['kind'] == 'closed_gripper'
+    physical = args.nominal_gripper or args.tool_profile is not None
     if args.recipe is None:
         args.recipe = DEFAULT_NOMINAL_RECIPE if args.nominal_gripper else (
             DEFAULT_PHYSICAL_RECIPE if physical else DEFAULT_RECIPE)
     recipe = read_recipe(args.recipe, physical=physical, nominal=args.nominal_gripper)
+    if args.nominal_gripper:
+        finger = args.nominal_finger or ('both' if recipe.get('side_contact_radius_m') else 'right')
+        tool = dict(kind='closed_gripper', geometry_source='nominal', contact_link=PHYSICAL_LINKS[finger == 'right'])
+        if finger == 'both':
+            tool['contact_links'] = list(PHYSICAL_LINKS)
+    else:
+        tool = read_tool(args.tool_profile)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     scene = build_scene(out, args.reference, tool, args.speed_percent, lift=args.bind_held_run,
                         snapshot=args.snapshot_file, repeat=args.repeat_from,
                         layout_path=args.layout, supported_preview=args.supported_preview)
-    planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe))
-    order = recipe['corner_order'] if args.scope == 'all' else recipe['corner_order'][:1]
+    if recess := recipe.get('side_wall_recess_m'):
+        apply_side_wall_recess(scene, recess)
+    planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe),
+                            facing_shift_m=args.facing_shift_mm / 1000 if args.scope == 'facing' else None)
+    order = recipe['corner_order'] if args.scope == 'all' else recipe['corner_order'][:4 if args.scope == 'facing' else 1]
+    if args.scope == 'facing':
+        order = [order[index] for index in (1, 3, 2, 0)]
     modes = ('archived_turn', 'pose_search') if args.mode == 'both' else (args.mode,)
-    if args.scope == 'first' and args.mode == 'both':
+    if args.scope != 'all' and args.mode == 'both':
         modes = ('pose_search',)
     orders = [order]
     if args.scope == 'first' and tool['kind'] == 'closed_gripper':
         orders = [[corner] for corner in recipe['corner_order'][:4] if corner in tool['corners']]
-        if args.supported_preview:
+        if args.supported_preview or recipe.get('side_contact_below_m') is not None:
             orders = [item for item in orders if item[0].endswith('z_max')]
         if not orders:
             raise ValueError('The physical profile needs at least one left-side corner')
@@ -969,7 +1069,7 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
     qualified = [(proof, seq) for proof, seq in results if proof['complete']]
     winner, sequence = min(qualified, key=lambda result: result[0]['nominal_duration_s']) if qualified else max(
         results, key=lambda result: len(result[0]['corner_ids']))
-    executable = bool(qualified and not args.supported_preview and args.scope == 'first' and args.bind_held_run
+    executable = bool(qualified and not args.supported_preview and args.scope in ('first', 'facing') and args.bind_held_run
                       and args.snapshot_file and tool['kind'] == 'closed_gripper')
     groups = list(preview_groups(sequence))
     object_preview = [dict(phase=g['phase'], start=planner.object_pose(g['start']).tolist(),
@@ -997,6 +1097,8 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
                              carton=preview_carton, duration_s=winner['nominal_duration_s'], carton_poses=object_preview))
     if 'operation_planning' in winner:
         plan['operation_planning'] = winner['operation_planning']
+    if planner.tolerance != recipe['corner_tolerance_m']:
+        plan['side_contact_radius_m'] = planner.tolerance
     write_artifact(out / 'benchmark.json', dict(
         schema_version=1, recipe_sha256=plan['recipe_sha256'], reference_sha256=scene.reference_sha256,
         bounds=scene.limits, corner_order=winner['requested_order'], selected=winner['mode'],

@@ -89,7 +89,8 @@ def test_invalid_window_rejected_before_opening_socket(seconds):
     with pytest.raises(ValueError):sample_arm('must-not-connect',seconds)
 
 
-def test_sampler_negotiates_output_only_and_decodes_full_recipe(monkeypatch):
+@pytest.mark.parametrize('delayed_start', [False, True])
+def test_sampler_negotiates_output_only_and_decodes_full_recipe(monkeypatch, delayed_start):
     import struct
     from uwa_cell_control.capture_rtde import OutputReader
     from uwa_cell_tasks import carton_weighing as module
@@ -103,13 +104,19 @@ def test_sampler_negotiates_output_only_and_decodes_full_recipe(monkeypatch):
     def request(self,kind,payload=b''):
         calls.append((kind,payload))
         return bytes([7])+module.TYPES if kind==79 else b'\x01'
-    frames=iter((85,bytes([7])+struct.pack('>35d',t,*range(1,35))) for t in (0.,.05,.1))
+    frames=iter((85,bytes([7])+struct.pack('>35d',t,*range(1,35))) for t in (0.,.05,.1,.15,.2,.25))
     monkeypatch.setattr(OutputReader,'request',request)
     monkeypatch.setattr(OutputReader,'receive',lambda self:next(frames))
-    rows=module.sample_arm('fake',.1)
+    ticks=iter(index * .025 for index in range(20))
+    monkeypatch.setattr(module.time,'monotonic',lambda:next(ticks))
+    received=[]
+    cutoff=(lambda: received[2]['received_monotonic_s'] if len(received)>=3 else None) if delayed_start else None
+    rows=module.sample_arm('fake',.1,on_sample=received.append,window_start=cutoff)
     assert [kind for kind,_ in calls]==[86,79,83]
     assert calls[1][1][8:].decode()==module.FIELDS
     assert len(rows)==3 and rows[0]['wrench_base']==list(range(19,25))
     assert rows[0]['tcp_offset']==list(range(25,31))
     assert rows[0]['payload_kg']==31 and rows[0]['payload_cog']==[32,33,34]
+    assert rows[0]['device_time_s']==(.1 if delayed_start else 0.)
+    assert len(received)==(5 if delayed_start else 3)
     assert sock.closed

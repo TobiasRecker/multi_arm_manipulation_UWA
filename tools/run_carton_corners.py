@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan eight held-carton corners or request review of a single real probe."""
+"""Plan eight held-carton corners or review real contact on the facing side."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +27,12 @@ def validate_request(options, mode='plan'):
     if mode == 'live' or (isinstance(options, dict) and closed in options):
         if mode == 'live' and (not isinstance(options, dict) or options.get(closed) is not True):
             raise ValueError('Close the empty left-rear gripper for the real contact.')
-    held = {key: value for key, value in options.items() if key != closed} if isinstance(options, dict) else options
+    if isinstance(options, dict) and 'facing_shift_mm' in options:
+        shift = options['facing_shift_mm']
+        if mode != 'live' or type(shift) not in (int, float) or not 0 <= shift <= 100:
+            raise ValueError('A live facing-side test accepts a rearward carton shift of 0 to 100 mm.')
+    held = ({key: value for key, value in options.items() if key not in (closed, 'facing_shift_mm')}
+            if isinstance(options, dict) else options)
     validate_held_request(held, mode=mode)
 
 
@@ -44,7 +49,7 @@ def catalog(runs, live):
     live_blocker = plan_blocker
     return dict(id=PROGRAM, kind=TASK, title=TITLE, object='Held avocado carton',
                 arms=['Right front', 'Right rear', 'Left rear'],
-                description='Plan all eight corner contacts. Review a single contact with the closed, empty left-rear gripper.',
+                description='Plan all eight corner contacts. Review one contact or all four facing contacts.',
                 plan_available=bool(live), live_available=not live_blocker,
                 plan_blocker=plan_blocker, live_blocker=live_blocker,
                 contact_geometry='measured' if TOOL_PROFILE.is_file() else 'nominal',
@@ -53,8 +58,8 @@ def catalog(runs, live):
                 stages=[
                     dict(id='snapshot', title='Bind the held carton', description='Match the confirmed grip and four arm positions.'),
                     dict(id='planning', title='Plan the corner paths', description='Check the transfers, bounded contact paths and retreats.'),
-                    dict(id='contact_review', title='Review the first corner', description='Inspect the current carton photo and the checked search and retreat paths.'),
-                    dict(id='contact', title='Probe one corner', description='The two right arms hold while left rear checks force after each step.'),
+                    dict(id='contact_review', title='Review the contact paths', description='Inspect the current carton photo and the checked search and retreat paths.'),
+                    dict(id='contact', title='Probe the selected corners', description='Left rear checks force after each step while both right arms hold.'),
                 ])
 
 
@@ -112,7 +117,7 @@ exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json
             stream.flush()
             if line.startswith('WAITING_FOR_CONTACT_REVIEW '):
                 result['review_id'] = line.split()[-1]
-                progress.update('contact_review', 'Review the single corner and its checked search and retreat.', result=result)
+                progress.update('contact_review', 'Review the checked contact paths and retreats.', result=result)
             elif line.startswith('REVIEW_ACCEPTED_CONTACT '):
                 marker.touch()
                 progress.update('contact', 'Motion Review approved.', result=result)
@@ -134,6 +139,8 @@ exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json
         result['artifacts']['corner_trace'] = 'execution/contact-trace.jsonl'
     if 'probe' in execution:
         result['outcome'] = execution['probe']['outcome']
+    if 'probes' in execution:
+        result['contacts'] = {probe['corner_id']: probe['outcome'] for probe in execution['probes']}
     result['remote_run'] = remote
     if code or execution.get('success') is not True:
         raise RuntimeError(execution.get('error') or 'The contact attempt did not complete. Inspect its result and Safety log.')
@@ -142,11 +149,13 @@ exec /usr/bin/python3 "$2/execute_carton_corner_contact.py" --plan "$2/plan.json
 
 def run(args, progress, result):
     out = progress.output
+    facing_shift_mm = None
     plan_args = ['--reference', REFERENCE, '--output', out / 'corners']
     if args.mode != 'demo':
         progress.update('snapshot', 'Binding the confirmed held carton.')
         options = load_json(args.request) if args.request else None
         validate_request(options, args.mode)
+        facing_shift_mm = (options or {}).get('facing_shift_mm')
         if selected_runtime() is None:
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
         repeat, source, _ = held_drawing_reference(args.runs)
@@ -170,15 +179,19 @@ def run(args, progress, result):
         plan_args += ['--bind-held-run', source, '--snapshot-file', snapshot_path,
                       '--speed-percent', speed_percent]
         if args.mode == 'live':
-            if TOOL_PROFILE.is_file():
+            if TOOL_PROFILE.is_file() and facing_shift_mm is None:
                 plan_args += ['--tool-profile', TOOL_PROFILE]
             else:
                 plan_args.append('--nominal-gripper')
     if args.mode == 'live':
-        plan_args += ['--scope', 'first']
+        if facing_shift_mm is None:
+            plan_args += ['--scope', 'first']
+        else:
+            plan_args += ['--scope', 'facing', '--facing-shift-mm', str(facing_shift_mm)]
 
-    progress.update('planning', 'Checking the first corner.' if args.mode == 'live'
-                    else 'Checking eight corners and comparing carton poses.', result=result)
+    progress.update('planning', 'Checking four facing corners.' if facing_shift_mm is not None else
+                    'Checking the first corner.' if args.mode == 'live' else
+                    'Checking eight corners and comparing carton poses.', result=result)
     package = out / 'corners'
     plan_path = package / 'plan.json'
     try:
@@ -215,8 +228,11 @@ def run(args, progress, result):
             or plan['grasp_binding'].get('snapshot_sha256') != sha(snapshot_path)
             or plan.get('model_identity') != snapshot.get('model_identity')
             or plan.get('speed_percent') != status['settings']['speed_percent']):
-        raise ValueError(plan.get('reason') or 'A checked and currently bound first-corner plan is required for Motion Review.')
+        raise ValueError(plan.get('reason') or 'Motion Review requires a checked and currently bound corner path.')
     execution = stage_and_run(progress, result, source, status, plan_path)
+    if facing_shift_mm is not None:
+        confirmed = sum(probe['outcome'] == 'contact_found' for probe in execution['probes'])
+        return f'{confirmed} of 4 facing contacts confirmed. Both right arms continue holding.'
     return f"First-corner result: {execution['probe']['outcome']}. Both right arms continue holding."
 
 
