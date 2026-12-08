@@ -1,5 +1,12 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Objekt-Scan-Optimierung, k3=0-Refit & scan3d auf titanpc, 08.12.2026
+
+- **Schnelle Erfassung & Vierarm-Planung:** `ContinuousCaptureRig` (inkl. optionalem USB-OAK) und `CameraProcess` unterstützen jetzt `--continuous` / `--acquired`-Pipelining; `object_scan_perception.py` / `object_scan_library.py` / `object-scan.js` nutzen `WarmCameraSession`, OAK4 `standard`, parallele Worker und HD-Wrist-Capture (`VGA`-Fallback). `object_scan_plan.py` & `parallel_scan.py` fahren bis `0,10 rad/s` (`0,20 rad/s²`), generieren 2-Ring-Orbits und bieten 4 Presets unter `config/digitization/presets/`. `digitization_job.py` entkoppelt `capture()` (`allow_partial=True`) von `ingest()` (`require_stationarity=True`).
+- **Optik & Nachmessung:** `tools/refit_wrist_intrinsics.py` erzeugte `intrinsics_k3_zero.json` für `left_front` (`fit_rms=0,3190 px`, `val_median=0,3431 px`, monoton bis `r=0,70`, in `native_optics.json` aktiviert). Statische OAK4-PRO-Board-Aufnahme `setup/oak4/photos/20261208-122454-charuco-c1a06b03/right/pose/pose.json` (`held_out_rms_px=1,6078 px`) als Kandidat in `setup/calibration/oak4_remount_20261208/` abgelegt.
+- **Offline-3D-Rekonstruktion (`tools/scan3d/`, `scripts/scan3d.sh`):** Auf `titanpc` (`/media/ubuntu22/RAID1_L/uwa-scan3d/`) laufen `SAM 2.1 (fp32 on sm_75) + VGGT-1B + Sim(3) + pycolmap BA + Open3D TSDF + Auto-Cuboid`. Gemessene GPU-Benchmarks: `out_beam_boxed` (**1055,09 × 42,30 × 41,19 mm**, **16,70 s**), `out_carton_cuboid` (**431,26 × 342,04 × 217,72 mm**, **45,00 s**, 5 texturierte Flächen), `out_carton_dense` (**25,96 s**, 84.601 Vertices) und `out_carton_1mm` (**124,44 s**, `reproj_rmse_px = 0,4512 px` über 17 registrierte Bilder).
+- **Tests:** `uwa_cell_control/test` (ohne `benchmark_body_prefilter.py`) **346 passed**, `test_scan3d.py` + `test_object_scan_library.py` + `test_object_scan_perception.py` **16 passed** (`0 failed`). Fünf fremde `uwa_cell_tasks`-Tests (`test_cell_registry.py`, `test_carton_drawing_1to1.py`, `test_carton_drawing_operator_review.py`) schlagen aktuell wegen des parallelen Kalibrier-Updates in `cell_layout_calibrated.yaml` (`model_signature` `3f196081…` -> `3eb57d8b…`) fehl und wurden unberührt gelassen. [Arbeitsprotokoll](../../work/object-scan-optimization-20261208.md)
+
 ## Fixture-Test-Aktualisierung & Shutdown-Test-Isolation, 07.12.2026
 
 - Die 15 vorbestehenden Fixture-Testfehler in `uwa_cell_control/test`, `uwa_cell_motion/test` und `uwa_cell_tasks/test` wurden auf PRO-ChArUco (`10×7` / `54` Ecken), explizite Nominal-/Benchmark-Profile (`nominal_layout_path()`, `hardware_20261112_v3`) und `right_charuco_plate`-Auflageausnahmen aktualisiert.
@@ -2523,6 +2530,22 @@ Padreibung sind Simulationsannahmen. Ergebnisse und lokales Gazebo-Overlay
 unter `setup/tasks/wood_frame_20261125/`. Quellstand der aktiven N100- und
 Simulationsdienste erhalten. Die reale Stufe wartet auf die Werkzeug- und
 Montagevermessung samt eigener Inbetriebnahmefreigabe.
+
+## Pfostenhalter für die Holzrahmen-Demo, 08.12.2026
+
+Zwei gleiche 3D-Druckteile für die vom Nutzer mit ca. 70 × 35 mm
+angegebenen Pfosten vorbereitet. Aufnahme 71 × 36 mm, Außenmaße
+112 × 90 × 48 mm, offene Unterseite und vier M5-Befestigungsbohrungen.
+Die breite Pfostenseite ist parallel zum Querbalken vorgesehen. STEP und
+druckfertiges STL in Millimetern, separates GLB in Metern als CAD-Quelle
+für die spätere Verknüpfung mit den vor Ort gescannten Pfosten.
+
+Der STEP-Import bestätigt einen gültigen Volumenkörper, freie Durchgänge
+für Aufnahme und Schrauben sowie freie Auflage für M5-Scheiben. Das STL
+hat 3.898 Facetten, ist geschlossen und zusammenhängend. GLB-Abmessungen
+und Hochachse geprüft. Ein Export mit Dezimalmaßen und geändertem
+Spiel bestand dieselben Prüfungen. Probedruck, Montage und reale Lastprüfung
+stehen aus. [Druckdaten und Montage](hardware/wood_frame_upright/README.md)
 
 ## Stiftfreigabe angekommen, Resume-Übergang korrigiert,25.11.2026
 

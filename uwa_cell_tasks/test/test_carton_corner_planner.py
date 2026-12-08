@@ -41,6 +41,200 @@ def test_clip_contact_cloud_interpolates_crossing_edges():
     np.testing.assert_allclose(clipped, [[0., 0., 0.], [1., 0., 1.], [0., 1., 1.]])
 
 
+def test_fingertip_limit_uses_the_hull_inside_the_carton_shell_box():
+    from carton_corner_geometry import BOX_EDGES, corners
+
+    hull = planning.ConvexHull(corners([1., 1., 1.]) + 1.)
+    points = planning.hull_box_vertices(hull.points, BOX_EDGES, hull.equations, np.eye(3), np.zeros(3),
+                                        np.ones(3), np.full(3, 3.))
+    assert len(np.unique(points, axis=0)) == 8
+    np.testing.assert_allclose(points.min(axis=0), [1., 1., 1.])
+    np.testing.assert_allclose(points.max(axis=0), [2., 2., 2.])
+
+
+def test_n100_matched_layout_writes_absolute_pro_board_references(tmp_path):
+    import yaml
+
+    from carton_corner_geometry import LAYOUT_CONFIG, N100_MATCHED_LAYOUT, n100_matched_layout
+
+    path = n100_matched_layout(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    assert set(data) == set(N100_MATCHED_LAYOUT)
+    assert path.parent == tmp_path
+    # References must survive a move of the temporary file, so they are absolute.
+    for key, value in data.items():
+        assert Path(value).is_absolute() and Path(value).is_file(), key
+        assert Path(value).name == Path(N100_MATCHED_LAYOUT[key]).name or key == 'base_layout'
+    assert Path(data['physical_geometry']).parent.name == 'pro_boards_20261130'
+    # The previous PRO geometry is not the currently calibrated 2026-12-08 one.
+    current = yaml.safe_load((LAYOUT_CONFIG / 'cell_layout_calibrated.yaml').read_text())
+    assert current['physical_geometry'] != N100_MATCHED_LAYOUT['physical_geometry']
+    assert Path(data['base_layout']).name == 'cell_layout.yaml'
+    assert not (tmp_path / 'cell_layout_calibrated.yaml').exists()
+
+
+def test_layout_fallback_only_accepts_an_exact_identity_match(monkeypatch, tmp_path):
+    """A near miss keeps the hard snapshot/model error; only an exact hash replaces."""
+    import carton_corner_geometry as geometry
+
+    calls = []
+
+    def fake_problem(directory, cfg, inventory, layout_path=None, **kwargs):
+        calls.append(layout_path)
+        return SimpleNamespace(directory=Path(directory), cfg=cfg, layout_path=layout_path,
+                               original_description='<robot/>')
+
+    def fake_identity(problem):
+        # Only the generated N100 layout reference carries the snapshot hash.
+        return 'n100-pro' if problem.layout_path is not None else 'local-calibrated'
+
+    snapshot_path = tmp_path / 'snapshot.json'
+    snapshot_path.write_text('{"model_identity": "n100-pro"}')
+
+    monkeypatch.setattr(geometry.drawing, 'lightweight_hardware_problem', fake_problem)
+    monkeypatch.setattr(geometry, 'model_identity', fake_identity)
+    monkeypatch.setattr(geometry, 'load_reference', lambda _: ({}, {}, 'ref-sha'))
+    # Stop right after the identity decision, before the FCL cell model is built.
+    monkeypatch.setattr(geometry.drawing, 'right_table_mount_obstacles',
+                        lambda *args: (_ for _ in ()).throw(RuntimeError('stop')))
+
+    with pytest.raises(RuntimeError, match='stop'):
+        geometry.build_scene(tmp_path / 'model', tmp_path / 'ref', dict(kind='virtual_pen'), 33.333,
+                             snapshot=snapshot_path)
+    # Exact hash match replaced the calibrated layout with the matched one.
+    assert calls == [None, (tmp_path / 'model' / 'n100-matched-layout.yaml')]
+    assert (tmp_path / 'model' / 'n100-matched-layout.yaml').is_file()
+
+    # An unmatched identity must still fail hard, without silent acceptance.
+    calls.clear()
+    snapshot_path.write_text('{"model_identity": "never-matches"}')
+    with pytest.raises(ValueError, match='Snapshot and local cell model differ'):
+        geometry.build_scene(tmp_path / 'model2', tmp_path / 'ref', dict(kind='virtual_pen'), 33.333,
+                             snapshot=snapshot_path)
+    assert calls == [None, (tmp_path / 'model2' / 'n100-matched-layout.yaml')]
+
+
+@pytest.mark.parametrize('disagreement', [0., .00288])
+def test_holder_grip_center_falls_back_only_outside_the_fixed_grip_bound(monkeypatch, disagreement):
+    from carton_corner_geometry import holder_grip_center
+
+    holders = planning.drawing.HOLDERS
+    offsets = {arm: np.eye(4) for arm in holders}
+    start = {name: 0. for arm in planning.drawing.ROBOT_IDS for name in planning.drawing.joint_names(arm)}
+
+    class Chain:
+        def __init__(self, shift):
+            self.shift = shift
+
+        def forward(self, state):
+            pose = np.eye(4)
+            pose[0, 3] = self.shift
+            return pose
+
+    problem = SimpleNamespace(chains={arm: Chain(0.) for arm in holders})
+
+    def strict(problem, state, offsets, limits=None):
+        if disagreement:
+            raise ValueError(f'The current holders disagree ({disagreement * 1000:.2f} mm, 0.08°)')
+        pose = np.eye(4)
+        return pose
+
+    monkeypatch.setattr(planning.drawing, 'measured_repeat_pose', strict)
+    import carton_sync_geometry
+
+    def fake_fit(problem, state, offsets):
+        problem.chains[holders[1]] = Chain(disagreement)
+        center = np.eye(4)
+        center[0, 3] = disagreement / 2
+        return center, offsets, dict(translation_m=disagreement, rotation_rad=.0014)
+
+    monkeypatch.setattr(carton_sync_geometry, 'fit_pilot_grip', fake_fit)
+
+    center, new_offsets, poses, error = holder_grip_center(problem, start, offsets, holders)
+    if disagreement:
+        assert error['translation_m'] == disagreement
+        # Mean plus both individual right-holder estimates.
+        assert len(poses) == 1 + len(holders)
+        np.testing.assert_allclose(poses[0][0, 3], disagreement / 2)
+        assert max(poses[i][0, 3] for i in range(1, len(poses))) > 0
+    else:
+        assert error is None and poses == ()
+
+
+def test_nominal_roll_order_is_coarse_to_fine():
+    order = [round(float(np.degrees(roll))) for roll in planning.nominal_roll_order()]
+    assert order[:4] == [0, 90, 180, 270]
+    assert order[4:8] == [45, 135, 225, 315]
+    assert sorted(order) == sorted(range(0, 360, 15))
+    assert len(order) == len(set(order)) == 24
+    # The z-axis approach must be reachable before any inset or 15-deg step.
+    assert order[0] == 0
+
+
+def test_nominal_travel_grid_includes_the_latest_contact_position():
+    probes = planning.read_recipe(planning.DEFAULT_NOMINAL_RECIPE, physical=True, nominal=True)['probe']
+    start = min(probes['maximum_travel_m'], probes['clearance_m'] + probes['maximum_depth_m'])
+    latest = probes['clearance_m'] + 2 * probes['axial_uncertainty_m']
+    grid = planning.nominal_travel_grid(start, latest, probes['maximum_step_m'])
+    assert grid[0] == pytest.approx(start), 'search must start at full travel'
+    assert latest == pytest.approx(.028)
+    # execute_carton_corner_contact requires 0 < first < last < travel, so the
+    # final travel must stay strictly beyond the latest contact position.
+    assert all(travel > latest + 1e-6 for travel in grid)
+    assert grid == pytest.approx([.030, .0295, .029, .0285]), 'stops one step above latest'
+    assert all(b < a for a, b in zip(grid, grid[1:])), 'strictly descending'
+
+
+def test_nominal_recipe_allows_12_mm_and_other_recipes_stay_at_10_mm(tmp_path):
+    import json
+
+    nominal = planning.read_recipe(planning.DEFAULT_NOMINAL_RECIPE, physical=True, nominal=True)
+    assert nominal['corner_tolerance_m'] == pytest.approx(.012)
+    assert planning.read_recipe(planning.DEFAULT_RECIPE)['corner_tolerance_m'] == pytest.approx(.01)
+    assert planning.read_recipe(planning.DEFAULT_PHYSICAL_RECIPE, physical=True)['corner_tolerance_m'] == .01
+
+    recipe = json.loads(planning.DEFAULT_NOMINAL_RECIPE.read_bytes())
+    for tolerance, allowed in ((.011, True), (.012, True), (.0105, True), (.0121, False), (.0099, False)):
+        recipe['corner_tolerance_m'] = tolerance
+        path = tmp_path / f'nominal-{tolerance}.json'
+        path.write_text(json.dumps(recipe))
+        if allowed:
+            assert planning.read_recipe(path, physical=True, nominal=True)['corner_tolerance_m'] == tolerance
+        else:
+            with pytest.raises(ValueError, match='nominal corner tolerance'):
+                planning.read_recipe(path, physical=True, nominal=True)
+
+    # A widened tolerance is never accepted outside the nominal pilot.
+    for physical, probe in ((True, dict(clearance_m=.027, maximum_depth_m=.003, axial_uncertainty_m=.001)),
+                            (False, dict(clearance_m=.005, maximum_depth_m=.003, axial_uncertainty_m=.001))):
+        recipe['corner_tolerance_m'] = .012
+        recipe['probe'].update(probe)
+        recipe['probe']['maximum_travel_m'] = min(recipe['probe']['maximum_travel_m'],
+                                                  .03 if physical else .008)
+        path.write_text(json.dumps(recipe))
+        with pytest.raises(ValueError, match='reviewed corner tolerance is 10 mm'):
+            planning.read_recipe(path, physical=physical)
+
+
+def test_check_only_applies_the_support_envelope_when_it_is_installed():
+    """A holder-spread fallback sets stationary_poses without support_bounds."""
+    planner = planning.CornerPlanner.__new__(planning.CornerPlanner)
+    holder = planning.drawing.HOLDERS[1]
+    problem = SimpleNamespace(chains={holder: SimpleNamespace(forward=lambda state: np.eye(4))}, spheres={})
+    planner.teacher = SimpleNamespace(problem=problem, offsets={holder: np.eye(4)},
+                                      full_check=lambda pose, state: True)
+    planner.scene = SimpleNamespace(stationary_poses=(np.eye(4), np.eye(4)), support_bounds=None)
+    planner.worker_chain = SimpleNamespace(forward=lambda state: np.eye(4))
+    planner.tool_point = np.zeros(3)
+    planner.object_pose = lambda state: np.eye(4)
+    planner.physical = planner.nominal = False
+    planner.tolerance = .01
+    planner._allow_tip = lambda allowed: None
+    # No support_bounds must not raise while both holder poses are checked.
+    assert planner.check({}) is None
+
+
+
 @pytest.mark.parametrize(('progress', 'endpoints', 'error'), [
     ([.0265, .02675, .027], (.0265, .027), None),
     ([.027, .02675, .0265], (.027, .0265), None),

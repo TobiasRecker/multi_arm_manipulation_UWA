@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """GPU/CPU 3D reconstruction worker (SAM 2 + VGGT + Sim(3) + Metric BA + TSDF/2DGS + Auto-Cuboid)."""
 import argparse
+import copy
+import gc
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import time
 
 import cv2
@@ -28,6 +31,59 @@ PLAIN = (183, 187, 191, 255)
 def sha256(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _resolve_view_image(bundle_dir, view):
+    return Path(view['_abs_image']) if '_abs_image' in view else (bundle_dir / view['image'])
+
+
+def _prepare_upright_views(views, bundle_dir, out_dir):
+    """Return working view copies auto-rotated 180 deg when calibrated or metadata shows upside-down."""
+    up_sign = _board_up_sign(views)
+    rot_dir = out_dir / '_upright'
+    work_views = []
+    rotated_count = 0
+    for v in views:
+        wv = copy.deepcopy(v)
+        flip = False
+        if 'T_board_camera' in wv:
+            T_w_c = _to_z_up(wv['T_board_camera'], up_sign)
+            flip = float(T_w_c[2, 1]) > 0.15
+        elif wv.get('display_rotation_deg') == 180:
+            flip = True
+        if flip:
+            src = _resolve_view_image(bundle_dir, wv)
+            im = cv2.imread(str(src))
+            if im is not None:
+                rot_dir.mkdir(parents=True, exist_ok=True)
+                ext = src.suffix.lower() or '.jpg'
+                dst = rot_dir / f"{wv['view_id']}{ext}"
+                cv2.imwrite(str(dst), cv2.rotate(im, cv2.ROTATE_180))
+                h, w = im.shape[:2]
+                wv['_abs_image'] = str(dst)
+                K = np.asarray(wv['K'], dtype=float).copy()
+                K[0, 2] = (w - 1.0) - K[0, 2]
+                K[1, 2] = (h - 1.0) - K[1, 2]
+                wv['K'] = K.tolist()
+                D = list(wv.get('D', [0.0] * 5))
+                if len(D) >= 4:
+                    D[2] = -float(D[2])
+                    D[3] = -float(D[3])
+                wv['D'] = D
+                F = np.diag([-1.0, -1.0, 1.0, 1.0])
+                if 'T_board_camera' in wv:
+                    wv['T_board_camera'] = (np.asarray(wv['T_board_camera'], dtype=float) @ F).tolist()
+                if 'T_camera_board' in wv:
+                    wv['T_camera_board'] = (F @ np.asarray(wv['T_camera_board'], dtype=float)).tolist()
+                if wv.get('box_2d') is not None:
+                    top, left, bottom, right = wv['box_2d']
+                    wv['box_2d'] = [1000 - bottom, 1000 - right, 1000 - top, 1000 - left]
+                if wv.get('board_pixels'):
+                    wv['board_pixels'] = [[w - 1.0 - float(px[0]), h - 1.0 - float(px[1])] for px in wv['board_pixels']]
+                wv['display_rotation_deg'] = 0
+                rotated_count += 1
+        work_views.append(wv)
+    return work_views, rot_dir, rotated_count
 
 
 def _load_image_rgb(path):
@@ -81,7 +137,19 @@ def umeyama_sim3(src, dst, src_rots=None, dst_rots=None):
     if var_s < 1e-12:
         raise ValueError('Degenerate zero-baseline camera positions for Sim(3)')
     if len(src) == 2 and src_rots is not None and dst_rots is not None:
-        R = _average_rotations([np.asarray(dr) @ np.asarray(sr).T for sr, dr in zip(src_rots, dst_rots)])
+        # Lock roll around the 2-camera baseline using rotated frame axes in addition to translations.
+        aug_s, aug_d = [src[0] - mu_s, src[1] - mu_s], [dst[0] - mu_d, dst[1] - mu_d]
+        for sr, dr in zip(src_rots, dst_rots):
+            for col in range(3):
+                aug_s.append(0.5 * np.asarray(sr)[:, col])
+                aug_d.append(0.5 * np.asarray(dr)[:, col])
+        A_s = np.asarray(aug_s, dtype=float)
+        A_d = np.asarray(aug_d, dtype=float)
+        U, _, Vt = np.linalg.svd(A_d.T @ A_s)
+        S = np.eye(3)
+        if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+            S[2, 2] = -1.0
+        R = U @ S @ Vt
         num = float(np.sum(dc * (sc @ R.T)))
         s = max(1e-6, num / float(np.sum(sc**2)))
     else:
@@ -189,29 +257,32 @@ def generate_masks(views, bundle_dir, out_dir, device='cuda'):
     masks = {}
     for v in views:
         vid = v['view_id']
-        rgb = _load_image_rgb(bundle_dir / v['image'])
+        rgb = _load_image_rgb(_resolve_view_image(bundle_dir, v))
         h, w = rgb.shape[:2]
         box = v.get('box_2d')
         if box is None and v.get('camera') == 'oak4' and wrist_count >= 4:
             m = np.zeros((h, w), dtype=np.uint8)
         elif predictor is not None:
+            from contextlib import nullcontext
             import torch
 
-            dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+            cap_major = torch.cuda.get_device_capability()[0] if torch.cuda.is_available() else 0
+            amp_ctx = torch.amp.autocast('cuda', dtype=torch.bfloat16) if cap_major >= 8 else nullcontext()
             predictor.set_image(rgb)
-            with torch.inference_mode(), torch.amp.autocast('cuda', dtype=dtype):
+            with torch.inference_mode(), amp_ctx:
                 if box is not None:
                     top, left, bottom, right = box
                     box_px = np.array([left * w / 1000.0, top * h / 1000.0,
                                        right * w / 1000.0, bottom * h / 1000.0], dtype=np.float32)
                     pred_masks, scores, _ = predictor.predict(box=box_px[None, :], multimask_output=True)
                 else:
-                    neg = [[w * 0.05, h * 0.05], [w * 0.95, h * 0.05],
-                           [w * 0.05, h * 0.95], [w * 0.95, h * 0.95]]
-                    for bp in (v.get('board_pixels') or [])[:8]:
+                    neg = [[w * 0.04, h * 0.04], [w * 0.96, h * 0.04],
+                           [w * 0.04, h * 0.96], [w * 0.96, h * 0.96],
+                           [w * 0.50, h * 0.95], [w * 0.50, h * 0.05]]
+                    for bp in (v.get('board_pixels') or [])[:24]:
                         neg.append([float(bp[0]), float(bp[1])])
-                    pts = np.array([[w * 0.5, h * 0.5]] + neg, dtype=np.float32)
-                    labels = np.array([1] + [0] * len(neg), dtype=np.int32)
+                    pts = np.array([[w * 0.5, h * 0.5], [w * 0.5, h * 0.42]] + neg, dtype=np.float32)
+                    labels = np.array([1, 1] + [0] * len(neg), dtype=np.int32)
                     pred_masks, scores, _ = predictor.predict(point_coords=pts, point_labels=labels, multimask_output=True)
                 best_idx = int(np.argmax(scores))
                 m = (pred_masks[best_idx] > 0).astype(np.uint8) * 255
@@ -220,7 +291,80 @@ def generate_masks(views, bundle_dir, out_dir, device='cuda'):
         mask_path = mask_dir / f'{vid}.png'
         cv2.imwrite(str(mask_path), m)
         masks[vid] = mask_path
+    if predictor is not None:
+        del predictor
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     return masks, backend
+
+
+def _vggt_crop_pad_params(orig_w, orig_h, target_w=518, grid_w=518, grid_h=392):
+    """Mirror vggt.utils.load_fn.load_and_preprocess_images(mode='crop') padding/crop geometry."""
+    new_w = target_w
+    new_h = int(round(orig_h * (new_w / float(orig_w)) / 14.0) * 14)
+    start_y = 0
+    eff_h = new_h
+    if new_h > target_w:
+        start_y = (new_h - target_w) // 2
+        eff_h = target_w
+    pad_top = max(0, (grid_h - eff_h) // 2)
+    pad_left = max(0, (grid_w - new_w) // 2)
+    return new_w, new_h, start_y, eff_h, pad_top, pad_left
+
+
+def _align_mask_and_rgb_to_vggt(rgb_full, mask_full, grid_w, grid_h):
+    """Map full-res RGB and bool mask onto VGGT's exact (grid_h, grid_w) coordinate grid."""
+    orig_h, orig_w = rgb_full.shape[:2]
+    new_w, new_h, start_y, eff_h, pad_top, pad_left = _vggt_crop_pad_params(
+        orig_w, orig_h, target_w=518, grid_w=grid_w, grid_h=grid_h
+    )
+    rgb_r = cv2.resize(rgb_full, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    mask_r = cv2.resize(mask_full.astype(np.uint8), (new_w, new_h), interpolation=cv2.INTER_NEAREST) > 0
+    if new_h > 518:
+        rgb_r = rgb_r[start_y:start_y + eff_h, :]
+        mask_r = mask_r[start_y:start_y + eff_h, :]
+    rgb_out = np.full((grid_h, grid_w, 3), 255, dtype=np.uint8)
+    mask_out = np.zeros((grid_h, grid_w), dtype=bool)
+    h_copy = min(eff_h, grid_h - pad_top)
+    w_copy = min(new_w, grid_w - pad_left)
+    rgb_out[pad_top:pad_top + h_copy, pad_left:pad_left + w_copy] = rgb_r[:h_copy, :w_copy]
+    mask_out[pad_top:pad_top + h_copy, pad_left:pad_left + w_copy] = mask_r[:h_copy, :w_copy]
+    return rgb_out, mask_out
+
+
+def _unalign_vggt_depth_to_full(depth_grid, orig_w, orig_h):
+    """Crop padding off VGGT depth map and restore full (orig_h, orig_w) coordinates."""
+    grid_h, grid_w = depth_grid.shape[:2]
+    new_w, new_h, start_y, eff_h, pad_top, pad_left = _vggt_crop_pad_params(
+        orig_w, orig_h, target_w=518, grid_w=grid_w, grid_h=grid_h
+    )
+    h_copy = min(eff_h, grid_h - pad_top)
+    w_copy = min(new_w, grid_w - pad_left)
+    sub = depth_grid[pad_top:pad_top + h_copy, pad_left:pad_left + w_copy]
+    if new_h > 518:
+        uncropped = np.zeros((new_h, new_w), dtype=np.float32)
+        uncropped[start_y:start_y + h_copy, :w_copy] = sub
+        sub = uncropped
+    return cv2.resize(sub.astype(np.float32), (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
+
+
+def _unalign_vggt_intrinsics_to_full(K_vggt, grid_w, grid_h, orig_w, orig_h):
+    new_w, new_h, start_y, _eff_h, pad_top, pad_left = _vggt_crop_pad_params(
+        orig_w, orig_h, target_w=518, grid_w=grid_w, grid_h=grid_h
+    )
+    sx = orig_w / float(new_w)
+    sy = orig_h / float(new_h)
+    K_out = np.asarray(K_vggt, dtype=float).copy()
+    K_out[0, 0] *= sx
+    K_out[1, 1] *= sy
+    K_out[0, 2] = (K_out[0, 2] - pad_left) * sx
+    K_out[1, 2] = (K_out[1, 2] - pad_top + start_y) * sy
+    return K_out.tolist()
 
 
 def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
@@ -230,7 +374,7 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
     from vggt.utils.load_fn import load_and_preprocess_images
     from vggt.utils.pose_enc import pose_encoding_to_extri_intri
 
-    image_paths = [str((bundle_dir / v['image']).resolve()) for v in views]
+    image_paths = [str(_resolve_view_image(bundle_dir, v).resolve()) for v in views]
     model = VGGT.from_pretrained('facebook/VGGT-1B').to(device).eval()
     images = load_and_preprocess_images(image_paths).to(device)
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
@@ -240,9 +384,15 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
     H_vggt, W_vggt = images.shape[-2], images.shape[-1]
     extri, intri = pose_encoding_to_extri_intri(predictions['pose_enc'], (H_vggt, W_vggt))
     extri_np = extri.squeeze(0).float().cpu().numpy()  # (N, 3, 4) world->cam in VGGT frame
+    intri_np = intri.squeeze(0).float().cpu().numpy()  # (N, 3, 3) intrinsics on VGGT grid
     depth_np = predictions['depth'].squeeze(0).squeeze(-1).float().cpu().numpy()  # (N, H, W)
     conf_np = predictions['depth_conf'].squeeze(0).float().cpu().numpy()  # (N, H, W)
     world_pts_np = predictions['world_points'].squeeze(0).float().cpu().numpy()  # (N, H, W, 3)
+
+    del model, images, predictions
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     # Convert VGGT camera extrinsics to cam->world in VGGT frame
     vggt_cam_world = []
@@ -253,9 +403,11 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
 
     # Collect metric anchors from calibrated ChArUco views
     src_pts, dst_pts, src_rots, dst_rots = [], [], [], []
+    calibrated_gt = {}
     for idx, v in enumerate(views):
         if 'T_board_camera' in v and v.get('metric_eligible', True):
             T_w_c = _to_z_up(v['T_board_camera'], up_sign)
+            calibrated_gt[idx] = T_w_c[:3, 3]
             src_pts.append(vggt_cam_world[idx][:3, 3])
             dst_pts.append(T_w_c[:3, 3])
             src_rots.append(vggt_cam_world[idx][:3, :3])
@@ -274,9 +426,11 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
         scale, R_align, t_align, scale_rmse = 1.0, np.eye(3), np.zeros(3), float('nan')
 
     metric_poses = {}
+    vggt_intrinsics = {}
     all_pts = []
     all_rgb = []
     per_view_depths = {}
+    sim3_inliers = 0
     for idx, v in enumerate(views):
         vid = v['view_id']
         T_vggt = vggt_cam_world[idx]
@@ -284,14 +438,24 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
         T_metric[:3, :3] = R_align @ T_vggt[:3, :3]
         T_metric[:3, 3] = scale * (R_align @ T_vggt[:3, 3]) + t_align
         metric_poses[vid] = T_metric
+        vggt_intrinsics[vid] = _unalign_vggt_intrinsics_to_full(
+            intri_np[idx], W_vggt, H_vggt, v['width'], v['height']
+        )
 
-        rgb_full = _load_image_rgb(bundle_dir / v['image'])
+        if len(calibrated_gt) >= 4 and idx in calibrated_gt:
+            err_m = float(np.linalg.norm(T_metric[:3, 3] - calibrated_gt[idx]))
+            if err_m > 0.08:
+                continue
+            sim3_inliers += 1
+
+        rgb_full = _load_image_rgb(_resolve_view_image(bundle_dir, v))
         mask_full = cv2.imread(str(masks[vid]), cv2.IMREAD_GRAYSCALE) > 127
-        mask_vggt = cv2.resize(mask_full.astype(np.uint8), (W_vggt, H_vggt), interpolation=cv2.INTER_NEAREST) > 0
-        rgb_vggt = cv2.resize(rgb_full, (W_vggt, H_vggt), interpolation=cv2.INTER_AREA)
+        rgb_vggt, mask_vggt = _align_mask_and_rgb_to_vggt(rgb_full, mask_full, W_vggt, H_vggt)
 
         conf = conf_np[idx]
-        valid = mask_vggt & np.isfinite(depth_np[idx]) & (depth_np[idx] > 0.05) & (conf >= np.quantile(conf[mask_vggt] if mask_vggt.any() else conf, 0.25))
+        if not mask_vggt.any():
+            continue
+        valid = mask_vggt & np.isfinite(depth_np[idx]) & (depth_np[idx] > 0.05) & (conf >= np.quantile(conf[mask_vggt], 0.25))
         pts = world_pts_np[idx][valid]
         pts_metric = scale * (pts @ R_align.T) + t_align
         all_pts.append(pts_metric)
@@ -299,8 +463,9 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
 
         d_metric = (depth_np[idx] * scale).astype(np.float32)
         d_metric[~valid] = 0.0
-        d_full = cv2.resize(d_metric, (v['width'], v['height']), interpolation=cv2.INTER_NEAREST)
-        per_view_depths[vid] = d_full
+        d_full = _unalign_vggt_depth_to_full(d_metric, v['width'], v['height'])
+        if (d_full > 0).any():
+            per_view_depths[vid] = d_full
 
     pts_cat = np.concatenate(all_pts, axis=0) if all_pts else np.zeros((0, 3), dtype=float)
     rgb_cat = np.concatenate(all_rgb, axis=0) if all_rgb else np.zeros((0, 3), dtype=np.uint8)
@@ -309,8 +474,11 @@ def _run_vggt_pose_group(views, masks, bundle_dir, up_sign, device='cuda'):
         colors=rgb_cat,
         poses=metric_poses,
         depths=per_view_depths,
+        vggt_intrinsics=vggt_intrinsics,
         scale_factor=float(scale),
         scale_rmse_m=float(scale_rmse) if np.isfinite(scale_rmse) else None,
+        sim3_inliers=sim3_inliers if len(calibrated_gt) >= 4 else len(calibrated_gt),
+        sim3_anchors=len(calibrated_gt),
         backend='vggt_1b',
     )
 
@@ -327,7 +495,7 @@ def _run_local_depth_or_triangulation(views, masks, bundle_dir, up_sign):
         if 'depth_mm' in v and (bundle_dir / v['depth_mm']).is_file():
             depth_mm = cv2.imread(str(bundle_dir / v['depth_mm']), cv2.IMREAD_UNCHANGED)
             mask = cv2.imread(str(masks[vid]), cv2.IMREAD_GRAYSCALE) > 127
-            rgb = _load_image_rgb(bundle_dir / v['image'])
+            rgb = _load_image_rgb(_resolve_view_image(bundle_dir, v))
             K = np.asarray(v['K'], dtype=float)
             ys, xs = np.nonzero((depth_mm > 0) & mask)
             z = depth_mm[ys, xs].astype(float) / 1000.0
@@ -345,10 +513,10 @@ def _run_local_depth_or_triangulation(views, masks, bundle_dir, up_sign):
         feats = {}
         for v in cal_views:
             vid = v['view_id']
-            gray = cv2.cvtColor(_load_image_rgb(bundle_dir / v['image']), cv2.COLOR_RGB2GRAY)
+            gray = cv2.cvtColor(_load_image_rgb(_resolve_view_image(bundle_dir, v)), cv2.COLOR_RGB2GRAY)
             mask = cv2.imread(str(masks[vid]), cv2.IMREAD_GRAYSCALE)
             kps, desc = sift.detectAndCompute(gray, mask)
-            feats[vid] = (kps, desc, _load_image_rgb(bundle_dir / v['image']))
+            feats[vid] = (kps, desc, _load_image_rgb(_resolve_view_image(bundle_dir, v)))
         matcher = cv2.BFMatcher(cv2.NORM_L2)
         for i in range(len(cal_views)):
             for j in range(i + 1, len(cal_views)):
@@ -401,12 +569,22 @@ def _refine_metric_ba(views, masks, bundle_dir, metric_poses, work_dir):
     if db_path.exists():
         db_path.unlink()
     for v in cal_views:
-        src = bundle_dir / v['image']
+        src = _resolve_view_image(bundle_dir, v)
         dst = img_dir / f"{v['view_id']}.jpg"
-        cv2.imwrite(str(dst), cv2.imread(str(src)))
+        im = cv2.imread(str(src))
+        if im is None:
+            continue
+        h_im, w_im = im.shape[:2]
+        if max(h_im, w_im) > 1600:
+            sc = 1600.0 / float(max(h_im, w_im))
+            im = cv2.resize(im, (max(1, round(w_im * sc)), max(1, round(h_im * sc))), interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(dst), im)
 
     try:
-        pycolmap.extract_features(str(db_path), str(img_dir), camera_mode=pycolmap.CameraMode.PER_IMAGE)
+        opts = pycolmap.FeatureExtractionOptions(num_threads=4, max_image_size=1600, use_gpu=False)
+        pycolmap.extract_features(str(db_path), str(img_dir),
+                                  camera_mode=pycolmap.CameraMode.PER_IMAGE,
+                                  extraction_options=opts)
         pycolmap.match_exhaustive(str(db_path))
         maps = pycolmap.incremental_mapping(str(db_path), str(img_dir), str(ba_dir / 'sparse'))
         if not maps:
@@ -435,6 +613,13 @@ def _filter_foreground_points(points, colors, *, remove_table_z=0.005):
         pcd.points = o3d.utility.Vector3dVector(pts)
         pcd.colors = o3d.utility.Vector3dVector(cols.astype(float) / 255.0)
         pcd, ind = pcd.remove_statistical_outlier(nb_neighbors=24, std_ratio=1.6)
+        labels = np.asarray(pcd.cluster_dbscan(eps=0.04, min_points=30))
+        if len(labels) and (labels >= 0).any():
+            valid_lbls = labels[labels >= 0]
+            uniq, counts = np.unique(valid_lbls, return_counts=True)
+            best_lbl = int(uniq[np.argmax(counts)])
+            if int(counts.max()) >= 80:
+                pcd = pcd.select_by_index(np.flatnonzero(labels == best_lbl))
         pts = np.asarray(pcd.points)
         cols = (np.asarray(pcd.colors) * 255.0).clip(0, 255).astype(np.uint8)
     except Exception:
@@ -591,7 +776,7 @@ def _auto_bake_cuboid_textures(T_world_obj, dims_m, views, poses, bundle_dir, ou
             eqs.extend(((x, y, 1, 0, 0, 0, -uu * x, -uu * y),
                         (0, 0, 0, x, y, 1, -vv * x, -vv * y)))
         coeffs = np.linalg.solve(eqs, corners_px.ravel())
-        with Image.open(bundle_dir / view['image']) as img:
+        with Image.open(_resolve_view_image(bundle_dir, view)) as img:
             tex = img.convert('RGB').transform(tex_size, Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BICUBIC)
         tex_path = tex_dir / f'{stem}.jpg'
         tex.save(tex_path, quality=95, subsampling=0)
@@ -707,7 +892,8 @@ def _export_cuboid_files(dims_m, baked_textures, out_dir):
     )
 
 
-def _export_dense_mesh(pts, cols, views, poses, depths, bundle_dir, out_dir, *, voxel_size=0.0015, use_2dgs=False):
+def _export_dense_mesh(pts, cols, views, poses, depths, bundle_dir, out_dir, *,
+                       voxel_size=0.0015, use_2dgs=False, vggt_intrinsics=None):
     import open3d as o3d
     import trimesh
 
@@ -731,14 +917,14 @@ def _export_dense_mesh(pts, cols, views, poses, depths, bundle_dir, out_dir, *, 
             if vid not in poses or vid not in view_by_id:
                 continue
             v = view_by_id[vid]
-            rgb = _load_image_rgb(bundle_dir / v['image'])
+            rgb = _load_image_rgb(_resolve_view_image(bundle_dir, v))
             if d_m.shape[:2] != rgb.shape[:2]:
                 d_m = cv2.resize(d_m, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_NEAREST)
             rgbd = o3d.geometry.RGBDImage.create_from_color_and_depth(
                 o3d.geometry.Image(rgb), o3d.geometry.Image(d_m.astype(np.float32)),
                 depth_scale=1.0, depth_trunc=2.5, convert_rgb_to_intensity=False,
             )
-            K = np.asarray(v['K'], dtype=float)
+            K = np.asarray((vggt_intrinsics or {}).get(vid) or v['K'], dtype=float)
             intr = o3d.camera.PinholeCameraIntrinsic(v['width'], v['height'], K[0, 0], K[1, 1], K[0, 2], K[1, 2])
             vol.integrate(rgbd, intr, np.linalg.inv(poses[vid]))
         mesh_o3d = vol.extract_triangle_mesh()
@@ -774,7 +960,10 @@ def _export_dense_mesh(pts, cols, views, poses, depths, bundle_dir, out_dir, *, 
     tm.export(out_dir / 'model.glb')
     tm.export(out_dir / 'model.obj')
     tm.export(out_dir / 'model.stl')
-    dims_mm = (tm.extents * 1000.0).tolist()
+    try:
+        dims_mm = (tm.bounding_box_oriented.extents * 1000.0).tolist() if len(tm.vertices) >= 4 else (tm.extents * 1000.0).tolist()
+    except Exception:
+        dims_mm = (tm.extents * 1000.0).tolist()
     return dict(
         dims_mm=[round(v, 2) for v in dims_mm],
         watertight=bool(tm.is_watertight),
@@ -842,6 +1031,8 @@ def reconstruct_bundle(bundle_dir, output_dir, *, mode='auto_cuboid', two_pose=F
     if not views:
         raise ValueError('Bundle contains no images')
 
+    views, rot_dir, upright_rotated_views = _prepare_upright_views(views, bundle_dir, output_dir)
+
     timings = {}
     t = time.monotonic()
     masks, mask_backend = generate_masks(views, bundle_dir, output_dir, device=device)
@@ -867,6 +1058,13 @@ def reconstruct_bundle(bundle_dir, output_dir, *, mode='auto_cuboid', two_pose=F
 
     merge_info = None
     pts_all, cols_all = _filter_foreground_points(res_a['points'], res_a['colors'], remove_table_z=0.005)
+    if len(pts_all) < 50 and len(res_a['points']) >= 50:
+        # Thin objects or 2-camera plane tilt can place low points slightly below z=5mm.
+        pts_all, cols_all = _filter_foreground_points(res_a['points'], res_a['colors'], remove_table_z=None)
+        if len(pts_all):
+            z_base = float(np.quantile(pts_all[:, 2], 0.05))
+            pts_all = pts_all.copy()
+            pts_all[:, 2] = pts_all[:, 2] - z_base
     if two_pose and pose_b_views:
         t = time.monotonic()
         up_sign_b = _board_up_sign(pose_b_views)
@@ -895,6 +1093,7 @@ def reconstruct_bundle(bundle_dir, output_dir, *, mode='auto_cuboid', two_pose=F
         export_info = _export_dense_mesh(
             pts_all, cols_all, views, res_a['poses'], res_a['depths'], bundle_dir, output_dir,
             voxel_size=voxel, use_2dgs=(mode == 'high_precision_1mm'),
+            vggt_intrinsics=res_a.get('vggt_intrinsics'),
         )
     timings['mesh_export_s'] = round(time.monotonic() - t, 3)
 
@@ -922,6 +1121,9 @@ def reconstruct_bundle(bundle_dir, output_dir, *, mode='auto_cuboid', two_pose=F
         two_pose_merge=merge_info,
         scale_factor=res_a.get('scale_factor'),
         scale_rmse_mm=scale_rmse_mm,
+        sim3_inliers=res_a.get('sim3_inliers'),
+        sim3_anchors=res_a.get('sim3_anchors'),
+        upright_rotated_views=upright_rotated_views,
         reproj_rmse_px=ba_info.get('reproj_rmse_px'),
         bundle_adjustment=ba_info,
         dimensions_mm=export_info['dims_mm'],
@@ -932,6 +1134,7 @@ def reconstruct_bundle(bundle_dir, output_dir, *, mode='auto_cuboid', two_pose=F
         duration_s=round(time.monotonic() - t0, 3),
         preview_generated=preview_path is not None and preview_path.is_file(),
     )
+    shutil.rmtree(rot_dir, ignore_errors=True)
     (output_dir / 'accuracy_report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     return report
 

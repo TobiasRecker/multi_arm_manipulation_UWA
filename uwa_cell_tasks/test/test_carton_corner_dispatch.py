@@ -77,7 +77,7 @@ def pilot(monkeypatch, *, travel_m=.0005, clearance_m=None, lateral_drift=0., st
 
 def test_only_exact_single_probe_and_reverses_are_reviewed(monkeypatch):
     plan, model = pilot(monkeypatch)
-    _, probe, _, nominal, _ = execution.validated_pilot(plan, model)
+    _, probe, _, nominal, _, _ = execution.validated_pilot(plan, model)
     assert [group['phase'] for group in nominal] == ['approach', 'probe', 'reverse', 'return']
     plan['sequence'].insert(2, probe)
     with pytest.raises(ValueError, match='exactly one probe'):
@@ -101,7 +101,7 @@ def test_corner_execution_rejects_changed_branch_or_preview_only(monkeypatch, ch
 @pytest.mark.parametrize('travel_m, clearance_m', [(.030, .027), (.011, .008)])
 def test_extended_probe_binds_travel_and_preserves_the_checked_reverse(monkeypatch, travel_m, clearance_m):
     plan, model = pilot(monkeypatch, travel_m=travel_m, clearance_m=clearance_m)
-    _, probe, _, nominal, _ = execution.validated_pilot(plan, model)
+    _, probe, _, nominal, _, _ = execution.validated_pilot(plan, model)
     steps = probe['steps']
     assert len(steps) == round(travel_m / .0005)
     assert steps[-1]['distance_m'] == travel_m
@@ -137,6 +137,27 @@ def test_nominal_probe_qualifies_22_to_28_mm_with_30_mm_total_travel(monkeypatch
     probe['last_possible_contact_m'] = .030
     with pytest.raises(ValueError, match='Nominal contact interval'):
         execution.validated_pilot(plan, model)
+
+
+@pytest.mark.parametrize('tolerance_m, nominal, accepted', [
+    (None, False, 10.), (.01, False, 10.), (.012, True, 12.), (.01, True, 10.),
+    (.011, True, 11.), (.012, False, None), (.013, True, None), (.009, True, None),
+])
+def test_corner_tolerance_is_read_from_the_plan_with_a_12_mm_nominal_cap(monkeypatch, tolerance_m,
+                                                                        nominal, accepted):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.022)
+    if nominal:
+        plan['tool_profile']['geometry_source'] = 'nominal'
+        plan['probe_settings'].update(maximum_depth_m=.008, axial_uncertainty_m=.003)
+        plan['sequence'][1]['last_possible_contact_m'] = .028
+    plan.pop('corner_tolerance_m', None)
+    if tolerance_m is not None:
+        plan['corner_tolerance_m'] = tolerance_m
+    if accepted is None:
+        with pytest.raises(ValueError, match='corner tolerance'):
+            execution.validated_pilot(plan, model)
+    else:
+        assert execution.validated_pilot(plan, model)[-1] == pytest.approx(accepted)
 
 
 @pytest.mark.parametrize('changed, reason', [

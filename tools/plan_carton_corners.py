@@ -20,7 +20,8 @@ from carton_corner_viewer import write_viewer
 from carton_corner_operation_route import improve_corner_prefix, load_qualified_reference, preview_groups
 from carton_pen_operations import resolve_pen_operation
 from carton_corner_geometry import (
-    CORNERS, HERE, PHYSICAL_LINKS, approach_directions, approach_rotation, build_scene, clip_contact_cloud, first_surface,
+    CORNERS, HERE, PHYSICAL_LINKS, approach_directions, approach_rotation, build_scene, clip_contact_cloud,
+    first_surface, hull_box_vertices,
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
 )
 
@@ -55,6 +56,33 @@ def _offset_pose(pose, delta):
     return moved
 
 
+# Coarse-to-fine roll order for the nominal closed-gripper pilot. Testing the
+# four quarter turns first keeps the cheap, unambiguous tool orientations ahead
+# of the 15-degree refinements that would otherwise consume the IK budget.
+COARSE_ROLLS_DEG = (0., 90., 180., 270.)
+DIAGONAL_ROLLS_DEG = (45., 135., 225., 315.)
+
+
+def nominal_roll_order():
+    coarse = [np.deg2rad(value) for value in COARSE_ROLLS_DEG]
+    diagonal = [np.deg2rad(value) for value in DIAGONAL_ROLLS_DEG]
+    rest = [np.deg2rad(value) for value in range(0, 360, 15)
+            if value not in COARSE_ROLLS_DEG and value not in DIAGONAL_ROLLS_DEG]
+    return (*coarse, *diagonal, *rest)
+
+
+def nominal_travel_grid(start, latest, increment):
+    """Descending search travels strictly beyond ``latest``.
+
+    ``execute_carton_corner_contact`` requires ``0 < first < last < travel`` for
+    the last possible contact, so the final travel must stay strictly greater
+    than the latest contact position (e.g. 28.5 mm for a 28.0 mm latest).
+    """
+    count = int(np.floor((start - latest) / increment + 1e-9))
+    grid = [float(start - index * increment) for index in range(max(count, 0) + 1)]
+    return [travel for travel in grid if travel > latest + 1e-6]
+
+
 class HeldPath(list):
     def __init__(self, states, reference=None):
         super().__init__(states)
@@ -77,6 +105,14 @@ class CornerPlanner:
         if self.nominal:
             faces = ConvexHull(scene.tool_cloud).simplices
             self.tip_edges = np.unique(np.sort(np.vstack((faces[:, :2], faces[:, 1:], faces[:, ::2])), axis=1), axis=0)
+            self.tip_hulls = []
+            for cloud in scene.tip_clouds:
+                hull = ConvexHull(cloud - self.tool_point)
+                faces = hull.simplices
+                edges = np.unique(np.sort(np.vstack((faces[:, :2], faces[:, 1:], faces[:, ::2])), axis=1), axis=0)
+                self.tip_hulls.append((hull.points, edges, hull.equations))
+            self.shell_low = np.array([box['lo'] for box in scene.shell_boxes]) - self.teacher.dimensions / 2
+            self.shell_high = np.array([box['hi'] for box in scene.shell_boxes]) - self.teacher.dimensions / 2
         self.probe_envelope = probe_envelope(scene, self.probe['maximum_speed_m_s'])
         self.holder_chain = self.teacher.problem.chains[drawing.HOLDERS[0]]
         self.worker_chain = self.teacher.problem.chains[drawing.WORKER]
@@ -128,19 +164,33 @@ class CornerPlanner:
 
     def _allow_tip(self, allowed):
         if self.physical:
-            self.teacher.held_model.scene.allowed_collision_matrix.set_entry(
-                'air_demo_carton', self.contact_link, allowed)
+            links = self.scene.tool.get('contact_links') or [self.contact_link]
+            for link in links:
+                self.teacher.held_model.scene.allowed_collision_matrix.set_entry('air_demo_carton', link, allowed)
 
     def nominal_contact_bound(self, rotation, point, corner, outward, uncertainty):
         half = self.scene.outer / 2
         cloud = (self.scene.tool_cloud - self.tool_point) @ rotation.T + point
         cloud = clip_contact_cloud(cloud, self.tip_edges, outward, abs(outward) @ half + uncertainty)
-        half += uncertainty * abs(outward)
-        return max(
-            max(float(np.linalg.norm(point - shifted_corner)),
-                (overlap_radius(cloud, half, shifted_corner) or 0.) if len(cloud) else 0.)
-            for shifted_corner in (corner - uncertainty * outward, corner + uncertainty * outward)
-        )
+        shift = uncertainty * outward
+        bounds = [float(np.linalg.norm(point - location)) for location in (corner - shift, corner + shift)]
+        if len(cloud):
+            low = np.maximum(self.shell_low - abs(shift), cloud.min(axis=0))
+            high = np.minimum(self.shell_high + abs(shift), cloud.max(axis=0))
+            overlaps = np.all(low <= high, axis=1)
+            if overlaps.any():
+                for location in (corner - shift, corner + shift):
+                    extent = np.maximum(abs(low[overlaps] - location), abs(high[overlaps] - location))
+                    bounds.append(float(np.linalg.norm(extent, axis=1).max()))
+                if max(bounds) > self.tolerance:
+                    bounds = bounds[:2]
+                    for shell_low, shell_high in zip(low[overlaps], high[overlaps], strict=True):
+                        for hull in self.tip_hulls:
+                            touch = hull_box_vertices(*hull, rotation, point, shell_low, shell_high)
+                            if len(touch):
+                                for location in (corner - shift, corner + shift):
+                                    bounds.append(float(np.linalg.norm(touch - location, axis=1).max()))
+        return max(bounds)
 
     def check(self, state, approach=None, *, intersect_allowed=False):
         pose = self.object_pose(state)
@@ -175,12 +225,13 @@ class CornerPlanner:
                 if any(not self.teacher.full_check(alternative, state)
                        for alternative in self.scene.stationary_poses[1:]):
                     raise ValueError('Collision with a holder-based carton pose')
-                centers, _ = self.teacher.problem.spheres.planning_world(state)
-                points = centers[drawing.WORKER]
-                low, high = self.scene.support_bounds
-                distance = np.linalg.norm(np.maximum(np.maximum(low - points, points - high), 0.), axis=1)
-                if np.any(distance <= self.teacher.problem.spheres.radii[drawing.WORKER]):
-                    raise ValueError('Working-arm geometry enters the support envelope below the carton')
+                if self.scene.support_bounds is not None:
+                    centers, _ = self.teacher.problem.spheres.planning_world(state)
+                    points = centers[drawing.WORKER]
+                    low, high = self.scene.support_bounds
+                    distance = np.linalg.norm(np.maximum(np.maximum(low - points, points - high), 0.), axis=1)
+                    if np.any(distance <= self.teacher.problem.spheres.radii[drawing.WORKER]):
+                        raise ValueError('Working-arm geometry enters the support envelope below the carton')
         finally:
             self._allow_tip(False)
         return bound
@@ -316,7 +367,7 @@ class CornerPlanner:
         guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
         checked, candidates, counts = 0, [], {}
         if pen_operation is None:
-            rolls = np.deg2rad(range(0, 360, 15)) if self.nominal else (0., np.pi / 2, np.pi, -np.pi / 2)
+            rolls = nominal_roll_order() if self.nominal else (0., np.pi / 2, np.pi, -np.pi / 2)
             local_rolls = [(Rotation.from_rotvec([0., 0., roll]).as_matrix(), None) for roll in rolls]
             combinations = product(directions, local_rolls)
         else:
@@ -324,32 +375,53 @@ class CornerPlanner:
             local_rolls = tuple(pen_orientation_variants(np.eye(3), pen_operation, samples=8))
             combinations = ((direction, roll) for roll in local_rolls for direction in directions)
         surfaces = {}
+
+        def hits_for(direction):
+            direction_key = tuple(direction)
+            if direction_key not in surfaces:
+                hit = self.corner_surface(corner, direction, signs)
+                hits = [] if hit is None else [hit]
+                if self.nominal:
+                    for inset, axis in product((.001, .002, .004), range(3)):
+                        if abs(direction[axis]) > .95:
+                            continue
+                        target = corner.copy()
+                        target[axis] -= inset * signs[axis]
+                        new = first_surface(self.teacher.triangles, target, direction)
+                        if new is not None and all(np.linalg.norm(new - old) > .0001 for old in hits):
+                            hits.append(new)
+                surfaces[direction_key] = hits
+            return surfaces[direction_key]
+
         def targets():
-            for direction, roll in combinations:
-                direction_key = tuple(direction)
-                if direction_key not in surfaces:
-                    hit = self.corner_surface(corner, direction, signs)
-                    hits = [] if hit is None else [hit]
-                    if self.nominal:
-                        for inset, axis in product((.001, .002, .004), range(3)):
-                            if abs(direction[axis]) > .95:
-                                continue
-                            target = corner.copy()
-                            target[axis] -= inset * signs[axis]
-                            new = first_surface(self.teacher.triangles, target, direction)
-                            if new is not None and all(np.linalg.norm(new - old) > .0001 for old in hits):
-                                hits.append(new)
-                    surfaces[direction_key] = hits
-                for surface in surfaces[direction_key]:
-                    yield direction, roll, surface
+            if not (self.nominal and pen_operation is None):
+                for direction, roll in combinations:
+                    for surface in hits_for(direction):
+                        yield direction, roll, surface
+                return
+            # Coarse-to-fine: every direction first offers only its primary
+            # corner hit at the coarse rolls, so an inset surface or a 15-deg
+            # step can never exhaust the IK budget before the main axes and
+            # their 15/30-deg tilts have been tried.
+            for roll in rolls:
+                local = (Rotation.from_rotvec([0., 0., roll]).as_matrix(), None)
+                for direction in directions:
+                    primary = hits_for(direction)[:1]
+                    for surface in primary:
+                        yield direction, local, surface
+            for roll in rolls:
+                local = (Rotation.from_rotvec([0., 0., roll]).as_matrix(), None)
+                for direction in directions:
+                    for surface in hits_for(direction)[1:]:
+                        yield direction, local, surface
 
         for direction, (relative_rotation, roll_value), surface in targets():
             direction_key = tuple(direction)
             if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
                 continue
-            if self.physical and np.linalg.norm(surface - corner) > .006:
+            if self.physical and not self.nominal and np.linalg.norm(surface - corner) > .006:
                 continue
-            if np.linalg.norm(surface - corner) + uncertainty > .007:
+            if not self.nominal and np.linalg.norm(surface - corner) + uncertainty > .007:
                 continue
             travels = [self.search_travel()]
             if self.nominal:
@@ -357,7 +429,7 @@ class CornerPlanner:
                 pre_distance = self.probe['clearance_m'] + uncertainty
                 latest = self.probe['clearance_m'] + 2 * uncertainty
                 increment = self.probe['maximum_step_m']
-                travels = [travel for travel in np.arange(travels[0], latest + increment / 2., -increment)
+                travels = [travel for travel in nominal_travel_grid(travels[0], latest, increment)
                            if self.nominal_contact_bound(nominal_rotation, surface + direction * (pre_distance - travel),
                                                          corner, direction, uncertainty) <= self.tolerance]
                 if not travels:
@@ -783,7 +855,7 @@ def main():
     tool_options.add_argument('--tool-profile', type=Path)
     tool_options.add_argument('--nominal-gripper', action='store_true',
                               help='Preview a first contact using the closed CAD gripper and nominal corners.')
-    parser.add_argument('--nominal-finger', choices=('left', 'right'), default='right')
+    parser.add_argument('--nominal-finger', choices=('left', 'right', 'both'), default='right')
     parser.add_argument('--layout', type=Path)
     parser.add_argument('--supported-preview', action='store_true',
                         help='Plan a model-only upper corner with stationary holders and supports underneath.')
@@ -806,6 +878,8 @@ def main():
         parser.error('The supported preview requires a nominal first-corner plan with a measured repeated grip.')
     tool = (dict(kind='closed_gripper', geometry_source='nominal', contact_link=PHYSICAL_LINKS[args.nominal_finger == 'right'])
             if args.nominal_gripper else read_tool(args.tool_profile))
+    if args.nominal_gripper and args.nominal_finger == 'both':
+        tool['contact_links'] = list(PHYSICAL_LINKS)
     physical = tool['kind'] == 'closed_gripper'
     if args.recipe is None:
         args.recipe = DEFAULT_NOMINAL_RECIPE if args.nominal_gripper else (

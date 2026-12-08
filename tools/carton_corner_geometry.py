@@ -56,7 +56,13 @@ def read_recipe(path, *, physical=False, nominal=False):
         travel = min(probe['maximum_depth_m'], probe['maximum_travel_m'] - probe['clearance_m'])
         if not 0. < probe['axial_uncertainty_m'] <= .003 or 2 * probe['axial_uncertainty_m'] >= travel:
             raise ValueError('Nominal corner uncertainty must leave room for force detection')
-    if recipe['corner_tolerance_m'] != .01:
+    tolerance = recipe['corner_tolerance_m']
+    if nominal:
+        # The closed-gripper pilot reaches the corner rim at 10-12 mm because
+        # the parallel jaw cannot enter the vertex more deeply.
+        if not .01 - 1e-9 <= tolerance <= .012 + 1e-9:
+            raise ValueError('The reviewed nominal corner tolerance is 10 to 12 mm')
+    elif tolerance != .01:
         raise ValueError('The reviewed corner tolerance is 10 mm')
     return recipe
 
@@ -130,7 +136,8 @@ def _closed_scene(teacher, tool, directory):
                 'air_demo_carton', f'{holder}_robotiq_85_{side}_finger_tip_link', True)
     teacher.held_model = closed
     geometry = Geometry(problem.original_description, problem.names)
-    bodies = [body for body in geometry.bodies[drawing.WORKER] if body.link == tool['contact_link']]
+    links = tool.get('contact_links') or [tool['contact_link']]
+    bodies = [body for body in geometry.bodies[drawing.WORKER] if body.link in links]
     if not bodies:
         raise ValueError('Closed-gripper feature is absent from the collision geometry')
     jaw = problem.names[drawing.WORKER][6]
@@ -141,8 +148,8 @@ def _closed_scene(teacher, tool, directory):
     # A registration can select a small surface patch but cannot invent a remote tip.
     frames = geometry.fk.frames(teacher.nominal_jaws)
     tool_frame = frames[drawing.WORKER + '_tool0']
-    cloud = np.concatenate([body.world_visual(frames) for body in bodies])
-    tool_cloud = (cloud - tool_frame[:3, 3]) @ tool_frame[:3, :3]
+    tip_clouds = tuple((body.world_visual(frames) - tool_frame[:3, 3]) @ tool_frame[:3, :3] for body in bodies)
+    tool_cloud = np.concatenate(tip_clouds)
     if nominal:
         # The Robotiq insertion axis in this mounting is tool0 +Z.
         front = tool_cloud[tool_cloud[:, 2] >= tool_cloud[:, 2].max() - 1e-7]
@@ -151,24 +158,104 @@ def _closed_scene(teacher, tool, directory):
             corner: dict(centered_carton_m=(signs * teacher.dimensions / 2).tolist())
             for corner, signs in CORNERS.items() if signs[1] > 0
         }
-    if np.linalg.norm(tool_cloud - tool['tool0_point_m'], axis=1).min() > .015:
+    if not nominal and np.linalg.norm(tool_cloud - tool['tool0_point_m'], axis=1).min() > .015:
         raise ValueError('Measured contact point is not near the selected closed finger geometry')
-    return tool_cloud
+    return tool_cloud, tip_clouds
+
+
+LAYOUT_CONFIG = HERE / 'uwa_cell_description/config'
+# The PRO layout the N100 snapshot was matched against before the 2026-12-08
+# OAK4 remount changed the shared calibrated layout's physical geometry.
+N100_MATCHED_LAYOUT = {
+    'base_layout': 'cell_layout.yaml',
+    'calibration_profile': 'calibration/hardware_20261130_pro_optics_v1/profile.json',
+    'physical_geometry': 'calibration/pro_boards_20261130/offline_geometry.json',
+}
+
+
+def n100_matched_layout(output):
+    """Write the previous N100-matched PRO layout with absolute references.
+
+    ``load_layout`` resolves ``base_layout``, ``calibration_profile`` and
+    ``physical_geometry`` against the directory of the referencing file. An
+    absolute temporary copy can therefore live in the plan output and be read
+    back unchanged, without editing the shared calibrated cell layout.
+    """
+    config = LAYOUT_CONFIG
+    paths = {key: str((config / name).resolve()) for key, name in N100_MATCHED_LAYOUT.items()}
+    for key in ('base_layout', 'calibration_profile', 'physical_geometry'):
+        if not Path(paths[key]).is_file():
+            raise ValueError(f'The N100-matched layout is missing its {key}')
+    path = Path(output) / 'n100-matched-layout.yaml'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('# Generated for an exact-hash snapshot match; do not edit.\n'
+                    + yaml.safe_dump(paths, sort_keys=False))
+    return path
+
+
+def support_footprint(outer, poses, allowance=.003):
+    """Support envelope under every possible carton pose below the held rim."""
+    base = corners(outer / 2)
+    base = base[base[:, 2] < 0.]
+    footprint = np.concatenate([base @ pose[:3, :3].T + pose[:3, 3] for pose in poses])
+    low, high = footprint.min(axis=0) - allowance, footprint.max(axis=0) + allowance
+    low[2] = -np.inf
+    return low, high
+
+
+def holder_grip_center(problem, start, offsets, holders):
+    """Carton pose from the two right holders, widening only on a real disagreement.
+
+    Returns ``(center, offsets, stationary_poses, grip_error)``. ``stationary_poses``
+    stays empty when the strict 0.10 mm / 1 mrad repeat pose holds, so the normal
+    corner route keeps its single audited carton pose. On a holder disagreement
+    outside that bound the mean pilot grip is used and every collision is checked
+    against the mean pose plus both individual right-holder estimates.
+    """
+    try:
+        center = drawing.measured_repeat_pose(problem, start, offsets)
+    except ValueError:
+        from carton_sync_geometry import fit_pilot_grip
+
+        center, offsets, grip_error = fit_pilot_grip(problem, start, offsets)
+        measured = tuple(problem.chains[arm].forward(start) @ np.linalg.inv(offsets[arm])
+                         for arm in holders)
+        return center, offsets, (center, *measured), grip_error
+    return center, offsets, (), None
 
 
 def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=None, repeat=None,
                 layout_path=None, supported_preview=False):
     proof, archived, reference_sha256 = load_reference(reference)
     cfg_dir = HERE / 'uwa_cell_motion/config'
+    cfg = drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml')
+    inventory = HERE / 'config/hardware_inventory.yaml'
     task_cfg = yaml.safe_load((HERE / 'uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml').read_text())
-    problem = drawing.lightweight_hardware_problem(
-        output / 'model', drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml'),
-        HERE / 'config/hardware_inventory.yaml', layout_path)
+    problem = drawing.lightweight_hardware_problem(output / 'model', cfg, inventory, layout_path)
     identity = model_identity(problem)
+    matched_layout = None
     observed = None
     if snapshot is not None:
         data = json.loads(snapshot.read_bytes())
         observed = data.get('snapshot', data)
+        if observed.get('model_identity') != identity and layout_path is None:
+            # Only an exact hash match may replace the calibrated layout. Any
+            # near miss keeps the hard snapshot/model mismatch error.
+            fallback = n100_matched_layout(output)
+            candidate = drawing.lightweight_hardware_problem(
+                output / 'model-n100-matched', drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml'),
+                inventory, fallback)
+            candidate_identity = model_identity(candidate)
+            if candidate_identity == observed.get('model_identity'):
+                problem, identity = candidate, candidate_identity
+                matched_layout = dict(
+                    layout=str(fallback), layout_sha256=drawing.sha256_file(fallback),
+                    physical_geometry=str((LAYOUT_CONFIG / N100_MATCHED_LAYOUT['physical_geometry']).resolve()),
+                    physical_geometry_sha256=drawing.sha256_file(
+                        LAYOUT_CONFIG / N100_MATCHED_LAYOUT['physical_geometry']),
+                    calibration_profile=str(
+                        (LAYOUT_CONFIG / N100_MATCHED_LAYOUT['calibration_profile']).resolve()),
+                    model_identity=candidate_identity)
         if observed.get('model_identity') != identity:
             raise ValueError('Snapshot and local cell model differ')
     obstacles = drawing.right_table_mount_obstacles(problem.original_description)
@@ -194,7 +281,10 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                         hi=np.max(s['vertices'], axis=0).tolist()) for s in shapes]
     held = drawing.build_held_fcl_model(problem, shapes, obstacles, output / 'held', physical=True)
     grip_options = {}
-    if supported_preview:
+    if supported_preview or observed is not None:
+        # The wider measured grip bound only permits binding at all; an exact
+        # hash-verified cell model and both holder poses are still checked, and
+        # build_scene narrows the carton pose again below.
         from carton_sync_geometry import MEASURED_GRIP_LIMITS
 
         grip_options['measured_grip_limits'] = MEASURED_GRIP_LIMITS
@@ -220,23 +310,30 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                 raise ValueError('The held-carton lift evidence changed during start binding.')
             offsets = {arm: np.linalg.solve(center, problem.chains[arm].forward(lift_record['start_q']))
                        for arm in drawing.HOLDERS}
+        binding = dict(bound['metadata'])
+
+        def holder_estimates(measured_offsets):
+            # Each right holder implies its own carton pose from measured joints.
+            return tuple(problem.chains[arm].forward(start) @ np.linalg.inv(measured_offsets[arm])
+                         for arm in drawing.HOLDERS)
+
         if supported_preview:
             from carton_sync_geometry import fit_pilot_grip
 
-            stationary_poses = tuple(problem.chains[arm].forward(start) @ np.linalg.inv(offsets[arm])
-                                     for arm in drawing.HOLDERS)
+            measured = holder_estimates(offsets)
             center, offsets, grip_error = fit_pilot_grip(problem, start, offsets)
-            stationary_poses = (center, *stationary_poses)
-            base = corners(outer / 2)
-            base = base[base[:, 2] < 0.]
-            footprint = np.concatenate([base @ pose[:3, :3].T + pose[:3, 3] for pose in stationary_poses])
-            allowance = .003
-            support_bounds = (footprint.min(axis=0) - allowance, footprint.max(axis=0) + allowance)
-            support_bounds[0][2] = -np.inf
+            stationary_poses = (center, *measured)
+            support_bounds = support_footprint(outer, stationary_poses)
         elif observed is not None:
-            center = drawing.measured_repeat_pose(problem, start, offsets)
+            center, offsets, stationary_poses, grip_error = holder_grip_center(
+                problem, start, offsets, drawing.HOLDERS)
+            if stationary_poses:
+                # The support envelope belongs to --supported-preview only;
+                # installing it here would fence the worker arm out of the
+                # whole area below the held carton.
+                binding['measured_holder_grip_error'] = grip_error
+                binding['measured_holder_grip_fallback'] = 'mean_and_both_right_holder_poses'
         jaws = bound['nominal_jaws']
-        binding = dict(bound['metadata'])
         if observed is not None:
             corner = center.copy()
             corner[:3, 3] -= center[:3, :3] @ (dims / 2)
@@ -244,6 +341,8 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                            T_world_held_corner=corner.tolist())
             if supported_preview:
                 binding['measured_holder_grip_error'] = grip_error
+        if matched_layout is not None:
+            binding['matched_layout_geometry'] = matched_layout
     else:
         start = archived['approach_y_max']['start']
         offsets = {arm: np.asarray(raw) for arm, raw in proof['grasp_offsets'].items()}
@@ -253,11 +352,14 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
         if drawing.sha256_file(lift_proof) != binding['weigh_proof_sha256']:
             raise ValueError('Archived weigh-lift proof changed')
         jaws = json.loads(lift_proof.read_bytes())['nominal_contact_joints']
+        if matched_layout is not None:
+            binding = dict(binding, matched_layout_geometry=matched_layout)
     teacher = drawing.Measured1to1Teacher(
         problem, held, dims, triangles, center, start,
         {arm: np.eye(4) for arm in drawing.ROBOT_IDS}, offsets, [], jaws, held_above_table=True)
     teacher.speed_percent = speed_percent
-    tool_cloud = _closed_scene(teacher, tool, output / 'closed-held') if tool['kind'] == 'closed_gripper' else None
+    tool_cloud, tip_clouds = (_closed_scene(teacher, tool, output / 'closed-held')
+                              if tool['kind'] == 'closed_gripper' else (None, ()))
     if tool_cloud is not None:
         for corner, measurement in tool['corners'].items():
             if np.linalg.norm(np.asarray(measurement['centered_carton_m']) - CORNERS[corner] * dims / 2) > .01:
@@ -267,7 +369,8 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
     return SimpleNamespace(teacher=teacher, proof=proof, archived=archived, reference_sha256=reference_sha256,
                            start=start, center=center, outer=outer, limits=limits, envelope=envelope,
                            tool=tool, tool_cloud=tool_cloud, identity=identity, binding=binding, bound=bound,
-                           shell_boxes=shell_boxes, stationary_poses=stationary_poses, support_bounds=support_bounds)
+                           shell_boxes=shell_boxes, stationary_poses=stationary_poses, support_bounds=support_bounds,
+                           tip_clouds=tip_clouds)
 
 
 def approach_directions(signs):
@@ -330,6 +433,35 @@ def clip_contact_cloud(cloud, edges, axis, plane):
     a, b = edges[inside[edges[:, 0]] != inside[edges[:, 1]]].T
     fractions = projections[a] / (projections[a] - projections[b])
     return np.concatenate((cloud[inside], cloud[a] + fractions[:, None] * (cloud[b] - cloud[a])))
+
+
+BOX_EDGES = np.array([(i, j) for i, j in combinations(range(8), 2) if (i ^ j).bit_count() == 1])
+BOX_NORMALS = np.vstack((np.eye(3), -np.eye(3)))
+
+
+def segment_vertices(vertices, edges, normals, bounds):
+    """Endpoints of convex-polyhedron edge intervals inside the given planes."""
+    start, end = vertices[edges].transpose(1, 0, 2)
+    delta = end - start
+    remaining = bounds - start @ normals.T
+    slope = delta @ normals.T
+    parallel = abs(slope) <= 1e-12
+    fractions = np.divide(remaining, slope, out=np.zeros_like(slope), where=~parallel)
+    first = np.maximum(0., np.where(slope < -1e-12, fractions, -np.inf).max(axis=1))
+    last = np.minimum(1., np.where(slope > 1e-12, fractions, np.inf).min(axis=1))
+    valid = (first <= last) & ~np.any(parallel & (remaining < -1e-12), axis=1)
+    return np.concatenate((start[valid] + delta[valid] * first[valid, None],
+                           start[valid] + delta[valid] * last[valid, None]))
+
+
+def hull_box_vertices(cloud, edges, equations, rotation, translation, low, high):
+    """Vertex candidates of one fingertip hull intersected with a carton shell box."""
+    points = cloud @ rotation.T + translation
+    box = corners((high - low) / 2) + (low + high) / 2
+    normals = equations[:, :3] @ rotation.T
+    bounds = normals @ translation - equations[:, 3]
+    return np.concatenate((segment_vertices(points, edges, BOX_NORMALS, np.r_[high, -low]),
+                           segment_vertices(box, BOX_EDGES, normals, bounds)))
 
 
 def probe_envelope(scene, speed):

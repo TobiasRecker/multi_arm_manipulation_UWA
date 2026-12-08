@@ -6,7 +6,7 @@
     "x_min_y_max_z_max", "x_max_y_max_z_max", "x_min_y_max_z_min", "x_max_y_max_z_min",
     "x_max_y_min_z_min", "x_min_y_min_z_min", "x_min_y_min_z_max", "x_max_y_min_z_max"
   ],
-  "corner_tolerance_m": 0.01,
+  "corner_tolerance_m": 0.012,
   "probe": {
     "clearance_m": 0.022,
     "maximum_travel_m": 0.03,

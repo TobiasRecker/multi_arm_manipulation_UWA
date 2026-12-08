@@ -55,6 +55,7 @@ MAX_DEPTH_M = .003
 MAX_NOMINAL_DEPTH_M = .008
 MAX_CLEARANCE_M = .027
 CORNER_TOLERANCE_MM = 10.
+MAX_NOMINAL_CORNER_TOLERANCE_MM = 12.
 
 
 def atomic_write(path, data):
@@ -131,12 +132,27 @@ def check_group(group, start, envelope, *, probe=False):
     return group['end']
 
 
+def corner_tolerance_mm(plan):
+    """Reviewed corner tolerance: 10 mm, or up to 12 mm for the nominal pilot."""
+    value = plan.get('corner_tolerance_m', CORNER_TOLERANCE_MM / 1000)
+    if not finite_number(value):
+        raise ValueError('Invalid corner tolerance in the reviewed plan.')
+    nominal = plan.get('tool_profile', {}).get('geometry_source') == 'nominal'
+    limit = MAX_NOMINAL_CORNER_TOLERANCE_MM if nominal else CORNER_TOLERANCE_MM
+    tolerance = 1000 * value
+    if not CORNER_TOLERANCE_MM - 1e-6 <= tolerance <= limit + 1e-6:
+        raise ValueError(f'The reviewed corner tolerance {tolerance:.2f} mm exceeds the '
+                         f'{"12" if nominal else "10"} mm limit.')
+    return tolerance
+
+
 def validated_pilot(plan, problem):
     """Validate structural pilot plan fields before execution."""
     if (plan.get('schema_version') != 1 or plan.get('kind') != TASK
             or plan.get('success') is not True or plan.get('executable') is not True
             or plan['tool_profile'].get('kind') != 'closed_gripper'):
         raise ValueError('Expected an executable corner plan with closed gripper geometry.')
+    tolerance_mm = corner_tolerance_mm(plan)
     start = plan['start']
     limits = drawing_limits(plan['speed_percent'])
     probe_chain = Chain(problem.original_description, 'world', WORKER + '_tool0')
@@ -178,7 +194,7 @@ def validated_pilot(plan, problem):
         nominal.extend(step['reverse'] for step in reversed(steps))
     if len(probes) != 1:
         raise ValueError('Expected exactly one probe entry.')
-    return before, probes[0], after, nominal, physical_point
+    return before, probes[0], after, nominal, physical_point, tolerance_mm
 
 
 def worker_gripper(client, profile):
@@ -216,7 +232,7 @@ def run(args):
         if status['session_id'] != args.session or status['settings']['speed_percent'] != plan['speed_percent']:
             raise ValueError('Session or corner-task speed settings changed.')
         problem = lightweight_hardware_problem(path.parent / 'native-model', config(HW_CONFIG), INVENTORY)
-        before, probe, after, nominal, physical_point = validated_pilot(plan, problem)
+        before, probe, after, nominal, physical_point, tolerance_mm = validated_pilot(plan, problem)
         rotations = {arm: Chain(problem.original_description, 'world', arm + '_base').forward({})[:3, :3].tolist()
                      for arm in ARMS}
         image = entry_photo(args.photo, args.metadata, args.after, time.time(), entry_state_sha256=args.sha256)
@@ -319,7 +335,7 @@ def run(args):
                     world_from_carton = np.asarray(probe['T_world_carton'])
                     world_interval = np.asarray([start_point, measured])
                     carton_interval = (world_interval - world_from_carton[:3, 3]) @ world_from_carton[:3, :3]
-                    return dict(within_tolerance=bound is not None and bound <= CORNER_TOLERANCE_MM,
+                    return dict(within_tolerance=bound is not None and bound <= tolerance_mm,
                                 corner_id=corner, max_corner_error_mm=bound,
                                 force_threshold_interval_world_m=world_interval.tolist(),
                                 estimated_feature_position_world_m=world_interval.mean(axis=0).tolist(),

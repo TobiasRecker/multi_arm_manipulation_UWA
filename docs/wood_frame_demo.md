@@ -67,6 +67,10 @@ sealed plan in the adjacent `browser-gazebo-reference` directory.
 
 ## Real cell commissioning
 
+The [3D-printed upright holder](../hardware/wood_frame_upright/README.md)
+fits the proposed 70 × 35 mm stock and bolts to a mounting surface. Its
+open bottom lets the timber rest directly on that surface.
+
 The hardware stage remains pending. It requires measured stock and fixture
 geometry, a calibrated screwdriver and tool envelope, manual screw staging,
 and an approved way to confirm each insertion. Qualify tool engagement on a
