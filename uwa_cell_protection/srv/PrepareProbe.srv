@@ -1,0 +1,7 @@
+# Reserve the given FollowJointTrajectory goal UUID and tare at its free preposition.
+unique_identifier_msgs/UUID goal_id
+geometry_msgs/Vector3 direction_base
+float64 force_threshold_n
+---
+bool success
+string message

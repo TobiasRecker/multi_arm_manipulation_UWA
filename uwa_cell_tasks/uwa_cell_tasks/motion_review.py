@@ -13,11 +13,13 @@ import uuid
 TASK = "carton_supported_grasp"
 DRAWING_TASK = "carton_drawing_continuation"
 CORNER_TASK = "carton_corner_contact"
+PROBE_TASK = "directional_probe"
 SYNC_TASK = "carton_sync_pilot"
-SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, SYNC_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
+SUPPORTED_TASKS = {TASK, DRAWING_TASK, CORNER_TASK, PROBE_TASK, SYNC_TASK, "pen_holder_grasp", "return_to_home", "camera_calibration"}
 TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_speed_percent",
                    SYNC_TASK: "sync_speed_percent"}
-TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact", SYNC_TASK: "synchronized carton grasp"}
+TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact", PROBE_TASK: "directional probe",
+               SYNC_TASK: "synchronized carton grasp"}
 START_PERCENT = 100 / 3
 SYNC_MAX_SPEED_PERCENT = 50.
 RISKS = {"low": 1, "medium": 2, "high": 3}

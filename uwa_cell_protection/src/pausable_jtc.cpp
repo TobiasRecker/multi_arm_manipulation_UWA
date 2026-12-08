@@ -13,13 +13,72 @@
 #include <nlohmann/json.hpp>
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp_action/create_server.hpp>
+#include <realtime_tools/realtime_thread_safe_box.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "uwa_cell_protection/directional_probe.hpp"
 #include "uwa_cell_protection/pause_ramp.hpp"
+#include "uwa_cell_protection/srv/get_probe_status.hpp"
+#include "uwa_cell_protection/srv/prepare_probe.hpp"
 
 namespace uwa_cell_protection
 {
 using Json = nlohmann::json;
+using GoalID = rclcpp_action::GoalUUID;
+
+enum class ProbeState
+{
+  Idle, Taring, Ready, Running, Braking, Settling, ForceLimit, TravelExhausted, Canceled,
+  MeasurementUnavailable, ControllerError
+};
+
+static bool probe_terminal(ProbeState state)
+{
+  return state >= ProbeState::ForceLimit;
+}
+
+static const char * probe_state_name(ProbeState state)
+{
+  switch (state) {
+    case ProbeState::Idle: return "idle";
+    case ProbeState::Taring: return "taring";
+    case ProbeState::Ready: return "ready";
+    case ProbeState::Running: return "running";
+    case ProbeState::Braking:
+    case ProbeState::Settling: return "braking";
+    case ProbeState::ForceLimit: return "force_limit";
+    case ProbeState::TravelExhausted: return "travel_exhausted";
+    case ProbeState::Canceled: return "canceled";
+    case ProbeState::MeasurementUnavailable: return "measurement_unavailable";
+    case ProbeState::ControllerError: return "controller_error";
+  }
+  return "controller_error";
+}
+
+struct ProbeRequest
+{
+  GoalID id{};
+  ProbeVector direction{};
+  double threshold = 0.0;
+};
+
+struct ProbeReport
+{
+  GoalID id{};
+  ProbeState state = ProbeState::Idle;
+  double tare_force = missing_probe_value;
+  double tare_scatter = missing_probe_value;
+  double trigger_force = missing_probe_value;
+  double peak_force = 0.0;
+  double trigger_stamp = missing_probe_value;
+  double brake_stamp = missing_probe_value;
+  double stopped_stamp = missing_probe_value;
+  double trigger_phase = missing_probe_value;
+  double stopped_phase = missing_probe_value;
+  ProbeJoints trigger_joints{};
+  ProbeJoints stopped_joints{};
+  ProbeJoints stopped_command{};
+};
 
 class PausableJointTrajectoryController final
   : public joint_trajectory_controller::JointTrajectoryController
@@ -51,6 +110,243 @@ class PausableJointTrajectoryController final
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pause_publisher_;
   rclcpp::TimerBase::SharedPtr status_timer_;
   rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr action_status_;
+
+  using PrepareProbe = srv::PrepareProbe;
+  using GetProbeStatus = srv::GetProbeStatus;
+  using GoalStatus = action_msgs::msg::GoalStatus;
+  std::string probe_prefix_;
+  std::array<size_t, 8> probe_interfaces_{};
+  rclcpp::Service<PrepareProbe>::SharedPtr prepare_probe_service_;
+  rclcpp::Service<GetProbeStatus>::SharedPtr probe_status_service_;
+  GoalID probe_reserved_{};  // Protected by admission_.
+  realtime_tools::RealtimeBuffer<ProbeRequest> probe_request_;
+  realtime_tools::RealtimeThreadSafeBox<ProbeReport> probe_status_;
+  std::atomic<bool> probe_owned_{false};
+  std::atomic<bool> probe_canceled_{false};
+  std::atomic<int8_t> probe_action_status_{GoalStatus::STATUS_UNKNOWN};
+  ProbeReport probe_;
+  ProbeTare probe_tare_;
+  ProbeState probe_stop_ = ProbeState::Idle;
+  double probe_stamp_ = missing_probe_value;
+  std::atomic<double> probe_duration_{0.0};
+  unsigned probe_still_samples_ = 0;
+  bool probe_path_sampled_ = false;
+  GoalID published_probe_{};
+  ProbeState published_probe_state_ = ProbeState::Idle;
+
+  std::array<std::string, 8> probe_interface_names() const
+  {
+    return {probe_prefix_ + "rtde_sample/device_timestamp",
+      probe_prefix_ + "tcp_fts_sensor/force.x", probe_prefix_ + "tcp_fts_sensor/force.y",
+      probe_prefix_ + "tcp_fts_sensor/force.z", probe_prefix_ + "tcp_pose/orientation.x",
+      probe_prefix_ + "tcp_pose/orientation.y", probe_prefix_ + "tcp_pose/orientation.z",
+      probe_prefix_ + "tcp_pose/orientation.w"};
+  }
+
+  double probe_interface(size_t index) const
+  {
+    return state_interfaces_[probe_interfaces_[index]].get_optional().value_or(missing_probe_value);
+  }
+
+  void prepare_probe(const PrepareProbe::Request & request, PrepareProbe::Response & response)
+  {
+    const auto & axis = request.direction_base;
+    const double norm = std::hypot(axis.x, axis.y, axis.z);
+    if (request.goal_id.uuid == GoalID{} || !std::isfinite(norm) || norm <= 0.0 ||
+        !std::isfinite(request.force_threshold_n) || request.force_threshold_n <= 0.0) {
+      response.message = "A goal UUID, finite direction and positive force threshold are required";
+      return;
+    }
+    std::lock_guard<std::mutex> lock(admission_);
+    if (!subscriber_is_active_ || active_report_.load() || rt_has_pending_goal_ || probe_owned_.load()) {
+      response.message = "The trajectory controller must be active and idle at the preposition";
+      return;
+    }
+    if (probe_reserved_ == request.goal_id.uuid) {
+      response.message = "The probe UUID is already registered";
+      return;
+    }
+    probe_reserved_ = request.goal_id.uuid;
+    probe_canceled_ = false;
+    probe_action_status_ = GoalStatus::STATUS_UNKNOWN;
+    probe_request_.writeFromNonRT({probe_reserved_, {axis.x / norm, axis.y / norm, axis.z / norm},
+      request.force_threshold_n});
+    response.success = true;
+  }
+
+  void get_probe_status(const GetProbeStatus::Request & request, GetProbeStatus::Response & response)
+  {
+    std::lock_guard<std::mutex> lock(admission_);
+    if (request.goal_id.uuid == GoalID{} || request.goal_id.uuid != probe_reserved_) {
+      response.message = "Unknown probe UUID";
+      return;
+    }
+    const auto report = probe_status_.get();
+    response.success = true;
+    if (report.id != probe_reserved_) {
+      response.state = "taring";
+      return;
+    }
+    response.state = probe_state_name(report.state);
+    response.tare_force_n = report.tare_force;
+    response.tare_scatter_n = report.tare_scatter;
+    response.trigger_force_n = report.trigger_force;
+    response.peak_force_n = report.peak_force;
+    response.trigger_device_timestamp = report.trigger_stamp;
+    response.brake_started_device_timestamp = report.brake_stamp;
+    response.stopped_device_timestamp = report.stopped_stamp;
+    response.trigger_phase_s = report.trigger_phase;
+    response.stopped_command_phase_s = report.stopped_phase;
+    response.trigger_positions = report.trigger_joints;
+    response.stopped_positions = report.stopped_joints;
+    response.stopped_command_positions = report.stopped_command;
+  }
+
+  bool probe_ready(const GoalID & id)
+  {
+    const auto report = probe_status_.get();
+    return report.id == id && report.state == ProbeState::Ready;
+  }
+
+  // Called only for a registered probe. The normal controller path keeps its own
+  // timing, including access to the native speed scaling state.
+  bool sample_probe(const ProbeRequest & request)
+  {
+    if (probe_.id != request.id) {
+      probe_ = ProbeReport{};
+      probe_.id = request.id;
+      probe_.state = ProbeState::Taring;
+      probe_tare_ = ProbeTare{};
+      probe_stamp_ = missing_probe_value;
+      probe_stop_ = ProbeState::Idle;
+      probe_still_samples_ = 0;
+      probe_path_sampled_ = false;
+    }
+    if (probe_terminal(probe_.state)) {return true;}
+    if (probe_owned_.load() && probe_.state == ProbeState::Ready) {probe_.state = ProbeState::Running;}
+    const double stamp = probe_interface(0);
+    const auto sample = probe_sample(stamp, probe_stamp_);
+    if (sample == ProbeSample::Repeated) {return false;}
+    if (sample == ProbeSample::Invalid) {
+      if (std::isfinite(probe_stamp_)) {
+        probe_stamp_ = missing_probe_value;
+        if (probe_owned_.load()) {request_probe_stop(ProbeState::MeasurementUnavailable);}
+        else {probe_.state = ProbeState::MeasurementUnavailable;}
+      }
+      return false;
+    }
+    const double projected = probe_force_projection(
+      {probe_interface(1), probe_interface(2), probe_interface(3)},
+      {probe_interface(4), probe_interface(5), probe_interface(6), probe_interface(7)},
+      request.direction);
+    if (!std::isfinite(projected)) {
+      if (probe_owned_.load()) {request_probe_stop(ProbeState::MeasurementUnavailable);}
+      else {probe_.state = ProbeState::MeasurementUnavailable;}
+      return true;
+    }
+    if (probe_.state == ProbeState::Taring && probe_tare_.observe(stamp, projected)) {
+      probe_.tare_force = probe_tare_.offset();
+      probe_.tare_scatter = probe_tare_.scatter();
+      probe_.state = probe_.tare_scatter < request.threshold ?
+        ProbeState::Ready : ProbeState::MeasurementUnavailable;
+    }
+    if (probe_owned_.load() && probe_.state >= ProbeState::Running) {
+      const double force = probe_.tare_force - projected;
+      probe_.peak_force = std::max(probe_.peak_force, force);
+      if (probe_.state == ProbeState::Running && force >= request.threshold) {
+        probe_.trigger_force = force;
+        probe_.trigger_stamp = stamp;
+        probe_.trigger_phase = last_probe_command_phase();
+        for (size_t i = 0; i < probe_.trigger_joints.size(); ++i) {
+          probe_.trigger_joints[i] = joint_state_interface_[0][i].get().get_optional()
+            .value_or(missing_probe_value);
+        }
+        request_probe_stop(ProbeState::ForceLimit);
+      }
+    }
+    return true;
+  }
+
+  void request_probe_stop(ProbeState reason)
+  {
+    if (probe_stop_ == ProbeState::Idle) {
+      probe_stop_ = reason;
+      probe_.state = ProbeState::Braking;
+    }
+  }
+
+  double last_probe_command_phase() const
+  {
+    if (!probe_path_sampled_) {return 0.0;}
+    return std::clamp(rclcpp::Duration(state_desired_.time_from_start).seconds() +
+      update_period_.seconds(), 0.0, probe_duration_.load());
+  }
+
+  void publish_probe()
+  {
+    if ((probe_.id != published_probe_ || probe_.state != published_probe_state_) &&
+        probe_status_.try_set(probe_)) {
+      published_probe_ = probe_.id;
+      published_probe_state_ = probe_.state;
+    }
+  }
+
+  void close_probe(ProbeState outcome)
+  {
+    probe_.state = outcome;
+    publish_probe();
+    probe_owned_ = false;
+  }
+
+  void update_probe_result(bool fresh, bool pause, const RealtimeGoalHandlePtr & active)
+  {
+    const auto terminal_status = probe_action_status_.load();
+    if (!active && terminal_status >= GoalStatus::STATUS_SUCCEEDED &&
+        terminal_status != GoalStatus::STATUS_SUCCEEDED) {
+      close_probe(terminal_status == GoalStatus::STATUS_CANCELED ?
+        ProbeState::Canceled : ProbeState::ControllerError);
+      return;
+    }
+    const bool at_endpoint = !active && terminal_status == GoalStatus::STATUS_SUCCEEDED;
+    if (!active && !at_endpoint) {return;}
+    if (probe_stop_ == ProbeState::Idle && !at_endpoint) {return;}
+    if (!fresh && !at_endpoint) {return;}
+    const bool frozen = factor_ <= 0.0 && probe_stop_ != ProbeState::Idle;
+    if (!frozen && !at_endpoint) {return;}
+    probe_.state = ProbeState::Settling;
+    if (!fresh) {return;}
+    const double stop_tolerance = params_.constraints.stopped_velocity_tolerance;
+    const bool still = std::all_of(state_current_.velocities.begin(), state_current_.velocities.end(),
+      [stop_tolerance](double velocity) { return std::abs(velocity) <= stop_tolerance; });
+    probe_still_samples_ = still ? probe_still_samples_ + 1u : 0u;
+    if (probe_still_samples_ < 3) {return;}
+    probe_.stopped_stamp = probe_stamp_;
+    probe_.stopped_phase = at_endpoint ? probe_duration_.load() : last_probe_command_phase();
+    std::copy_n(state_current_.positions.begin(), 6, probe_.stopped_joints.begin());
+    std::copy_n(last_commanded_state_.positions.begin(), 6, probe_.stopped_command.begin());
+    if (active) {
+      // Replace the insertion by a hold at its last checked command before the
+      // global pause factor can increase again. Finish the same action goal.
+      const auto hold = set_hold_position();
+      std::copy_n(probe_.stopped_command.begin(), 6, hold->points[0].positions.begin());
+      new_trajectory_msg_.reset();
+      new_trajectory_msg_.initRT(hold);
+      auto result = active->preallocated_result_;
+      if (probe_canceled_.load()) {
+        active->setCanceled(result);
+      } else if (probe_stop_ == ProbeState::MeasurementUnavailable) {
+        result->error_code = FollowJTrajAction::Result::PATH_TOLERANCE_VIOLATED;
+        active->setAborted(result);
+      } else {
+        result->error_code = FollowJTrajAction::Result::SUCCESSFUL;
+        active->setSucceeded(result);
+      }
+      rt_active_goal_.writeFromNonRT(RealtimeGoalHandlePtr());
+      rt_has_pending_goal_ = false;
+      factor_ = pause ? 0.0 : 1.0;
+    }
+    close_probe(probe_stop_ == ProbeState::Idle ? ProbeState::TravelExhausted : probe_stop_);
+  }
 
   bool rejects_new_motion() const
   {
@@ -153,6 +449,16 @@ class PausableJointTrajectoryController final
   }
 
 public:
+  controller_interface::InterfaceConfiguration state_interface_configuration() const override
+  {
+    auto configuration = Base::state_interface_configuration();
+    if (!probe_prefix_.empty()) {
+      const auto names = probe_interface_names();
+      configuration.names.insert(configuration.names.end(), names.begin(), names.end());
+    }
+    return configuration;
+  }
+
   controller_interface::CallbackReturn on_init() override
   {
     if (Base::on_init() != controller_interface::CallbackReturn::SUCCESS) {
@@ -160,6 +466,7 @@ public:
     }
     acceleration_ = auto_declare<double>("pause_joint_acceleration", 0.2);
     normal_velocity_ = auto_declare<double>("pause_joint_velocity", 0.1);
+    probe_prefix_ = auto_declare<std::string>("probe_prefix", "");
     if (!std::isfinite(acceleration_) || acceleration_ <= 0.0 ||
       !std::isfinite(normal_velocity_) || normal_velocity_ <= 0.0) {
       return controller_interface::CallbackReturn::ERROR;
@@ -179,6 +486,20 @@ public:
         "Pausable JTC requires position-only commands and trajectory replacement disabled");
       return controller_interface::CallbackReturn::ERROR;
     }
+    if (!probe_prefix_.empty()) {
+      if (dof_ != 6 || !has_velocity_state_interface_) {
+        RCLCPP_ERROR(get_node()->get_logger(), "Probe requires six joints with position and velocity state");
+        return controller_interface::CallbackReturn::ERROR;
+      }
+      prepare_probe_service_ = get_node()->create_service<PrepareProbe>("~/prepare_probe",
+        [this](PrepareProbe::Request::SharedPtr request, PrepareProbe::Response::SharedPtr response) {
+          prepare_probe(*request, *response);
+        });
+      probe_status_service_ = get_node()->create_service<GetProbeStatus>("~/get_probe_status",
+        [this](GetProbeStatus::Request::SharedPtr request, GetProbeStatus::Response::SharedPtr response) {
+          get_probe_status(*request, *response);
+        });
+    }
     // Rebind the nonvirtual base callbacks. A pause never cancels/preempts the
     // existing goal; commands submitted during the pause cannot replace it.
     action_server_.reset();
@@ -189,6 +510,10 @@ public:
       [this](const rclcpp_action::GoalUUID & uuid,
       std::shared_ptr<const FollowJTrajAction::Goal> goal) {
         std::lock_guard<std::mutex> lock(admission_);
+        if (probe_owned_.load()) {return rclcpp_action::GoalResponse::REJECT;}
+        if (uuid == probe_reserved_ && (!probe_ready(uuid) || rejects_new_motion())) {
+          return rclcpp_action::GoalResponse::REJECT;
+        }
         if (rejects_new_motion()) {
           if (!recovery_reserved_uuid_.empty() || !matches_recovery(*goal)) {
             return rclcpp_action::GoalResponse::REJECT;
@@ -203,6 +528,12 @@ public:
       },
       [this](std::shared_ptr<GoalHandle> goal) {
         std::lock_guard<std::mutex> lock(admission_);
+        if (probe_owned_.load() && goal->get_goal_id() == probe_reserved_) {
+          const auto active = *rt_active_goal_.readFromNonRT();
+          if (!active || active->gh_ != goal) {return rclcpp_action::CancelResponse::REJECT;}
+          probe_canceled_ = true;
+          return rclcpp_action::CancelResponse::ACCEPT;
+        }
         if (rclcpp_action::to_string(goal->get_goal_id()) == active_uuid_) {
           if (requested_pause_.load() && active_report_.load()) {deactivated_with_goal_ = true;}
           active_recovery_valid_ = false;
@@ -212,8 +543,10 @@ public:
       [this](std::shared_ptr<GoalHandle> goal) {
         std::lock_guard<std::mutex> lock(admission_);
         const auto uuid = rclcpp_action::to_string(goal->get_goal_id());
+        const bool probe_goal = goal->get_goal_id() == probe_reserved_;
         const bool recovery = uuid == recovery_reserved_uuid_ && matches_recovery(*goal->get_goal());
-        if (rejects_new_motion() && !recovery) {
+        if (probe_owned_.load() || (probe_goal && !probe_ready(goal->get_goal_id())) ||
+            (rejects_new_motion() && !recovery)) {
           auto result = std::make_shared<FollowJTrajAction::Result>();
           result->error_code = FollowJTrajAction::Result::INVALID_GOAL;
           result->error_string = "Software pause received before goal admission completed";
@@ -237,6 +570,15 @@ public:
           active_recovery_sha_.clear();
           active_recovery_valid_ = false;
         }
+        if (probe_goal) {
+          probe_duration_ = rclcpp::Duration(goal->get_goal()->trajectory.points.back().time_from_start).seconds();
+          probe_owned_ = true;
+        } else if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
+          // A different valid trajectory may take the arm. Its motion makes a
+          // preposition tare obsolete, and remains an ordinary goal.
+          probe_reserved_ = GoalID{};
+          probe_request_.writeFromNonRT({});
+        }
         Base::goal_accepted_callback(goal);
       });
     joint_command_subscriber_.reset();
@@ -244,7 +586,13 @@ public:
       "~/joint_trajectory", rclcpp::SystemDefaultsQoS(),
       [this](const trajectory_msgs::msg::JointTrajectory::SharedPtr message) {
         std::lock_guard<std::mutex> lock(admission_);
-        if (!rejects_new_motion()) {Base::topic_callback(message);}
+        if (!rejects_new_motion() && !probe_owned_.load()) {
+          if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
+            probe_reserved_ = GoalID{};
+            probe_request_.writeFromNonRT({});
+          }
+          Base::topic_callback(message);
+        }
       });
     const auto qos = rclcpp::QoS(1).reliable().transient_local();
     pause_subscription_ = get_node()->create_subscription<std_msgs::msg::String>(
@@ -255,6 +603,7 @@ public:
       [this](const action_msgs::msg::GoalStatusArray & message) {
         std::lock_guard<std::mutex> lock(admission_);
         for (const auto & entry : message.status_list) {
+          if (entry.goal_info.goal_id.uuid == probe_reserved_) {probe_action_status_ = entry.status;}
           if (rclcpp_action::to_string(entry.goal_info.goal_id.uuid) == retained_uuid_ &&
             (entry.status == action_msgs::msg::GoalStatus::STATUS_ABORTED ||
             entry.status == action_msgs::msg::GoalStatus::STATUS_CANCELED)) {
@@ -270,6 +619,18 @@ public:
 
   controller_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State & state) override
   {
+    if (!probe_prefix_.empty()) {
+      const auto names = probe_interface_names();
+      for (size_t i = 0; i < names.size(); ++i) {
+        const auto interface = std::find_if(state_interfaces_.begin(), state_interfaces_.end(),
+          [&names, i](const auto & candidate) {return candidate.get_name() == names[i];});
+        if (interface == state_interfaces_.end()) {
+          RCLCPP_ERROR(get_node()->get_logger(), "Missing probe state interface %s", names[i].c_str());
+          return controller_interface::CallbackReturn::ERROR;
+        }
+        probe_interfaces_[i] = static_cast<size_t>(std::distance(state_interfaces_.begin(), interface));
+      }
+    }
     factor_ = requested_pause_.load() ? 0.0 : 1.0;
     factor_report_ = factor_;
     active_report_ = false;
@@ -281,6 +642,17 @@ public:
     if (requested_pause_.load() && active_report_.load()) {deactivated_with_goal_ = true;}
     active_recovery_valid_ = false;
     active_report_ = false;
+    if (!probe_prefix_.empty()) {
+      std::lock_guard<std::mutex> lock(admission_);
+      if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
+        probe_ = ProbeReport{};
+        probe_.id = probe_reserved_;
+        probe_.state = ProbeState::ControllerError;
+        probe_status_.set(probe_);
+      }
+      probe_owned_ = false;
+      probe_request_.writeFromNonRT({});
+    }
     return Base::on_deactivate(state);
   }
 
@@ -288,6 +660,21 @@ public:
     const rclcpp::Time & time, const rclcpp::Duration & period) override
   {
     const bool paused = requested_pause_.load(std::memory_order_acquire);
+    bool probe_sample_fresh = true;
+    bool probe_in_progress = false;
+    bool probe_request_present = false;
+    if (!probe_prefix_.empty()) {
+      const auto & request = *probe_request_.readFromRT();
+      probe_request_present = request.id != GoalID{};
+      if (probe_request_present) {
+        probe_sample_fresh = sample_probe(request);
+        probe_in_progress = probe_owned_.load();
+        if (probe_in_progress && probe_canceled_.load()) {request_probe_stop(ProbeState::Canceled);}
+      }
+    }
+    const bool probe_braking = probe_in_progress && probe_stop_ != ProbeState::Idle;
+    const bool stop = paused || probe_braking;
+    const double increment = probe_in_progress && !probe_sample_fresh ? 0.0 : period.seconds();
     double previous = factor_;
     const auto incoming = *new_trajectory_msg_.readFromRT();
     const auto current = current_trajectory_ ? current_trajectory_->get_trajectory_msg() : nullptr;
@@ -296,12 +683,15 @@ public:
     const bool before_start = current && !is_internal_hold(current) &&
       current_trajectory_->is_sampled_already() &&
       traj_time_ < current_trajectory_->time_from_start();
-    if (paused && (future_incoming || before_start)) {
+    if (stop && (future_incoming || before_start || (probe_braking && !probe_path_sampled_))) {
       // No moving segment has started. Freeze its remaining start delay too.
       factor_ = previous = 0.0;
     } else {
-      factor_ = next_pause_factor(factor_, paused, period.seconds(), acceleration_, normal_velocity_,
+      factor_ = next_pause_factor(factor_, stop, increment, acceleration_, normal_velocity_,
         command_next_.velocities, command_next_.accelerations);
+    }
+    if (probe_braking && factor_ < previous && !std::isfinite(probe_.brake_stamp)) {
+      probe_.brake_stamp = probe_stamp_;
     }
     // The public period parameter is JTC6.9.0's trajectory-clock increment.
     // The base subsequently multiplies it by the native UR scaling state.
@@ -309,7 +699,14 @@ public:
     // Keep JTC's fixed native lookahead. Shrinking it with the pause factor
     // would move the sampled point backwards near the end of the ramp. Once
     // virtual time is frozen, this same future point remains a constant hold.
-    const auto result = Base::update(time, period * ((previous + factor_) * 0.5));
+    const double progress = probe_in_progress && !probe_sample_fresh ? 0.0 : (previous + factor_) * 0.5;
+    const auto result = Base::update(time, period * progress);
+    if (probe_in_progress) {
+      const auto path = current_trajectory_ ? current_trajectory_->get_trajectory_msg() : nullptr;
+      probe_path_sampled_ |= path && !is_internal_hold(path);
+      update_probe_result(probe_sample_fresh, paused, *rt_active_goal_.readFromRT());
+    }
+    if (probe_request_present) {publish_probe();}
     factor_report_.store(factor_);
     const auto active = *rt_active_goal_.readFromRT();
     active_report_.store(static_cast<bool>(active));

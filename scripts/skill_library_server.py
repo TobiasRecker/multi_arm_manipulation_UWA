@@ -26,6 +26,7 @@ from cell_registry_agent import CellRegistryAgentManager
 from run_carton_corners import (
     PROGRAM as CORNER_PROGRAM, catalog as corner_catalog, validate_request as corner_request,
 )
+from run_probe import PROGRAM as PROBE_PROGRAM, catalog as probe_catalog, validate_request as probe_request
 from run_carton_program import live_inputs, CAMERA_PROGRAM, DRAWING_REPLAY
 from run_multi_camera_program import PROGRAM as MULTI_CAMERA_PROGRAM
 from run_pen_program import PROGRAM as PEN_PROGRAM, availability as pen_availability
@@ -51,6 +52,10 @@ RUN_ARTIFACTS = {
     "corner_benchmark": (CORNER_PROGRAM, "corners/benchmark.json", "application/json"),
     "corner_result": (CORNER_PROGRAM, "execution/result.json", "application/json"),
     "corner_trace": (CORNER_PROGRAM, "execution/contact-trace.jsonl", "text/plain; charset=utf-8"),
+    "probe_preview": (PROBE_PROGRAM, "probe/viewer.html", "text/html; charset=utf-8"),
+    "probe_proof": (PROBE_PROGRAM, "probe/plan.json", "application/json"),
+    "probe_result": (PROBE_PROGRAM, "execution/result.json", "application/json"),
+    "probe_trace": (PROBE_PROGRAM, "execution/force-trace.jsonl", "text/plain; charset=utf-8"),
     "sync_preview": (SYNC_PROGRAM, "sync/viewer.html", "text/html; charset=utf-8"),
     "sync_proof": (SYNC_PROGRAM, "sync/proof.json", "application/json"),
     "sync_mock": (SYNC_PROGRAM, "sync/mock-result.json", "application/json"),
@@ -266,6 +271,7 @@ class Runs:
                        preview=dict(video='/assets/carton-air-trial.mp4', poster='/assets/carton-air-trial-poster.jpg',
                                     caption='Earlier simulation · Carton turning and drawing'))
         corners = corner_catalog(self.directory, self.live_config is not None)
+        probe = probe_catalog(self.directory, self.live_config is not None)
         if (published := preferred_drawing_reference()) and MODEL_PREVIEWS[DRAWING_PREVIEW].is_file():
             drawing['model_preview'] = DRAWING_PREVIEW
             drawing['model_duration_s'] = published[1]['total_duration_s']
@@ -279,7 +285,7 @@ class Runs:
                                model_preview=WOOD_PREVIEW, model_plan=WOOD_PLAN_URL,
                                model_duration_s=wood[1]['duration_s']))
         sync = sync_catalog(self.directory, self.live_config is not None)
-        return dict(programs=[calibration, multi_camera, program, drawing, corners, sync, *models, pen, home, scan],
+        return dict(programs=[calibration, multi_camera, program, drawing, corners, probe, sync, *models, pen, home, scan],
                     camera_reference=dict(status="valid" if camera.get('camera_valid_until') else "required",
                         valid_from=camera.get('camera_valid_from'), valid_until=camera.get('camera_valid_until'),
                         program=CAMERA_PROGRAM),
@@ -349,7 +355,8 @@ class Runs:
         allowed = {PROGRAM_ID: {"demo", "drawing_demo", "live", "calibrate"}, CAMERA_PROGRAM: {"calibrate"},
                    MULTI_CAMERA_PROGRAM: {'setup', 'gui'}, PEN_PROGRAM: {'inspect', 'plan', 'live'},
                    HOME_PROGRAM: {'demo', 'plan', 'live'}, DRAWING_PROGRAM: {'demo', 'plan', 'live'},
-                   CORNER_PROGRAM: {'demo', 'plan', 'live'}, SYNC_PROGRAM: SYNC_MODES}
+                   CORNER_PROGRAM: {'demo', 'plan', 'live'}, PROBE_PROGRAM: {'demo', 'plan', 'live'},
+                   SYNC_PROGRAM: SYNC_MODES}
         if not isinstance(program, str) or not isinstance(mode, str) or program not in allowed or mode not in allowed[program]:
             raise ValueError("Choose a program and execution mode from the library.")
         if program == HOME_PROGRAM and mode != 'demo':
@@ -364,6 +371,10 @@ class Runs:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
             corner_request(options, mode)
+        elif program == PROBE_PROGRAM:
+            if mode != 'demo' and self.live_config is None:
+                raise ValueError("Open the N100-enabled UWA Robot Power Library.")
+            options = probe_request(options, mode)
         elif program == SYNC_PROGRAM and mode in {'plan', 'live'}:
             if self.live_config is None:
                 raise ValueError("Open the N100-enabled UWA Robot Power Library.")
@@ -389,6 +400,7 @@ class Runs:
                 HOME_PROGRAM: 'run_return_home.py',
                 DRAWING_PROGRAM: 'run_carton_drawing_continuation.py',
                 CORNER_PROGRAM: 'run_carton_corners.py',
+                PROBE_PROGRAM: 'run_probe.py',
                 SYNC_PROGRAM: 'run_carton_sync_grasp.py',
             }
             if mode in {'live', 'calibrate'} and program not in (PEN_PROGRAM, *runners_with_history):
@@ -418,7 +430,7 @@ class Runs:
                            "--program", program, "--mode", mode, "--output", str(output)]
                 if program == PROGRAM_ID and mode in {"demo", "drawing_demo", "live"}:
                     command.extend(["--trajectory-catalog", str(self.directory / "trajectory-catalog")])
-            if (mode in {'live', 'calibrate'} and program not in {DRAWING_PROGRAM, CORNER_PROGRAM, SYNC_PROGRAM}
+            if (mode in {'live', 'calibrate'} and program not in {DRAWING_PROGRAM, CORNER_PROGRAM, PROBE_PROGRAM, SYNC_PROGRAM}
                     or program == PEN_PROGRAM and mode == 'plan'):
                 command.extend(["--live-config", str(self.live_config)])
             started_at = now()

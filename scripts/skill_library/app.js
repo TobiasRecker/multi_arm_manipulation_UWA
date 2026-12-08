@@ -228,6 +228,7 @@ function programBadgeLabel(program) {
   if (program.kind === "return_to_home") return "Cell return";
   if (program.kind === "carton_drawing_continuation") return "Carton continuation";
   if (program.kind === "carton_corner_contact") return "Corner contact";
+  if (program.kind === "directional_probe") return "Force probing";
   if (program.kind === "carton_sync_grasp") return "Synchronized grasp";
   if (program.kind === "offline_model") return "Checked offline model";
   return /air trial/i.test(program.title || "") ? "Cooperative trial" : "Two-arm grasp";
@@ -253,7 +254,7 @@ function programCardStatus(program) {
 }
 
 function groupedPrograms(programs) {
-  const manipulationOrder = ["carton-supported-v1", "carton-turn-draw-v1", "carton-sync-grasp-v1", "pen-left-rear-v1", "return-to-home-v1"];
+  const manipulationOrder = ["carton-supported-v1", "carton-turn-draw-v1", "carton-sync-grasp-v1", "directional-probe-v1", "pen-left-rear-v1", "return-to-home-v1"];
   const calibrationOrder = [cameraProgramId, "multi-camera-calibration-capture-v1", "object-scan-v1"];
   const rank = (order, id) => {
     const index = order.indexOf(id);
@@ -578,6 +579,7 @@ function actions(program) {
   const home = program.kind === "return_to_home";
   const drawing = program.kind === "carton_drawing_continuation";
   const corners = program.kind === "carton_corner_contact";
+  const probe = program.kind === "directional_probe";
   const synchronizedGrasp = program.kind === "carton_sync_grasp";
   if (drawing || corners || synchronizedGrasp) {
     const reference = program.held_drawing_run ?? program.grasp_run;
@@ -692,6 +694,29 @@ function actions(program) {
         section.append(element("p", "feedback", blocker));
       }
     }
+  } else if (probe) {
+    if (program.live_available) {
+      section.append(element("p", "", "Both right arms hold the carton. Left rear probes with its closed, empty gripper. Review the full series in UWA Robot Power."));
+    } else if (program.live_blocker) {
+      section.append(element("p", "feedback", program.live_blocker));
+    }
+    const fields = element("fieldset", "home-object");
+    fields.id = "probe-options";
+    fields.append(element("legend", "", "Probe settings"));
+    for (const [name, caption] of [
+      ["max_travel_mm", "Maximum travel (mm)"], ["speed_mm_s", "Approach speed (mm/s)"],
+      ["force_threshold_n", "Trigger force (N)"], ["repetitions", "Centre contacts"],
+    ]) {
+      const label = homeInput(name, caption);
+      const input = label.querySelector("input");
+      input.type = "number";
+      input.step = name === "repetitions" ? "1" : "any";
+      input.min = name === "repetitions" ? "1" : "0";
+      input.required = true;
+      input.value = program.defaults[name];
+      fields.append(label);
+    }
+    section.append(fields);
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
     if (program.live_blocker) section.append(element("p", "feedback", program.live_blocker));
@@ -731,6 +756,10 @@ function actions(program) {
     buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
       startButton(program, "live", "Review first corner", "secondary"),
       startButton(program, "live", "Review four facing corners", "primary", { facing_shift_mm: 50 }));
+    if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
+  } else if (probe) {
+    buttons.append(startButton(program, "plan", "Plan probe series", "secondary"),
+      startButton(program, "live", "Review probe series", "primary"));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (synchronizedGrasp) {
     if (program.live_available) buttons.append(startButton(program, "live", syncPilotLabel(program, "live"), "primary"));
@@ -830,6 +859,16 @@ function summarizeResult(result, mode) {
     ["Contact", result.contact],
     ["Wrist check", result.wrist],
   ];
+  if (result.probe_settings) {
+    const settings = result.probe_settings;
+    rows.push(["Probe series", `${settings.repetitions} repeats · ${settings.force_threshold_n} N · ${settings.speed_mm_s} mm/s`]);
+  }
+  if (Number.isFinite(result.probe_summary?.contacts)) {
+    const summary = result.probe_summary;
+    rows.push(["Force triggers", `${summary.contacts} · ${summary.holder_confirmed} corroborated by holders`]);
+    if (Number.isFinite(summary.peak_force_n?.max)) rows.push(["Highest measured force", `${summary.peak_force_n.max.toFixed(2)} N`]);
+    if (Number.isFinite(summary.overtravel_m?.max)) rows.push(["Longest braking distance", `${(1000 * summary.overtravel_m.max).toFixed(2)} mm`]);
+  }
   if (Array.isArray(result.corner_ids)) {
     const facing = mode === "live" && result.corner_ids.length === 4;
     if (mode !== "live" || facing) rows.push(["Corner order", result.corner_ids.join(" → ")]);
@@ -945,6 +984,10 @@ function artifactLinks(run) {
     ["corner_benchmark", "Open presentation comparison"],
     ["corner_result", "Open corner contact measurements"],
     ["corner_trace", "Open raw force trace"],
+    ["probe_preview", "Open probe motion preview"],
+    ["probe_proof", "Open probe qualification"],
+    ["probe_result", "Open probe measurements"],
+    ["probe_trace", "Open probe force trace"],
     ["sync_preview", "Open synchronized grasp preview"],
     ["sync_execution", "Open pilot execution report"],
     ["sync_proof", "Open synchronization qualification report"],
@@ -1511,6 +1554,13 @@ async function start(program, mode, cornerOptions) {
   try {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
+    if (program.kind === "directional_probe") {
+      const fields = [...document.querySelectorAll("#probe-options input")];
+      if (fields.some(input => !input.checkValidity() || input.valueAsNumber <= 0)) {
+        throw new Error("Enter positive probe settings and a whole number of contacts.");
+      }
+      payload.options = Object.fromEntries(fields.map(input => [input.name, input.valueAsNumber]));
+    }
     if (heldStart || cornerStart) {
       if (mode === "live") {
         if (state.heldDrawingConfirmation !== drawingConfirmationKey(program)) {

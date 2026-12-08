@@ -1,0 +1,17 @@
+unique_identifier_msgs/UUID goal_id
+---
+bool success
+string state
+string message
+float64 tare_force_n
+float64 tare_scatter_n
+float64 trigger_force_n
+float64 peak_force_n
+float64 trigger_device_timestamp
+float64 brake_started_device_timestamp
+float64 stopped_device_timestamp
+float64 trigger_phase_s
+float64 stopped_command_phase_s
+float64[6] trigger_positions
+float64[6] stopped_positions
+float64[6] stopped_command_positions

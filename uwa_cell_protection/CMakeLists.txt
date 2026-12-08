@@ -23,7 +23,15 @@ find_package(urdf REQUIRED)
 find_package(srdfdom REQUIRED)
 find_package(ur_robot_driver REQUIRED)
 find_package(nlohmann_json REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(unique_identifier_msgs REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "srv/PrepareProbe.srv" "srv/GetProbeStatus.srv"
+  DEPENDENCIES geometry_msgs unique_identifier_msgs)
+rosidl_get_typesupport_target(probe_typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
 
 add_library(collision_core src/collision_core.cpp)
 target_include_directories(collision_core PUBLIC
@@ -44,7 +52,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/pausable_jtc.cpp")
   target_link_libraries(pausable_jtc ${joint_trajectory_controller_TARGETS}
     ${controller_interface_TARGETS} ${pluginlib_TARGETS} ${rclcpp_TARGETS}
     ${rclcpp_action_TARGETS} ${std_msgs_TARGETS} ${realtime_tools_TARGETS}
-    ${action_msgs_TARGETS} nlohmann_json::nlohmann_json)
+    ${action_msgs_TARGETS} nlohmann_json::nlohmann_json "${probe_typesupport}")
   pluginlib_export_plugin_description_file(controller_interface controllers.xml)
   install(TARGETS pausable_jtc LIBRARY DESTINATION lib)
 endif()
@@ -60,6 +68,10 @@ if(BUILD_TESTING)
   target_include_directories(test_pause_ramp PRIVATE include)
   target_compile_options(test_pause_ramp PRIVATE -UNDEBUG)
   add_test(NAME pause_ramp COMMAND test_pause_ramp)
+  add_executable(test_directional_probe test/test_directional_probe.cpp)
+  target_include_directories(test_directional_probe PRIVATE include)
+  target_compile_options(test_directional_probe PRIVATE -UNDEBUG)
+  add_test(NAME directional_probe COMMAND test_directional_probe)
   add_executable(test_rtde_source_clock test/test_rtde_source_clock.cpp)
   target_include_directories(test_rtde_source_clock PRIVATE ${ur_robot_driver_INCLUDE_DIRS})
   target_compile_options(test_rtde_source_clock PRIVATE -UNDEBUG)
@@ -82,4 +94,5 @@ endif()
 ament_export_include_directories(include)
 ament_export_libraries(collision_core)
 ament_export_dependencies(nlohmann_json)
+ament_export_dependencies(rosidl_default_runtime)
 ament_package()
