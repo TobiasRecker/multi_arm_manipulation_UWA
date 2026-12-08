@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "status": "registered",
+  "board_generation": "uwa_charuco_professional_v1",
+  "board_definition_sha256": "a23b80986feb8f0991895d77d76c285a48008796d24aca4a86528128765908e9",
+  "adopted_physical_base_reference": "/home/rosmatch/UWA_ws/src/multi_arm_manipulation_UWA/uwa_cell_description/config/calibration/hardware_20261130_pro_optics_v1/base_bindings.json",
+  "adopted_reference_sha256": "a327ad498ec8c42c80e583012cbf089d9ca8c1d1b6b5d2ee89ad40168bf9fae6",
+  "robots": {
+    "left_front": {
+      "board_id": "left_table_board",
+      "parent_frame": "left_front_base_link",
+      "T_base_board": [
+        [
+          0.0011428873850641641,
+          0.9999977629723887,
+          0.0017798479269339486,
+          -0.18356970227270075
+        ],
+        [
+          0.9999980314861829,
+          -0.0011399971827559374,
+          -0.0016240166814531383,
+          0.4751421344800679
+        ],
+        [
+          -0.0016219840268605421,
+          0.0017817004914570792,
+          -0.9999970973513749,
+          0.003127073556591074
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "left_rear": {
+      "board_id": "left_table_board",
+      "parent_frame": "left_rear_base_link",
+      "T_base_board": [
+        [
+          -0.01460967505372912,
+          -0.9998932700169948,
+          -7.726283157533932e-05,
+          0.18995431850636332
+        ],
+        [
+          -0.9998932699598662,
+          0.014609680993346029,
+          -7.687807297903828e-05,
+          0.9369305759764824
+        ],
+        [
+          7.799865310557396e-05,
+          7.613142164524395e-05,
+          -0.9999999940601081,
+          0.003387614583618113
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "right_front": {
+      "board_id": "right_table_board",
+      "parent_frame": "right_front_base_link",
+      "T_base_board": [
+        [
+          0.999977851392779,
+          0.00019214969905125508,
+          -0.006652804098620719,
+          -0.9812064288841523
+        ],
+        [
+          0.0002169618082800295,
+          -0.9999930235295689,
+          0.0037290507860794344,
+          0.19304293921970905
+        ],
+        [
+          -0.006652041149543346,
+          -0.0037304115972056373,
+          -0.9999709167660128,
+          0.005641001749400418
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    },
+    "right_rear": {
+      "board_id": "right_table_board",
+      "parent_frame": "right_rear_base_link",
+      "T_base_board": [
+        [
+          -0.999963343372834,
+          0.0024137088158573683,
+          0.008214981459274266,
+          -0.41952299906914314
+        ],
+        [
+          0.0024060752135565844,
+          0.999996664548401,
+          -0.0009389856973058037,
+          -0.1953448302612808
+        ],
+        [
+          -0.00821722049665677,
+          -0.000919185413988198,
+          -0.9999658156084558,
+          0.0051621436534689214
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "method": "New rear-board fit transferred through unchanged adopted base-pair relation"
+    }
+  },
+  "source_results_sha256": {
+    "left": "6995b28d4fabc3820be9b0deb398b3207725a2409468baa5ed8c1a2d0b5e69a0",
+    "right": "5cf981bf82ba00fcf0329a895896013abd12b8794478a367a315f76c99930e8f"
+  },
+  "wrist_optics_candidates": {},
+  "physical_base_bindings_changed": false,
+  "external_camera_used": false,
+  "activated": true,
+  "registered_at": "2026-11-30T07:50:02.494908+00:00",
+  "right_board_rebonding": "Detached and fully reattached by operator 2026-11-30; repeat right measurement",
+  "left_board_measurement_reused": true,
+  "printed_surface_above_table_m": 0.003,
+  "wrist_profile_id": "hardware_20261130_pro_optics_v1",
+  "wrist_optics_modified": false,
+  "source_result_files": {
+    "left": "/home/rosmatch/UWA_ws/setup/calibration/pro_boards_20261130/left-session/board_reference_result.json",
+    "right": "/home/rosmatch/UWA_ws/setup/calibration/pro_board_right_rebond_20261130/session/board_reference_result.json"
+  },
+  "authorization": "User requests right calibration repeat after rebonding and explicitly confirms free work area"
+}

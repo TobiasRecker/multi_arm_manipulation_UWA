@@ -16,7 +16,9 @@ class ContinuousCaptureRig(CaptureRig):
         super().__init__(*args, **kwargs)
         self.preview = Oak4CaptureSession(self.ws, self.inventory['cameras']['oak4'],
                                           self.session / 'preview', self.preview.focus)
-        self.streams = {'oak4': self.preview, 'oak_usb': self.usb}
+        self.streams = {'oak4': self.preview}
+        if 'oak_usb' in self.cameras:
+            self.streams['oak_usb'] = self.usb
         for name in self.wrist_cameras:
             self.streams[name] = WristStream(name, self.inventory['robots'][name]['ip'],
                                              self.session, self.optics['wrist_manual_focus'][name])
@@ -26,25 +28,29 @@ class ContinuousCaptureRig(CaptureRig):
         self.requested_monotonic = None
 
     def start_streams(self):
-        self.observer.start()
+        if self.audit_stationarity:
+            self.observer.start()
         # Open the OAKs once. Each wrist then hands over its own V4L2 device.
-        self.preview.start()
-        self.usb.start()
-        with ThreadPoolExecutor(max_workers=len(self.wrist_cameras)) as pool:
+        if 'oak4' in self.streams:
+            self.preview.start()
+        if 'oak_usb' in self.streams:
+            self.usb.start()
+        with ThreadPoolExecutor(max_workers=max(1, len(self.wrist_cameras))) as pool:
             jobs = [pool.submit(self.streams[name].start) for name in self.wrist_cameras]
             for job in jobs:
                 job.result()
 
     def stop_streams(self):
         errors = []
-        with ThreadPoolExecutor(max_workers=len(self.streams)) as pool:
+        with ThreadPoolExecutor(max_workers=max(1, len(self.streams))) as pool:
             jobs = {pool.submit(stream.stop): name for name, stream in self.streams.items()}
             for job in as_completed(jobs):
                 try:
                     job.result()
                 except Exception as error:
                     errors.append(f'{jobs[job]}: {error}')
-        self.observer.stop()
+        if self.audit_stationarity:
+            self.observer.stop()
         if errors:
             raise RuntimeError('; '.join(errors))
 
@@ -76,15 +82,25 @@ class ContinuousCaptureRig(CaptureRig):
     def acquire_set(self, directory, report, native):
         if not native:
             raise ValueError('Continuous sessions capture native photos')
-        report.update(acquisition_order='parallel requests on six running native streams',
-                      instruction='Hold the board until all six frames have been acquired.')
+        selected = tuple(report.get('selected_cameras', self.cameras))
+        allow_partial = bool(report.get('allow_partial', False))
+        report.update(acquisition_order=f'parallel requests on {len(selected)} running native streams',
+                      instruction='Hold the object still until all frames have been acquired.')
         started = self.requested_monotonic if self.requested_monotonic is not None else time.monotonic()
         report['request_monotonic'] = started
-        report['telemetry_before'] = self.observer.request('begin', directory)
+        if self.audit_stationarity:
+            report['telemetry_before'] = self.observer.request('begin', directory)
+        else:
+            report['telemetry_before'] = dict(arms={})
         acquired_at = {}
+        finished = set()
         lock = threading.Lock()
 
         def end_audit():
+            if not self.audit_stationarity:
+                report['telemetry_after'] = dict(arms={}, complete=False)
+                report['stationarity'] = dict(stationarity_confirmed=False, skipped=True)
+                return
             try:
                 result = self.observer.request('end')
                 report['telemetry_after'] = result.pop('endpoint_after')
@@ -93,10 +109,15 @@ class ContinuousCaptureRig(CaptureRig):
                 report['telemetry_after'] = dict(arms={}, complete=False)
                 report['stationarity'] = dict(stationarity_confirmed=False, error=str(error))
 
-        def acquired(name):
+        def maybe_signal_acquired():
+            elapsed = None
             with lock:
-                acquired_at.setdefault(name, time.monotonic())
-                if len(acquired_at) != len(self.cameras) or 'all_frames_received_after_s' in report:
+                if 'all_frames_received_after_s' in report:
+                    return
+                if allow_partial:
+                    if set(acquired_at) | finished != set(selected) or not acquired_at:
+                        return
+                elif len(acquired_at) != len(selected):
                     return
                 elapsed = max(acquired_at.values()) - started
                 report['all_frames_received_after_s'] = elapsed
@@ -104,16 +125,25 @@ class ContinuousCaptureRig(CaptureRig):
                 self.on_frames_acquired(elapsed)
             end_audit()
 
+        def acquired(name):
+            with lock:
+                acquired_at.setdefault(name, time.monotonic())
+            maybe_signal_acquired()
+
         try:
-            with ThreadPoolExecutor(max_workers=len(self.cameras)) as pool:
+            with ThreadPoolExecutor(max_workers=max(1, len(selected))) as pool:
                 jobs = {pool.submit(self.save_frame, name, directory / name,
-                                    lambda name=name: acquired(name)): name for name in self.cameras}
+                                    lambda name=name: acquired(name)): name for name in selected}
                 for job in as_completed(jobs):
                     name = jobs[job]
                     try:
                         report['cameras'][name] = job.result()
                     except Exception as error:
                         report['cameras'][name] = dict(success=False, error=str(error))
+                    with lock:
+                        finished.add(name)
+                    if allow_partial:
+                        maybe_signal_acquired()
         finally:
             if 'stationarity' not in report:
                 end_audit()

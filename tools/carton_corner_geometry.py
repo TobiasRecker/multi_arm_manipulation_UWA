@@ -33,7 +33,7 @@ def _vector(value, size=3):
     return array
 
 
-def read_recipe(path, *, physical=False):
+def read_recipe(path, *, physical=False, nominal=False):
     recipe = json.loads(Path(path).read_bytes())
     if recipe['schema_version'] != 1 or recipe['worker'] != drawing.WORKER:
         raise ValueError('Unsupported carton-corner recipe or working arm')
@@ -45,12 +45,17 @@ def read_recipe(path, *, physical=False):
     probe = recipe['probe']
     bounds = {'clearance_m': .027 if physical else .005,
               'maximum_travel_m': .03 if physical else .008,
-              'maximum_depth_m': .003, 'maximum_step_m': .0005, 'maximum_speed_m_s': .005}
+              'maximum_depth_m': .008 if nominal else .003,
+              'maximum_step_m': .0005, 'maximum_speed_m_s': .005}
     for name, cap in bounds.items():
         if not 0 < probe[name] <= cap:
             raise ValueError(f'{name} exceeds the corner pilot profile')
     if probe['maximum_travel_m'] <= probe['clearance_m'] or probe['threshold_n'] != 4.:
         raise ValueError('Probe must cover the nominal surface using the 4 N pilot threshold')
+    if nominal:
+        travel = min(probe['maximum_depth_m'], probe['maximum_travel_m'] - probe['clearance_m'])
+        if not 0. < probe['axial_uncertainty_m'] <= .003 or 2 * probe['axial_uncertainty_m'] >= travel:
+            raise ValueError('Nominal corner uncertainty must leave room for force detection')
     if recipe['corner_tolerance_m'] != .01:
         raise ValueError('The reviewed corner tolerance is 10 mm')
     return recipe
@@ -127,25 +132,38 @@ def _closed_scene(teacher, tool, directory):
     geometry = Geometry(problem.original_description, problem.names)
     bodies = [body for body in geometry.bodies[drawing.WORKER] if body.link == tool['contact_link']]
     if not bodies:
-        raise ValueError('Measured closed-gripper feature is absent from the collision geometry')
-    teacher.nominal_jaws[problem.names[drawing.WORKER][6]] = float(tool['jaw_rad'])
+        raise ValueError('Closed-gripper feature is absent from the collision geometry')
+    jaw = problem.names[drawing.WORKER][6]
+    nominal = tool.get('geometry_source') == 'nominal'
+    if nominal:
+        tool['jaw_rad'] = float(geometry.joints[jaw].find('limit').get('upper'))
+    teacher.nominal_jaws[jaw] = float(tool['jaw_rad'])
     # A registration can select a small surface patch but cannot invent a remote tip.
     frames = geometry.fk.frames(teacher.nominal_jaws)
     tool_frame = frames[drawing.WORKER + '_tool0']
     cloud = np.concatenate([body.world_visual(frames) for body in bodies])
     tool_cloud = (cloud - tool_frame[:3, 3]) @ tool_frame[:3, :3]
+    if nominal:
+        # The Robotiq insertion axis in this mounting is tool0 +Z.
+        front = tool_cloud[tool_cloud[:, 2] >= tool_cloud[:, 2].max() - 1e-7]
+        tool['tool0_point_m'] = ((front.min(axis=0) + front.max(axis=0)) / 2).tolist()
+        tool['corners'] = {
+            corner: dict(centered_carton_m=(signs * teacher.dimensions / 2).tolist())
+            for corner, signs in CORNERS.items() if signs[1] > 0
+        }
     if np.linalg.norm(tool_cloud - tool['tool0_point_m'], axis=1).min() > .015:
         raise ValueError('Measured contact point is not near the selected closed finger geometry')
     return tool_cloud
 
 
-def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=None, repeat=None):
+def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=None, repeat=None,
+                layout_path=None, supported_preview=False):
     proof, archived, reference_sha256 = load_reference(reference)
     cfg_dir = HERE / 'uwa_cell_motion/config'
     task_cfg = yaml.safe_load((HERE / 'uwa_cell_tasks/config/carton_drawing_1to1_left_rear.yaml').read_text())
     problem = drawing.lightweight_hardware_problem(
         output / 'model', drawing.config(cfg_dir / 'hardware_carton_supported_trend.yaml'),
-        HERE / 'config/hardware_inventory.yaml')
+        HERE / 'config/hardware_inventory.yaml', layout_path)
     identity = model_identity(problem)
     observed = None
     if snapshot is not None:
@@ -175,9 +193,16 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
     shell_boxes = [dict(lo=np.min(s['vertices'], axis=0).tolist(),
                         hi=np.max(s['vertices'], axis=0).tolist()) for s in shapes]
     held = drawing.build_held_fcl_model(problem, shapes, obstacles, output / 'held', physical=True)
+    grip_options = {}
+    if supported_preview:
+        from carton_sync_geometry import MEASURED_GRIP_LIMITS
+
+        grip_options['measured_grip_limits'] = MEASURED_GRIP_LIMITS
     bound = drawing.load_bound_held_run(
         lift, problem, snapshot_file=snapshot, repeat_from=repeat, dimensions=dims,
-        allow_repeat_replan=True) if lift else None
+        allow_repeat_replan=True, **grip_options) if lift else None
+    stationary_poses = ()
+    support_bounds = None
     if bound:
         start = dict(bound['start_q'])
         if observed is not None:
@@ -195,7 +220,20 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
                 raise ValueError('The held-carton lift evidence changed during start binding.')
             offsets = {arm: np.linalg.solve(center, problem.chains[arm].forward(lift_record['start_q']))
                        for arm in drawing.HOLDERS}
-        if observed is not None:
+        if supported_preview:
+            from carton_sync_geometry import fit_pilot_grip
+
+            stationary_poses = tuple(problem.chains[arm].forward(start) @ np.linalg.inv(offsets[arm])
+                                     for arm in drawing.HOLDERS)
+            center, offsets, grip_error = fit_pilot_grip(problem, start, offsets)
+            stationary_poses = (center, *stationary_poses)
+            base = corners(outer / 2)
+            base = base[base[:, 2] < 0.]
+            footprint = np.concatenate([base @ pose[:3, :3].T + pose[:3, 3] for pose in stationary_poses])
+            allowance = .003
+            support_bounds = (footprint.min(axis=0) - allowance, footprint.max(axis=0) + allowance)
+            support_bounds[0][2] = -np.inf
+        elif observed is not None:
             center = drawing.measured_repeat_pose(problem, start, offsets)
         jaws = bound['nominal_jaws']
         binding = dict(bound['metadata'])
@@ -204,6 +242,8 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
             corner[:3, 3] -= center[:3, :3] @ (dims / 2)
             binding.update(snapshot_sha256=drawing.sha256_file(snapshot), corner_start='measured_four_arm',
                            T_world_held_corner=corner.tolist())
+            if supported_preview:
+                binding['measured_holder_grip_error'] = grip_error
     else:
         start = archived['approach_y_max']['start']
         offsets = {arm: np.asarray(raw) for arm, raw in proof['grasp_offsets'].items()}
@@ -227,7 +267,7 @@ def build_scene(output, reference, tool, speed_percent, *, lift=None, snapshot=N
     return SimpleNamespace(teacher=teacher, proof=proof, archived=archived, reference_sha256=reference_sha256,
                            start=start, center=center, outer=outer, limits=limits, envelope=envelope,
                            tool=tool, tool_cloud=tool_cloud, identity=identity, binding=binding, bound=bound,
-                           shell_boxes=shell_boxes)
+                           shell_boxes=shell_boxes, stationary_poses=stationary_poses, support_bounds=support_bounds)
 
 
 def approach_directions(signs):
@@ -281,6 +321,15 @@ def overlap_radius(cloud, half, corner):
     if np.any(lo > hi):
         return None
     return float(np.linalg.norm(corners((hi - lo) / 2) + (lo + hi) / 2 - corner, axis=1).max())
+
+
+def clip_contact_cloud(cloud, edges, axis, plane):
+    """Clip the fingertip convex hull to the carton half-space along the probe axis."""
+    projections = cloud @ axis - plane
+    inside = projections <= 0.
+    a, b = edges[inside[edges[:, 0]] != inside[edges[:, 1]]].T
+    fractions = projections[a] / (projections[a] - projections[b])
+    return np.concatenate((cloud[inside], cloud[a] + fractions[:, None] * (cloud[b] - cloud[a])))
 
 
 def probe_envelope(scene, speed):

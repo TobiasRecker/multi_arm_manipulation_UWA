@@ -25,6 +25,22 @@ def test_default_physical_search_has_27_mm_clearance_and_3_mm_depth():
         planning.read_recipe(planning.DEFAULT_PHYSICAL_RECIPE)
 
 
+def test_nominal_axis_window_reserves_travel_after_latest_contact():
+    probe = planning.read_recipe(planning.DEFAULT_NOMINAL_RECIPE, physical=True, nominal=True)['probe']
+    assert probe['clearance_m'] == .022
+    assert probe['clearance_m'] + 2 * probe['axial_uncertainty_m'] == pytest.approx(.028)
+    assert probe['maximum_travel_m'] == pytest.approx(probe['clearance_m'] + probe['maximum_depth_m'])
+    with pytest.raises(ValueError, match='maximum_depth_m exceeds'):
+        planning.read_recipe(planning.DEFAULT_NOMINAL_RECIPE, physical=True)
+
+
+def test_clip_contact_cloud_interpolates_crossing_edges():
+    cloud = np.array([[0., 0., 0.], [2., 0., 2.], [0., 2., 2.]])
+    edges = np.array([[0, 1], [0, 2], [1, 2]])
+    clipped = planning.clip_contact_cloud(cloud, edges, np.array([0., 0., 1.]), 1.)
+    np.testing.assert_allclose(clipped, [[0., 0., 0.], [1., 0., 1.], [0., 1., 1.]])
+
+
 @pytest.mark.parametrize(('progress', 'endpoints', 'error'), [
     ([.0265, .02675, .027], (.0265, .027), None),
     ([.027, .02675, .0265], (.027, .0265), None),

@@ -14,6 +14,7 @@ const pending = {
   analyzing: "Gemini is reviewing the selected images",
   assessing: "Gemini is assessing coverage",
   publishing: "Saving the asset draft",
+  reconstructing: "Running 3D reconstruction",
 };
 const dateFormat = new Intl.DateTimeFormat("en-AU", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Australia/Perth",
@@ -290,14 +291,54 @@ function captureSection(view, scan) {
   notes.maxLength = 1000;
   notes.rows = 2;
   notes.placeholder = "Rolled onto the broad side. The end facing OAK4 was previously under a gripper.";
+  const oak4Mode = options([
+    ["standard", "Fast 48 MP standard (~0.7 s warm / ~2.5 s PNG)"],
+    ["rgbd_hq", "Aligned RGB-D HQ (~11.5 s)"],
+    ["hdr_hq", "48 MP HDR HQ (~22 s)"],
+  ]);
+  const poseGroup = options([
+    ["pose_a", "Pose A (initial placement)"],
+    ["pose_b", "Pose B (flipped / second placement)"],
+  ]);
+  const warmWrap = el("div", "run-buttons");
+  const warmActive = Boolean(scan.camera_session?.active);
+  const useWarmInput = el("input");
+  useWarmInput.type = "checkbox";
+  useWarmInput.checked = warmActive;
+  const useWarmLabel = el("label", "scan-choice");
+  useWarmLabel.append(useWarmInput, el("span", "", "Use warm 6-camera session"));
+  const openWarmBtn = button(warmActive ? "6-camera session active" : "Warm 6-camera session", "secondary");
+  openWarmBtn.disabled = warmActive;
+  const releaseWarmBtn = button("Release cameras", "secondary");
+  releaseWarmBtn.disabled = !warmActive;
+  openWarmBtn.addEventListener("click", bindAction(view, warmWrap, "Opening warm 6-camera streams…",
+    scanAction(view, "/camera_session", () => ({ action: "open" }))));
+  releaseWarmBtn.addEventListener("click", bindAction(view, warmWrap, "Releasing cameras…",
+    scanAction(view, "/camera_session", () => ({ action: "release" }))));
+  warmWrap.append(openWarmBtn, releaseWarmBtn);
+
   const cameras = cameraSelection(scan.camera_ids, "Cameras for this view");
-  form.append(el("p", "", "Keep the object and arms still until capture finishes. OAK4 uses HQ HDR color and Stereo HDR for the overview, then native 48 MP HQ HDR for detail views."),
-    field("View label", label), field("Support, occlusion or repositioning notes (optional)", notes), cameras);
+  form.append(
+    el("p", "", "Keep the object and arms still until capture finishes. Cameras trigger in parallel; wrists capture native 2592×1944 HD with VGA fallback."),
+    warmWrap, useWarmLabel,
+    field("View label", label),
+    field("OAK4 mode", oak4Mode),
+    field("Object placement group", poseGroup),
+    field("Support, occlusion or repositioning notes (optional)", notes),
+    cameras,
+  );
   submit(form, "Capture view");
-  const action = bindAction(view, form, "Starting camera capture…", scanAction(view, "/capture", () => {
+  const action = bindAction(view, form, "Starting parallel camera capture…", scanAction(view, "/capture", () => {
     if (!label.value.trim()) throw new Error("Enter a view label.");
-    return { label: label.value.trim(), camera_ids: selectedCameras(cameras),
-      ...(notes.value.trim() ? { notes: notes.value.trim() } : {}) };
+    return {
+      label: label.value.trim(),
+      camera_ids: selectedCameras(cameras),
+      oak4_mode: oak4Mode.value,
+      pose_group: poseGroup.value,
+      wrist_native: true,
+      use_warm_session: useWarmInput.checked,
+      ...(notes.value.trim() ? { notes: notes.value.trim() } : {}),
+    };
   }));
   form.addEventListener("submit", event => { event.preventDefault(); action(); });
   const section = panel("Capture views", form);
@@ -305,7 +346,8 @@ function captureSection(view, scan) {
     const group = el("article", "scan-capture");
     const images = el("div", "scan-photos");
     images.append(...(capture.files || []).map(capturePhoto));
-    group.append(el("h3", "", capture.label), el("p", "", dateLabel(capture.at)));
+    const groupTag = capture.pose_group ? ` · ${capture.pose_group}` : "";
+    group.append(el("h3", "", capture.label), el("p", "", `${dateLabel(capture.at)}${groupTag}`));
     if (capture.notes) group.append(el("p", "", capture.notes));
     group.append(images);
     section.append(group);
@@ -467,6 +509,66 @@ function coverageSection(view, scan) {
   return section;
 }
 
+function reconstructionSection(view, scan) {
+  const section = panel("3D Reconstruction (titanpc)");
+  const form = el("form", "scan-form");
+  const mode = options([
+    ["auto_cuboid", "Auto box / beam (metric OBB + auto face textures + STEP)"],
+    ["dense_mesh", "Dense mesh (SAM 2 + VGGT + TSDF/2DGS)"],
+    ["high_precision_1mm", "High-precision 1 mm (SAM 2 + VGGT + Metric BA + 2DGS/TSDF)"],
+  ]);
+  mode.value = scan.shape === "box" ? "auto_cuboid" : "dense_mesh";
+  const backend = options([
+    ["titanpc", "titanpc GPU (TITAN RTX)"],
+    ["local", "Local CPU fallback (ChArUco / cuboid only)"],
+  ]);
+  const hasPoseB = (scan.captures || []).some(group => group.pose_group === "pose_b");
+  const twoPoseInput = el("input");
+  twoPoseInput.type = "checkbox";
+  twoPoseInput.checked = hasPoseB;
+  const twoPoseLabel = el("label", "scan-choice");
+  twoPoseLabel.append(twoPoseInput, el("span", "", "Merge Pose A + Pose B (flipped underside)"));
+  form.append(
+    el("p", "", "Runs automatic SAM 2 masking, VGGT/MASt3R geometry, ChArUco metric scaling, and mesh/STEP export without manual corner clicks."),
+    field("Reconstruction mode", mode),
+    field("Compute target", backend),
+    twoPoseLabel,
+  );
+  submit(form, "Run 3D reconstruction", "primary");
+  const action = bindAction(view, form, "Running 3D reconstruction…", scanAction(view, "/reconstruct", () => ({
+    mode: mode.value,
+    backend: backend.value,
+    two_pose: twoPoseInput.checked,
+  })));
+  form.addEventListener("submit", event => { event.preventDefault(); action(); });
+  if (scan.captures?.length) section.append(form);
+  else section.append(el("p", "", "Capture at least one view to run 3D reconstruction."));
+
+  const rec = scan.reconstruction;
+  if (rec) {
+    const facts = [];
+    if (rec.status) facts.push(`Status · ${rec.status}`);
+    if (rec.mode) facts.push(`Mode · ${rec.mode}`);
+    if (rec.backend) facts.push(`Backend · ${rec.backend}`);
+    if (rec.dimensions_mm?.length === 3) {
+      facts.push(`Dimensions · ${rec.dimensions_mm.map(v => Number(v).toFixed(1)).join(" × ")} mm`);
+    }
+    if (Number.isFinite(rec.scale_rmse_mm)) facts.push(`Scale RMSE · ${rec.scale_rmse_mm.toFixed(2)} mm`);
+    if (Number.isFinite(rec.reproj_rmse_px)) facts.push(`Reprojection RMS · ${rec.reproj_rmse_px.toFixed(2)} px`);
+    if (Number.isFinite(rec.duration_s)) facts.push(`Runtime · ${rec.duration_s.toFixed(1)} s`);
+    if (rec.accuracy_tier) facts.push(`Accuracy tier · ${rec.accuracy_tier}`);
+    if (facts.length) section.append(smallList(facts));
+    if (rec.preview_url) {
+      const img = el("img", "asset-preview");
+      img.src = safeFileUrl(rec.preview_url) || "";
+      img.alt = `${scan.name} 3D reconstruction preview`;
+      img.loading = "lazy";
+      section.append(img);
+    }
+  }
+  return section;
+}
+
 function publishingSection(view, scan) {
   const section = panel("Save to Asset library");
   const controls = el("div", "scan-form");
@@ -530,7 +632,7 @@ function showSession(view, scan) {
   const left = el("div", "stack scan-stack");
   const right = el("div", "stack scan-stack");
   left.append(captureSection(view, scan), proposalSection(view, scan));
-  right.append(coverageSection(view, scan));
+  right.append(coverageSection(view, scan), reconstructionSection(view, scan));
   const dimensions = dimensionsSection(view, scan);
   if (dimensions) right.append(dimensions);
   const editor = textureEditor(scan, {

@@ -1,0 +1,17 @@
+schema: 1
+# Conceptual offline planning preset (Point 10B): one arm holds & rotates a compact object
+# (<= 2.5 kg) in front of OAK4 (48 MP), OAK-Pro (12 MP) and optional stationary wrist cameras.
+# Requires separate grasp verification and Motion Review before hardware execution.
+preset_id: in_hand_rotation
+executable: false
+requires_motion_review: true
+holding_arm: right_front
+max_object_mass_kg: 2.5
+presentation_centre_table_midpoint_m: [0.0, 0.0, 0.35]
+rotation_steps_deg: [0, 45, 90, 135, 180, 225, 270, 315]
+tilt_angles_deg: [0, 25]
+capture_cameras: [oak4, oak_pro, wrist_left_front, wrist_left_rear, wrist_right_rear]
+oak4_mode: standard
+velocity_rad_s: 0.10
+acceleration_rad_s2: 0.20
+mask_gripper_by_urdf_and_sam2: true

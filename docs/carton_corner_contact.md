@@ -53,9 +53,18 @@ Der reale Lauf verwendet ein eigenes Trust- und Transporttempo in
 **Motion review → Task settings**. Der eingestellte Startwert entspricht
 0,1 rad/s und 83,33 mm/s. Die Zustellung verwendet höchstens 5 mm/s.
 
-Die Datei `setup/skill_library/carton-closed-gripper-contact.json` ist für
-die vermessene physische Geometrie des vorhandenen Greifers und Kartons
-vorgesehen. Die Koordinaten sind in Metern. Sie enthält folgende Felder.
+Standardmäßig verwendet der Pilot den vordersten Punkt eines geschlossenen
+Robotiq-Fingers aus dem Zellmodell und die Nominalecke des Karton-Assets.
+Die Suche läuft axial entlang `left_rear_tool0 +Z`, der Zustellrichtung des
+Greifers. Für die Nominalvariante liegt der erwartete Kontakt nach 25 mm.
+Der geprüfte Korridor behandelt eine axiale Abweichung von ±3 mm. Der erste
+mögliche Kontakt liegt damit bei 22 mm, der letzte bei 28 mm. Der gesamte
+Suchweg ist höchstens 30 mm. Der Kraftanstieg lokalisiert den Kontakt entlang
+der Achse. Der Bericht enthält das Intervall im Welt- und Kartonrahmen.
+
+Ein optionales genauer vermessenes Profil in
+`setup/skill_library/carton-closed-gripper-contact.json` wählt die bisherige
+Messvariante. Die Koordinaten sind in Metern.
 
 | Feld | Messbezug |
 |---|---|
@@ -66,15 +75,10 @@ vorgesehen. Die Koordinaten sind in Metern. Sie enthält folgende Felder.
 | `measurement_reference` | Verweis auf den Messbeleg der physischen Geometrie |
 | `corners` | Objekt mit Eck-ID und je `centered_carton_m` für die Lage im zentrierten Kartonrahmen und `uncertainty_m` für deren obere Unsicherheit |
 
-Für den Pilot reicht eine vermessene linke Ecke. Der Planer prüft, ob
-Werkzeug- und Eckunsicherheit gemeinsam in den Suchweg passen.
-[Das physische Pilotprofil](../config/carton_programs/carton-corners-contact-v1.json)
-startet 27 mm vor der frühestmöglichen
-Kontaktfläche und erlaubt maximal 30 mm Suchweg. So sind im Modell
-hinter der frühestmöglichen Kontaktfläche höchstens 3 mm vorgesehen.
-Bei einer summierten Unsicherheit `u` liegt der entfernteste mögliche
-Kontakt bei `27 mm + 2u`. Damit noch Vorschub für die Kraftauslösung
-bleibt, muss `u` unter 1,5 mm liegen. Der 10-mm-Eckbereich beschreibt den
+Die [Messvariante](../config/carton_programs/carton-corners-contact-v1.json)
+verwendet eine vermessene linke Ecke und höchstens 3 mm Weg ab dem
+frühestmöglichen Kontakt. Ihre summierte Messunsicherheit muss unter
+1,5 mm liegen. Für beide Varianten beschreibt der 10-mm-Eckbereich den
 räumlichen Treffer. Die Zustellung besteht aus bis zu 60 Teilstrecken
 von höchstens 0,5 mm. Jeder mögliche Rückweg ist vorab geprüft.
 **Motion Review** bindet das Paket, das aktuelle Bild und die gewählte Aufgabe.

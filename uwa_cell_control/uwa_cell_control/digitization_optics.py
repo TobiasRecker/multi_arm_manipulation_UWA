@@ -26,17 +26,34 @@ def load_optics(workspace,registry):
         image_size=[8000,6000],focus=item['focus'],identity=factory['device_id'],
         source='factory optics in '+profile['profile_id'],source_sha256=profile['sha256'],
         calibration_passed=None,metric_eligible=item['metric_default'],quality_note=item['note'])
+    if 'oak_usb' in registry:
+        usb=registry['oak_usb']
+        result['oak_usb']=dict(K=None,D=None,image_size=[4056,3040],focus=usb.get('focus',112),
+            identity=usb['identity'],source='oak_pro_sdk_projection',source_sha256=None,
+            calibration_passed=None,metric_eligible=usb.get('metric_default',True),quality_note=usb.get('note',''))
     return result
 
 
 def check_optics(record,opt,image_size,camera):
+    if camera=='oak_usb':
+        meta=record.get('camera_metadata',{})
+        proj=meta.get('projection',{})
+        K=np.array(proj['K']);D=np.array(proj['D'])
+        if (K.shape!=(3,3) or not np.isfinite(K).all() or not np.isfinite(D).all() or
+                min(K[0,0],K[1,1])<=0 or list(image_size)!=opt['image_size']):
+            raise ValueError('Invalid or mismatched native image optics: '+camera)
+        if str(meta.get('device_id'))!=str(opt['identity']):raise ValueError('USB OAK physical identity mismatch')
+        allowed_focus=opt['focus'] if isinstance(opt['focus'],(list,tuple,set)) else (opt['focus'],)
+        if meta.get('photo',{}).get('lens_position') not in allowed_focus:raise ValueError('USB OAK focus mismatch')
+        return
     K=np.array(opt['K']);D=np.array(opt['D'])
     if (K.shape!=(3,3) or not np.isfinite(K).all() or not np.isfinite(D).all() or
             min(K[0,0],K[1,1])<=0 or list(image_size)!=opt['image_size']):
         raise ValueError('Invalid or mismatched native image optics: '+camera)
     if camera=='oak4':
         if str(record['camera_metadata'].get('device_id'))!=str(opt['identity']):raise ValueError('OAK physical identity mismatch')
-        if record['camera_metadata']['standard']['lens_position']!=opt['focus']:raise ValueError('OAK focus mismatch')
+        allowed_focus=opt['focus'] if isinstance(opt['focus'],(list,tuple,set)) else (opt['focus'],)
+        if record['camera_metadata']['standard']['lens_position'] not in allowed_focus:raise ValueError('OAK focus mismatch')
     else:
         settings=record['settings_before']
         if (record['camera_identity']['uniqueCamId']!=opt['identity'] or
@@ -57,14 +74,19 @@ def prepare(dataset,optics,board_config,output,policy):
                 if image is None:raise ValueError('Cannot decode photograph')
                 check_optics(record,optics[name],[image.shape[1],image.shape[0]],name)
                 views={}
+                cam_opt = dict(optics[name])
+                if name == 'oak_usb' and cam_opt.get('K') is None:
+                    proj = record['camera_metadata']['projection']
+                    cam_opt['K'] = proj['K']
+                    cam_opt['D'] = proj['D']
                 for table in ('right','left'):
                     try:
                         obs=board_observation(image,board_config,table)
-                        T,rms=pose_from_observation(obs,{k:np.array(optics[name][k]) for k in ('K','D')})
+                        T,rms=pose_from_observation(obs,{k:np.array(cam_opt[k]) for k in ('K','D')})
                         views[table]=(T,rms,obs)
                     except (ValueError,cv2.error):pass
                 if not views:raise ValueError('No usable metric board visible')
-                observations[key]=views;records[key]=(entry,record)
+                observations[key]=views;records[key]=(entry,record,cam_opt)
                 proxy=cv2.resize(image,(1600,round(image.shape[0]*1600/image.shape[1])))
                 cv2.imwrite(str(output/(key+'.jpg')),proxy)
             except Exception as error:failures[key]=str(error)
@@ -74,10 +96,9 @@ def prepare(dataset,optics,board_config,output,policy):
         best=min(bridges,key=lambda item:item[0]) if bridges else None
         bridge={t:best[1][t][0] for t in ('left','right')} if best else {}
         for key,observed in observations.items():
-            entry,record=records[key];name=entry['camera'];preferred='right' if 'right' in observed else 'left'
+            entry,record,opt=records[key];name=entry['camera'];preferred='right' if 'right' in observed else 'left'
             try:
                 T,rms,obs=observed[preferred];anchored=in_anchor_board(T,preferred,'right',bridge)
-                opt=optics[name]
                 model=dict(**opt,image=entry['image'],image_sha256=entry['sha256'],
                     record_sha256=sha(Path(entry['image']).parent/'record.json'),round=row['round'],physical_camera=name,
                     reference='right_table_board',source_board=preferred,observation=obs,board_rms_px=rms,

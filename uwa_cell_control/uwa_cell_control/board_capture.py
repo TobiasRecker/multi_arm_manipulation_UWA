@@ -485,16 +485,19 @@ class CaptureRig:
         from .capture_telemetry import ProcessCaptureMonitor
         return ProcessCaptureMonitor(self.ws, directory, self.wrist_cameras,source=getattr(self,'telemetry_source','ros'))
 
-    def capture_all(self, native=True, resume_preview=False):
+    def capture_all(self, native=True, resume_preview=False, *, cameras_subset=None, allow_partial=False):
         if not self.busy.acquire(blocking=False):
             raise RuntimeError('Capture already running')
         try:
-            return self._capture_all(native=native, resume_preview=resume_preview)
+            return self._capture_all(native=native, resume_preview=resume_preview,
+                                     cameras_subset=cameras_subset, allow_partial=allow_partial)
         finally:
             self.busy.release()
 
     def acquire_set(self, directory, report, native):
         monitor = None
+        selected = tuple(report.get('selected_cameras', self.cameras))
+        selected_wrists = tuple(n for n in self.wrist_cameras if n in selected)
         try:
             stop_previews(self)
             if self.audit_stationarity:
@@ -503,10 +506,10 @@ class CaptureRig:
             report['telemetry_before'] = self.telemetry()
             # OAK startup failed under concurrent native wrist transactions.
             # A stationary five-camera set need not expose simultaneously.
-            deferred_oak = set(self.wrist_cameras) == set(FIVE_CAMERAS[:-1])
-            parallel = [name for name in self.cameras if not (deferred_oak and name in EXTERNAL_CAMERAS)]
+            deferred_oak = set(selected_wrists) == set(FIVE_CAMERAS[:-1])
+            parallel = [name for name in selected if not (deferred_oak and name in EXTERNAL_CAMERAS)]
             report['acquisition_order'] = 'parallel wrists, then external OAK cameras' if deferred_oak else 'parallel selected cameras'
-            with ThreadPoolExecutor(max_workers=len(parallel)) as pool:
+            with ThreadPoolExecutor(max_workers=max(1, len(parallel))) as pool:
                 futures = {pool.submit(self.capture_one, name, directory / name, native): name for name in parallel}
                 for future in as_completed(futures):
                     name = futures[future]
@@ -515,7 +518,7 @@ class CaptureRig:
                     except Exception as error:
                         report['cameras'][name] = dict(success=False, error=str(error))
             if deferred_oak:
-                for name in self.cameras:
+                for name in selected:
                     if name not in EXTERNAL_CAMERAS:
                         continue
                     try:
@@ -530,10 +533,14 @@ class CaptureRig:
                 except Exception as error:
                     report['stationarity'] = dict(stationarity_confirmed=False, error=str(error))
 
-    def _capture_all(self, native=True, resume_preview=False):
+    def _capture_all(self, native=True, resume_preview=False, *, cameras_subset=None, allow_partial=False):
+        selected = tuple(self.cameras) if cameras_subset is None else tuple(cameras_subset)
+        if not selected or len(set(selected)) != len(selected) or set(selected) - set(self.cameras):
+            raise ValueError('cameras_subset must be a non-empty subset of session cameras')
         directory = self.session / ('set_' + datetime.now().strftime('%H%M%S_%f'))
         directory.mkdir()
-        report = dict(schema=1, started_at=utc(), cameras={}, selected_cameras=list(self.cameras), board=self.board_config,
+        report = dict(schema=1, started_at=utc(), cameras={}, selected_cameras=list(selected),
+            allow_partial=bool(allow_partial), board=self.board_config,
             hardware_synchronized=False, instruction='Hold board and cameras still during the entire acquisition',
             calibration_applied=False)
         report['optical_profiles'] = dict(wrist=self.fixed_settings, oak_manual_focus=self.preview.focus)
@@ -543,6 +550,8 @@ class CaptureRig:
             self.acquire_set(directory, report, native)
             report['endpoint_joint_delta_rad'] = {}
             for name in self.wrist_cameras:
+                if name not in selected:
+                    continue
                 before = report['telemetry_before']['arms'].get(name)
                 after = report['telemetry_after']['arms'].get(name)
                 if before and after:
@@ -562,15 +571,20 @@ class CaptureRig:
                         record['pose_timestamp_kind'] = 'constant within audited acquisition drift bound; not exposure-synchronized'
                     (directory / name).mkdir(exist_ok=True)
                     write_json(directory / name / 'record.json', record)
+            captured = [n for n in selected if report['cameras'].get(n, {}).get('success')]
             report.update(finished_at=utc(), directory=str(directory),
-                all_captured=set(report['cameras']) == set(self.cameras) and
-                    all(r['success'] for r in report['cameras'].values()))
+                all_captured=set(report['cameras']) == set(selected) and
+                    all(r['success'] for r in report['cameras'].values()),
+                captured_cameras=captured,
+                captured_count=len(captured),
+                any_captured=bool(captured),
+                partial_capture=0 < len(captured) < len(selected))
             report['all_usable'] = report['all_captured'] and all(
                 r['observation']['usable'] for r in report['cameras'].values())
             report['all_full'] = report['all_captured'] and all(
                 r['observation']['full'] for r in report['cameras'].values())
             from itertools import combinations
-            report['shared_board_cameras'] = [n for n in self.cameras
+            report['shared_board_cameras'] = [n for n in selected
                 if report['cameras'].get(n,{}).get('success') and
                    report['cameras'][n].get('observation',{}).get('usable')]
             report['shared_board_pairs'] = [list(pair) for pair in combinations(report['shared_board_cameras'],2)

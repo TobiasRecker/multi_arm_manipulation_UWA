@@ -125,11 +125,15 @@ def optics(layout, rid):
                 status='nominal projection; no matching calibration', quality=None)
 
 
-def visibility(geometry, frames, camera, target, intrinsic, ignore=()):
+def visibility(geometry, frames, camera, target, intrinsic, ignore=(), *,
+               require_full_bounds=True, require_reference=True, min_visible_corners=4):
     _, inside = project_points(target['corners'], camera, intrinsic['K'], intrinsic['D'],
                                intrinsic['size'], margin=12)
+    _, centre_inside = project_points(target['centre'].reshape(1, 3), camera, intrinsic['K'], intrinsic['D'],
+                                      intrinsic['size'], margin=12)
     # Full bounds inside image is separate from surface/board occlusion.
     blocked = geometry.blocked(camera[:3, 3], target['corners'], frames, ignore_links=ignore)
+    centre_blocked = geometry.blocked(camera[:3, 3], target['centre'].reshape(1, 3), frames, ignore_links=ignore)
     references = {}
     for name, reference in target['references'].items():
         points, markers = reference['board_points'], reference['marker_points']
@@ -146,10 +150,16 @@ def visibility(geometry, frames, camera, target, intrinsic, ignore=()):
                                 visible_complete_reference_markers=complete_markers)
     best = max(references, key=lambda name: references[name]['visible_complete_reference_markers'])
     reference_ok = references[best]['visible_complete_reference_markers'] >= 2
-    return dict(all_bounds_in_frame=bool(inside.all()), unblocked_box_corners=int((inside & ~blocked).sum()),
+    visible_corners = int((inside & ~blocked).sum())
+    if require_full_bounds:
+        object_ok = bool(inside.all()) and visible_corners >= min_visible_corners
+    else:
+        object_ok = (bool(centre_inside.all() and not centre_blocked.any()) or visible_corners >= min_visible_corners)
+    return dict(all_bounds_in_frame=bool(inside.all()), unblocked_box_corners=visible_corners,
+                centre_in_frame=bool(centre_inside.all()),
                 reference_table=best, reference_views=references, **references[best],
                 reference_pose_geometrically_supported=reference_ok,
-                passes=bool(inside.all() and (inside & ~blocked).sum() >= 4 and reference_ok))
+                passes=bool(object_ok and (reference_ok if require_reference else True)))
 
 
 def add_object_collision(model, target, padding):
@@ -206,7 +216,12 @@ def candidates_for_arm(model, layout, geometry, start, target, rid, config, wall
                 reasons['wall_buffer'] += 1
                 continue
             actual = frames[rid + '_wrist_camera_optical_frame']
-            view = visibility(geometry, frames, actual, target, intrinsic, [rid + '_wrist_camera_link'])
+            view = visibility(
+                geometry, frames, actual, target, intrinsic, [rid + '_wrist_camera_link'],
+                require_full_bounds=config.get('require_full_bounds_in_initial', True),
+                require_reference=config.get('require_reference_in_initial', True),
+                min_visible_corners=config.get('min_visible_corners_in_initial', 4),
+            )
             if not view['passes']:
                 reasons['visibility'] += 1
                 reasons['bounds_outside_image'] += int(not view['all_bounds_in_frame'])
@@ -222,9 +237,9 @@ def candidates_for_arm(model, layout, geometry, start, target, rid, config, wall
     return result[:config['keep_per_arm']], reasons
 
 
-def checked_schedule(model, start, candidates, final_check, *, velocity=.05, acceleration=.10):
+def checked_schedule(model, start, candidates, final_check, *, velocity=.10, acceleration=.20):
     """Backtrack across serial arm orders and candidates; sweep every connection."""
-    if not 0 < velocity <= .1 or not 0 < acceleration <= .2:
+    if not 0 < velocity <= .100001 or not 0 < acceleration <= .200001:
         raise ValueError('Motion limits exceed 0.10 rad/s or 0.20 rad/s²')
     if not model.check(start)[0]:
         raise ValueError('Full-cell start state is invalid')
@@ -255,13 +270,35 @@ def checked_schedule(model, start, candidates, final_check, *, velocity=.05, acc
 
 
 def extra_view_targets(centre_pose,target,config):
-    """Optional real orbit diversity, then the legacy local translation reserves."""
+    """Two-ring 3D orbits, angular orbits, and optional local translation reserves."""
+    for ring in config.get('extra_camera_orbit_rings', []):
+        angle = float(ring.get('orbit_deg', 0.0))
+        if not np.isfinite(angle) or abs(angle) > 85:
+            raise ValueError('Orbit ring angle must be finite and within 85 degrees')
+        offset = centre_pose[:3, 3] - target
+        rotated = Rotation.from_euler('z', angle, degrees=True).apply(offset)
+        horiz = rotated[:2]
+        horiz_norm = float(np.linalg.norm(horiz))
+        base_dist = float(np.linalg.norm(offset))
+        radius = float(ring.get('radius_m', base_dist * float(ring.get('radius_scale', 1.0))))
+        if not np.isfinite(radius) or radius <= 0.12:
+            raise ValueError('Orbit ring radius must be > 0.12 m')
+        if 'elevation_deg' in ring:
+            elev = np.deg2rad(float(ring['elevation_deg']))
+        else:
+            base_elev = float(np.arctan2(rotated[2], max(horiz_norm, 1e-6)))
+            elev = base_elev + np.deg2rad(float(ring.get('elevation_delta_deg', 0.0)))
+        elev = float(np.clip(elev, np.deg2rad(8.0), np.deg2rad(82.0)))
+        dir_xy = horiz / horiz_norm if horiz_norm > 1e-6 else np.array([1.0, 0.0])
+        rho = radius * np.cos(elev)
+        eye = target + np.array([dir_xy[0] * rho, dir_xy[1] * rho, radius * np.sin(elev)])
+        yield dict(orbit_ring=dict(orbit_deg=angle, elevation_deg=float(np.rad2deg(elev)), radius_m=radius)), look_at(eye, target, centre_pose[:3, 0])
     for angle in config.get('extra_camera_orbit_deg',[]):
         if not np.isfinite(angle) or not 0<abs(angle)<=45:raise ValueError('Orbit angle must be finite and within45degrees')
         offset=centre_pose[:3,3]-target
         eye=target+Rotation.from_euler('z',angle,degrees=True).apply(offset)
         yield dict(orbit_deg=float(angle)),look_at(eye,target,centre_pose[:3,0])
-    offsets=config['extra_camera_xy_offsets_m']+config.get('extra_camera_xy_reserve_offsets_m',[])
+    offsets=config.get('extra_camera_xy_offsets_m',[])+config.get('extra_camera_xy_reserve_offsets_m',[])
     for dx,dy in offsets:
         if not np.isfinite([dx,dy]).all():raise ValueError('Invalid view offset')
         eye=centre_pose[:3,3]+centre_pose[:3,0]*dx+centre_pose[:3,1]*dy
@@ -271,17 +308,24 @@ def extra_view_targets(centre_pose,target,config):
 def extra_views(model, layout, geometry, state, target, config, wall_check=lambda rid,frames: True):
     state = dict(state)
     steps, rejected = [], []
+    req_full = config.get('require_full_bounds_in_extra', True)
+    req_ref = config.get('require_reference_in_extra', True)
+    min_corners = int(config.get('min_visible_corners_in_extra', 4 if req_full else 2))
+    vel = float(config.get('velocity_rad_s', 0.10))
+    acc = float(config.get('acceleration_rad_s2', 0.20))
+    max_dq = float(config.get('extra_max_joint_change_rad', 0.85))
+    default_target_count = len(config.get('extra_camera_orbit_rings', [])) + len(config.get('extra_camera_xy_offsets_m', []))
     for rid in ROBOT_IDS:
         names = joint_names(rid)
         chain = Chain(model.description, 'world', rid + '_wrist_camera_optical_frame')
         centre_pose = chain.forward(state)
         accepted_count = 0
         for offset,desired in extra_view_targets(centre_pose,target['centre'],config):
-            if accepted_count >= config.get('target_extra_views_per_arm', len(config['extra_camera_xy_offsets_m'])):
+            if accepted_count >= config.get('target_extra_views_per_arm', default_target_count):
                 break
             seed = [state[j] for j in names]
             q = solve_ik(chain, names, desired, seed, [model.bounds[j] for j in names],
-                         max_change=config['extra_max_joint_change_rad'])
+                         max_change=max_dq)
             if q is None:
                 rejected.append(dict(arm=rid, offset=offset, reason='local IK unavailable'))
                 continue
@@ -291,12 +335,13 @@ def extra_views(model, layout, geometry, state, target, config, wall_check=lambd
                 rejected.append(dict(arm=rid, offset=offset, reason='per-arm wall buffer'))
                 continue
             actual = frames[rid + '_wrist_camera_optical_frame']
-            view = visibility(geometry, frames, actual, target, optics(layout, rid), [rid + '_wrist_camera_link'])
+            view = visibility(geometry, frames, actual, target, optics(layout, rid), [rid + '_wrist_camera_link'],
+                              require_full_bounds=req_full, require_reference=req_ref, min_visible_corners=min_corners)
             if not view['passes']:
                 rejected.append(dict(arm=rid, offset=offset, reason='object bounds/occlusion'))
                 continue
             try:
-                points = timed_path(model, rid, state, q, config['velocity_rad_s'], config['acceleration_rad_s2'])
+                points = timed_path(model, rid, state, q, vel, acc)
             except ValueError:
                 rejected.append(dict(arm=rid, offset=offset, reason='full-cell path collision'))
                 continue
@@ -364,7 +409,8 @@ def plan_scan(layout, model, start, sources, config):
         result['last_combination_visibility'] = views
         return all(v['passes'] for v in views.values())
     schedule = checked_schedule(model, start, candidates, all_visible,
-                                velocity=config['velocity_rad_s'], acceleration=config['acceleration_rad_s2'])
+                                velocity=config.get('velocity_rad_s', 0.10),
+                                acceleration=config.get('acceleration_rad_s2', 0.20))
     if schedule is None:
         result['failure'] = 'No common five-camera view with fully checked serial connections found in this search'
         return result

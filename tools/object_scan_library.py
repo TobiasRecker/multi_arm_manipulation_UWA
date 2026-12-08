@@ -24,12 +24,13 @@ IDENTIFIER = re.compile(r'[a-f0-9]{32}')
 CAMERAS = ('oak4', 'oak_pro', 'wrist_left_front', 'wrist_left_rear',
            'wrist_right_front', 'wrist_right_rear')
 FACES = ('+x', '-x', '+y', '-y', '+z', '-z')
-BUSY = frozenset(('capturing', 'analyzing', 'assessing', 'publishing'))
+BUSY = frozenset(('capturing', 'analyzing', 'assessing', 'publishing', 'reconstructing'))
 GEOMETRY_BLOCKER = ('A checked grasp and presentation sequence needs a current cell-frame pose, verified contacts '
                     'and load, and complete collision-checked paths for the arms and carried object in Motion Review.')
 MEDIA_TYPES = {'.jpg': 'image/jpeg', '.png': 'image/png', '.json': 'application/json',
                '.glb': 'model/gltf-binary', '.obj': 'text/plain', '.mtl': 'text/plain',
-               '.step': 'application/step', '.stl': 'model/stl', '.zip': 'application/zip'}
+               '.step': 'application/step', '.stl': 'model/stl', '.zip': 'application/zip',
+               '.ply': 'application/octet-stream'}
 
 
 def catalog():
@@ -246,7 +247,8 @@ class Scans:
 
     def action(self, identifier, action, payload):
         handlers = dict(capture=self._capture, analyze=self._analyze, assess=self._assess, approve=self._approve,
-                        texture=self._texture, dimensions=self._dimensions, publish=self._publish)
+                        texture=self._texture, dimensions=self._dimensions, publish=self._publish,
+                        camera_session=self._camera_session, reconstruct=self._reconstruct)
         if action not in handlers:
             raise FileNotFoundError('Scan action not found.')
         directory = self._directory(identifier)
@@ -280,10 +282,19 @@ class Scans:
             self._save(directory, data)
 
     def _capture(self, directory, data, payload, stack):
-        fields(payload, ('label',), ('camera_ids', 'notes'))
+        fields(payload, ('label',), ('camera_ids', 'notes', 'oak4_mode', 'wrist_native',
+                                     'use_warm_session', 'pose_group'))
         label = text_field(payload['label'], 'a view label', 180)
         notes = text_field(payload.get('notes'), 'placement notes', 1000, optional=True)
         camera_ids = camera_selection(payload.get('camera_ids', data['camera_ids']))
+        oak4_mode = payload.get('oak4_mode')
+        if oak4_mode is not None and oak4_mode not in ('standard', 'rgbd_hq', 'hdr_hq'):
+            raise ValueError('Choose standard, rgbd_hq, or hdr_hq for OAK4 mode.')
+        pose_group = payload.get('pose_group', 'pose_a')
+        if pose_group not in ('pose_a', 'pose_b'):
+            raise ValueError('Choose pose_a or pose_b for the object placement group.')
+        wrist_native = payload.get('wrist_native', True)
+        use_warm_session = bool(payload.get('use_warm_session', False))
         lease(stack, self.runs / '.run.lock', 'Another library program is running. Capture when it has finished.')
         group_id = uuid4().hex
         output = directory / 'captures' / group_id
@@ -292,7 +303,17 @@ class Scans:
             overview = 'oak4' in camera_ids and not any(
                 photo.get('source') == 'oak4_aligned_rgbd_hq' and 'rgbd_path' in photo
                 for group in data['captures'] for photo in group['files'])
-            captures = self._provider().capture(camera_ids, output, workspace=self.workspace, rgbd=overview)
+            provider = self._provider()
+            if use_warm_session and hasattr(provider, 'WARM_SESSION'):
+                captures = provider.WARM_SESSION.capture(
+                    camera_ids, output, workspace=self.workspace, rgbd=overview,
+                    oak4_mode=oak4_mode, wrist_native=bool(wrist_native))
+            elif oak4_mode is not None or wrist_native is False:
+                captures = provider.capture(
+                    camera_ids, output, workspace=self.workspace, rgbd=overview,
+                    oak4_mode=oak4_mode, wrist_native=bool(wrist_native))
+            else:
+                captures = provider.capture(camera_ids, output, workspace=self.workspace, rgbd=overview)
             artifacts = dict(data.get('artifacts', {}))
             files = []
             for photo in captures:
@@ -312,10 +333,77 @@ class Scans:
                 files.append(record)
             if not any('image_path' in photo for photo in files):
                 raise RuntimeError('No image was captured.')
-            group = dict(id=group_id, label=label, notes=notes, camera_ids=camera_ids, at=timestamp(), files=files)
+            group = dict(id=group_id, label=label, notes=notes, camera_ids=camera_ids,
+                         pose_group=pose_group, at=timestamp(), files=files)
             return dict(captures=[*data['captures'], group], coverage=None, artifacts=artifacts)
 
         return 'capturing', work
+
+    def _camera_session(self, directory, data, payload, stack):
+        fields(payload, ('action',))
+        action = payload['action']
+        if action not in ('open', 'release', 'status'):
+            raise ValueError('Camera session action must be open, release, or status.')
+        provider = self._provider()
+        if not hasattr(provider, 'WARM_SESSION'):
+            data['camera_session'] = dict(active=False, cameras=[], note='Warm camera session unavailable.')
+            return None
+        if action == 'open':
+            lease(stack, self.runs / '.run.lock', 'Another library program is running.')
+            data['camera_session'] = provider.WARM_SESSION.open(workspace=self.workspace)
+        elif action == 'release':
+            data['camera_session'] = provider.WARM_SESSION.release()
+        else:
+            data['camera_session'] = provider.WARM_SESSION.status()
+        return None
+
+    def _reconstruct(self, directory, data, payload, stack):
+        fields(payload, (), ('mode', 'backend', 'two_pose', 'job_id'))
+        if not data['captures']:
+            raise ValueError('Capture at least one view before running 3D reconstruction.')
+        mode = payload.get('mode', 'auto_cuboid' if data['shape'] == 'box' else 'dense_mesh')
+        if mode not in ('auto_cuboid', 'dense_mesh', 'high_precision_1mm'):
+            raise ValueError('Select auto_cuboid, dense_mesh, or high_precision_1mm.')
+        backend = payload.get('backend', 'titanpc')
+        if backend not in ('titanpc', 'local'):
+            raise ValueError('Select titanpc or local backend.')
+        two_pose = bool(payload.get('two_pose', False))
+        generation = uuid4().hex
+        output = directory / 'reconstructions' / generation
+
+        def work():
+            import sys as _sys
+            scan3d_dir = str(ROOT / 'tools/scan3d')
+            if scan3d_dir not in _sys.path:
+                _sys.path.insert(0, scan3d_dir)
+            from pipeline import run_scan_session_reconstruction
+
+            result = run_scan_session_reconstruction(
+                directory, data, output,
+                mode=mode, backend=backend, two_pose=two_pose,
+                workspace=self.workspace,
+                url_builder=lambda key: self._artifact_url(data['id'], key),
+                generation=generation,
+            )
+            artifacts = dict(data.get('artifacts', {}), **result.pop('artifacts', {}))
+            updates = dict(reconstruction=result['summary'], artifacts=artifacts)
+            if result.get('asset_updates'):
+                model = result['asset_updates'].get('model')
+                files = result['asset_updates'].get('files', [])
+                previous = data.get('asset')
+                published = timestamp()
+                photos = [photo for group in data['captures'] for photo in group['files'] if 'image_path' in photo]
+                asset = dict(
+                    id=data['id'], name=data['name'], description=data['description'], status='draft',
+                    created_at=previous['created_at'] if previous else published, updated_at=published,
+                    preview=result['asset_updates'].get('preview') or (photos[0].get('preview') if photos else None),
+                    coverage=data.get('coverage'), model=model, files=files,
+                    photo_count=len(photos), manipulation_approved=False,
+                )
+                updates['asset'] = asset
+            return updates
+
+        return 'reconstructing', work
 
     @staticmethod
     def _view_records(directory, data):

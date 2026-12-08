@@ -23,7 +23,8 @@ import numpy as np
 from .digitization_geometry import FAMILIES,fit
 from .digitization_optics import sha,load_optics,prepare
 
-CAMERAS=('left_front','left_rear','right_front','right_rear','oak4')
+CAMERAS=('left_front','left_rear','right_front','right_rear','oak4','oak_usb')
+FIVE_CAMERAS=('left_front','left_rear','right_front','right_rear','oak4')
 STAGES=('acquisition','prepare','fit','texture','export','tracking')
 
 
@@ -116,49 +117,62 @@ def run_stage(root,name,inputs,operation):
     return result
 
 
-def verify_manifest(path):
+def verify_manifest(path,*,allow_partial=False,require_stationarity=True):
     path=Path(path).resolve();m=json.loads(path.read_text())
-    if not m.get('all_captured') or not m.get('stationary_set_confirmed'):raise ValueError('Incomplete/unconfirmed stationary set')
-    if set(m.get('cameras',{}))!=set(CAMERAS):raise ValueError('Expected all four wrists plus OAK')
+    if require_stationarity and not m.get('stationary_set_confirmed'):
+        raise ValueError('Incomplete/unconfirmed stationary set')
+    if not allow_partial and not m.get('all_captured'):
+        raise ValueError('Incomplete/unconfirmed photo set')
+    selected=set(m.get('selected_cameras',m.get('cameras',{})))
+    if not selected<=set(CAMERAS):raise ValueError('Unsupported cameras in manifest')
+    if not allow_partial and not (set(FIVE_CAMERAS)<=set(m.get('cameras',{}))):
+        raise ValueError('Expected at least all four wrists plus OAK4')
     images=[];files={str(path):sha(path)}
     for name,c in m['cameras'].items():
-        if not c.get('success'):raise ValueError('Failed camera '+name)
+        if not c.get('success'):
+            if allow_partial:continue
+            raise ValueError('Failed camera '+name)
         image=(path.parent/name/c['image']).resolve()
         if not image.is_relative_to(path.parent):raise ValueError('Image escapes capture directory')
         record=image.parent/'record.json';r=json.loads(record.read_text());im=cv2.imread(str(image))
         if im is None or sha(image)!=r['sha256']:raise ValueError('Changed/missing photograph '+name)
-        expected=[8000,6000] if name=='oak4' else [2592,1944]
+        expected=[8000,6000] if name=='oak4' else [4056,3040] if name=='oak_usb' else [2592,1944]
         if [im.shape[1],im.shape[0]]!=expected:raise ValueError('Native image required '+name)
         files.update({str(image):sha(image),str(record):sha(record)})
         images.append(dict(camera=name,image=str(image),sha256=sha(image),board_id=r.get('observation',{}).get('board_id')))
+    if not images:raise ValueError('No valid native photographs in manifest')
     return m,images,files
 
 
-def commit_manifest(root,job,state,manifest,validated=None):
-    root=Path(root).resolve();m,images,files=validated if validated is not None else verify_manifest(manifest)
+def commit_manifest(root,job,state,manifest,validated=None,*,allow_partial=False,require_stationarity=True):
+    root=Path(root).resolve();m,images,files=validated if validated is not None else verify_manifest(manifest,allow_partial=allow_partial,require_stationarity=require_stationarity)
     existing=list(state['captures']);path=str(Path(manifest).resolve())
     if any(c['manifest']==path for c in existing):raise ValueError('Capture already committed')
     old_hashes={e['sha256'] for row in existing for e in row['images']}
     if any(e['sha256'] in old_hashes for e in images):raise ValueError('Duplicate photographs cannot count as new views')
-    state['captures']=existing+[dict(round=len(existing)+1,manifest=path,files=files,images=images,stationary_set_confirmed=True)]
+    stationarity=bool(m.get('stationary_set_confirmed',False))
+    state['captures']=existing+[dict(round=len(existing)+1,manifest=path,files=files,images=images,
+        stationary_set_confirmed=stationarity,
+        stationarity_mode='audited' if stationarity else 'not_audited_robot_idle')]
     save(root/'dataset.json',dict(schema=1,acquisition_complete=True,rounds=state['captures']))
-    return dict(sets=len(state['captures']),images=5*len(state['captures']),next_action='prepare camera models and inspect coverage'),[root/'dataset.json']
+    return dict(sets=len(state['captures']),images=sum(len(row['images']) for row in state['captures']),
+                next_action='prepare camera models and inspect coverage'),[root/'dataset.json']
 
 
-def ingest(root,manifest):
-    root=Path(root).resolve();job,state=read(root);m,images,files=verify_manifest(manifest)
+def ingest(root,manifest,*,allow_partial=False,require_stationarity=True):
+    root=Path(root).resolve();job,state=read(root);m,images,files=verify_manifest(manifest,allow_partial=allow_partial,require_stationarity=require_stationarity)
     existing=list(state['captures']);path=str(Path(manifest).resolve())
     same=next((c for c in existing if c['manifest']==path),None)
     if same:
         if same['files']!=files:raise ValueError('An imported capture changed; preserve original and create a new job')
         return summary(root)
     def operation(job,state):
-        return commit_manifest(root,job,state,manifest,(m,images,files))
+        return commit_manifest(root,job,state,manifest,(m,images,files),allow_partial=allow_partial,require_stationarity=require_stationarity)
     run_stage(root,'acquisition',dict(captures=[c['files'] for c in existing]+[files]),operation)
     return summary(root)
 
 
-def capture(root,telemetry_source,new_view=False):
+def capture(root,telemetry_source,new_view=False,*,allow_partial=True,audit_stationarity=False,include_usb=True):
     root=Path(root).resolve();job,state=read(root)
     previous=root/'last_capture_transaction.json';recovery=root/'recovery.json'
     if previous.exists() and not json.loads(previous.read_text()).get('restoration_confirmed'):
@@ -166,21 +180,30 @@ def capture(root,telemetry_source,new_view=False):
             raise ValueError('Previous camera restore unconfirmed; run explicit recover when devices and cameras are available')
     if state['captures'] and not new_view:raise ValueError('A set already exists; --new-view explicitly requests another photograph set')
     def operation(job,state):
-        from .board_capture import CaptureRig,FIVE_CAMERAS
+        import inspect
+        from .board_capture import CaptureRig,FIVE_CAMERAS,SIX_CAMERAS
         ws=Path(job['workspace']);started=time.monotonic();rig=None
-        attempt=dict(started_at=now(),robot_commands=False,restoration_confirmed=False)
+        attempt=dict(started_at=now(),robot_commands=False,restoration_confirmed=False,audit_stationarity=audit_stationarity)
         try:
-            rig=CaptureRig(ws,root/'captures',cameras=FIVE_CAMERAS,
-                optics_path=ws/'src/multi_arm_manipulation_UWA/config/digitization/five_camera_capture.yaml',board='both',telemetry_source=telemetry_source)
+            cameras=SIX_CAMERAS if include_usb else FIVE_CAMERAS
+            optics_rel=('src/multi_arm_manipulation_UWA/config/digitization/six_camera_capture.yaml'
+                        if include_usb else 'src/multi_arm_manipulation_UWA/config/digitization/five_camera_capture.yaml')
+            rig=CaptureRig(ws,root/'captures',cameras=cameras,
+                optics_path=ws/optics_rel,board='both',telemetry_source=telemetry_source)
+            rig.audit_stationarity=bool(audit_stationarity)
             attempt['session']=str(rig.session)
             try:
-                rig.lock_focus();report=rig.capture_all(native=True)
+                rig.lock_focus()
+                if 'allow_partial' in inspect.signature(rig.capture_all).parameters:
+                    report=rig.capture_all(native=True,allow_partial=allow_partial)
+                else:
+                    report=rig.capture_all(native=True)
                 attempt['manifest']=str(Path(report['directory'])/'manifest.json')
             finally:
                 try:rig.restore_focus();attempt['restoration_confirmed']=True
                 finally:rig.instance_lock.close()
             attempt['status']='DONE'
-            return commit_manifest(root,job,state,attempt['manifest'])
+            return commit_manifest(root,job,state,attempt['manifest'],allow_partial=allow_partial,require_stationarity=audit_stationarity)
         except BaseException as error:
             attempt.update(status='FAILED',error=str(error));raise
         finally:
@@ -414,8 +437,16 @@ def main():
     init.add_argument('--known-dimensions',type=Path);init.add_argument('--views-per-wrist',type=int,default=1)
     for name in ('status','ingest','capture','recover','prepare','fit','texture','export','track-check','run','envelope'):
         p=sub.add_parser(name);p.add_argument('--job',type=Path,required=True)
-        if name=='ingest':p.add_argument('--manifest',type=Path,required=True)
-        if name=='capture':p.add_argument('--telemetry-source',choices=('ros','rtde'),default='ros');p.add_argument('--new-view',action='store_true')
+        if name=='ingest':
+            p.add_argument('--manifest',type=Path,required=True)
+            p.add_argument('--allow-partial',action='store_true')
+            p.add_argument('--require-stationarity',action='store_true')
+        if name=='capture':
+            p.add_argument('--telemetry-source',choices=('ros','rtde'),default='ros')
+            p.add_argument('--new-view',action='store_true')
+            p.add_argument('--strict-all',action='store_true')
+            p.add_argument('--audit-stationarity',action='store_true')
+            p.add_argument('--no-usb',action='store_true')
         if name=='fit':p.add_argument('--annotations',type=Path)
         if name=='export':p.add_argument('--draft',action='store_true')
         if name=='texture':p.add_argument('--faces',type=Path,required=True)
@@ -431,8 +462,8 @@ def main():
         elif args.operation=='status':result=summary(args.job)
         else:
             with lock(args.job):
-                if args.operation=='ingest':result=ingest(args.job,args.manifest)
-                elif args.operation=='capture':result=capture(args.job,args.telemetry_source,args.new_view)
+                if args.operation=='ingest':result=ingest(args.job,args.manifest,allow_partial=args.allow_partial,require_stationarity=args.require_stationarity)
+                elif args.operation=='capture':result=capture(args.job,args.telemetry_source,args.new_view,allow_partial=not args.strict_all,audit_stationarity=args.audit_stationarity,include_usb=not args.no_usb)
                 elif args.operation=='recover':result=recover_job(args.job)
                 elif args.operation=='envelope':
                     from .digitization_views import envelope

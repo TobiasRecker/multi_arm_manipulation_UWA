@@ -63,7 +63,7 @@ def _object_model(problem, shapes, obstacles, output):
 
 
 class HeldCarton:
-    def __init__(self, output, reference, *, source=None, snapshot=None, repeat=None):
+    def __init__(self, output, reference, *, source=None, snapshot=None, repeat=None, layout_path=None):
         self.reference = Path(reference).resolve() / 'hardware_0p1/proof.json'
         proof = json.loads(self.reference.read_bytes())
         if (proof.get('success') is not True or proof.get('executable') is not False
@@ -73,7 +73,7 @@ class HeldCarton:
         self.reference_sha256 = drawing.sha256_file(self.reference)
         profile = REPO / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
         problem = drawing.lightweight_hardware_problem(
-            output / 'cell', drawing.config(profile), REPO / 'config/hardware_inventory.yaml')
+            output / 'cell', drawing.config(profile), REPO / 'config/hardware_inventory.yaml', layout_path)
         self.problem = problem
         if proof['model_signature'] != problem.signature:
             raise ValueError('Archived reference and calibrated cell model differ')

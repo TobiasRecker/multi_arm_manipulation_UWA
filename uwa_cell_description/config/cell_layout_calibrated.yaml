@@ -1,4 +1,7 @@
 # Shared ROSmini planning and simulation layout, bound to the PRO measurements.
 base_layout: cell_layout.yaml
 calibration_profile: calibration/hardware_20261130_pro_optics_v1/profile.json
-physical_geometry: calibration/pro_boards_20261130/offline_geometry.json
+# OAK4 remounted on the right-table clamp on 2026-12-01; its board-relative pose
+# was re-measured on 2026-12-08 (single hdr_hq frame, held-out RMS 1.643 px).
+# All other geometry, base bindings and the USB OAK are unchanged.
+physical_geometry: calibration/pro_boards_20261208_oak_mount/offline_geometry.json

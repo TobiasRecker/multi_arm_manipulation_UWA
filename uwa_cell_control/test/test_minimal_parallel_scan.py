@@ -100,7 +100,7 @@ def test_only_explicit_cancel_requests_shared_pause(tmp_path, monkeypatch):
 
 def test_start_admission_keeps_checked_path_without_retiming(tmp_path, monkeypatch):
     runner = minimal_runner(tmp_path, monkeypatch)
-    runner.client.positions[next(iter(runner.client.positions))] = .002
+    runner.client.positions[next(iter(runner.client.positions))] = .012
     with pytest.raises(ValueError, match='batch start differs'):
         runner.batch(steps_for(runner))
     assert not any(row[0] == 'follow_group' for row in runner.client.calls)

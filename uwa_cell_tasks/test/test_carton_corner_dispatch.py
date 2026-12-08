@@ -126,6 +126,19 @@ def test_extended_probe_uses_the_frozen_feed_limit(monkeypatch):
     assert limits == [.004]
 
 
+def test_nominal_probe_qualifies_22_to_28_mm_with_30_mm_total_travel(monkeypatch):
+    plan, model = pilot(monkeypatch, travel_m=.030, clearance_m=.022)
+    plan['tool_profile']['geometry_source'] = 'nominal'
+    plan['probe_settings'].update(maximum_depth_m=.008, axial_uncertainty_m=.003)
+    probe = plan['sequence'][1]
+    probe['last_possible_contact_m'] = .028
+    assert execution.validated_pilot(plan, model)[1] is probe
+
+    probe['last_possible_contact_m'] = .030
+    with pytest.raises(ValueError, match='Nominal contact interval'):
+        execution.validated_pilot(plan, model)
+
+
 @pytest.mark.parametrize('changed, reason', [
     ('settings_absent', 'probe settings'),
     ('larger_depth', 'limits'),
@@ -171,13 +184,16 @@ def test_archive_proof_survives_interrupted_extra_search(tmp_path, monkeypatch):
     assert 'interrupted' in message
 
 
-@pytest.mark.parametrize('mode, explicit', [('plan', False), ('plan', True), ('live', False)])
-def test_bound_corner_runner_uses_the_shared_completed_reference(tmp_path, monkeypatch, mode, explicit):
+@pytest.mark.parametrize('mode, explicit, nominal', [
+    ('plan', False, False), ('plan', True, False), ('live', False, False), ('live', False, True),
+])
+def test_bound_corner_runner_uses_the_shared_completed_reference(tmp_path, monkeypatch, mode, explicit, nominal):
     source, repeat = (tmp_path / name for name in ('a' * 32, 'b' * 32))
     snapshot = dict(model_identity='test-model', arms={})
     status = dict(area_released=True, settings=dict(speed_scope='task', speed_percent=100 / 3))
     profile = tmp_path / 'tool.json'
-    profile.write_text('{}')
+    if not nominal:
+        profile.write_text('{}')
     request = dict(held_carton_confirmed=True, left_grippers_empty=True)
     if explicit:
         request['held_drawing_run'] = repeat.name
@@ -199,7 +215,9 @@ def test_bound_corner_runner_uses_the_shared_completed_reference(tmp_path, monke
         assert command[command.index('--repeat-from') + 1] == repeat
         observed = command[command.index('--snapshot-file') + 1]
         assert json.loads(observed.read_bytes()) == snapshot
-        assert ('--tool-profile' in command) == ('--scope' in command) == (mode == 'live')
+        assert ('--scope' in command) == (mode == 'live')
+        assert ('--tool-profile' in command) == (mode == 'live' and not nominal)
+        assert ('--nominal-gripper' in command) == nominal
         package = command[command.index('--output') + 1]
         package.mkdir()
         library.write(package / 'plan.json', dict(

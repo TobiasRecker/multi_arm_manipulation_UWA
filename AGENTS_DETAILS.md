@@ -120,6 +120,13 @@ Verbindliche Nutzervorgaben aus der Bereinigung vom 07.12.2026 (in der Zelle bef
   auslegen. Die nachgewiesene Strecke hinter der frühestmöglichen
   Kontaktstelle im Modell auf 3 mm begrenzen. Kraftdaten nach jedem
   geprüften Teilstück auswerten.
+- Nutzerentscheidung 08.12.2026 für die neue Nominalvariante: Zustellung
+  entlang der Greiferachse `tool0 +Z`, ausgehend von der Sollgeometrie des
+  geschlossenen Greifers und dem nominalen Eckbereich. Die Ecke ertasten.
+  Bis zu 30 mm Suchweg und bis zu 8 mm geprüfter Weg nach dem frühesten
+  modellierten Kontakt sind für diese Variante zugelassen. Die Schritte
+  bis 0,5 mm und die Kraftauswertung bleiben. Die Plattenreferenz kann bei
+  Bedarf als eigener Kontaktversuch vorbereitet werden.
 
 ## Objektbezogene Mehrarm-Bahnplanung, Nutzerauftrag 03.12.2026
 
@@ -1548,6 +1555,13 @@ angezeigten Arme und die Revision gebunden.
   Matrix abgeleitet, Welt-/Basisanker bleibt vorläufig. OAK-Stativ **raumfest**;
   spätere Tischverschiebung darf es nicht mitnehmen. Neue Weltbasisvermessung
   erfordert explizite Neuregistrierung. Anleitung docs/oak_preliminary_adoption_2026-11-12.md.
+  **Abgelöst seit 01.12.2026:** Die OAK4 sitzt nicht mehr auf dem Stativ,
+  sondern auf einer am rechten Tisch verschraubten Klemmhalterung und ist
+  damit tischgebunden. Das aktive Layout nutzt bereits den board-relativen
+  Pfad (`physical_geometry.external_camera_pair`); eine Tischbewegung nimmt
+  die Kamera jetzt mit. Der frühere Grundsatz „Stativ raumfest" gilt nur
+  noch für die historische Montage bis 30.11.2026. Stand und offener
+  Abgleich: [Tischmontage-Abgleich](../../work/oak-table-mount-recalibration-20261208.md).
 - Gazebo und TF/Marker verwenden dieselbe akzeptierte optische Pose; reale
   Referenz `real_oak4_rgb_optical_frame` ist kein LIVE-Bildnachweis. Jetty/Ogre2
   unterstützt hier Brown-Verzeichnung nicht: Sim-OAK-Pinhole und D=0 ehrlich

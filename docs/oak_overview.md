@@ -37,6 +37,13 @@ der unabhängigen Gegenrechnung am mobilen Board um 20 mm, die Orientierung um
 Die folgenden Angaben beschreiben das nominale Vergleichslayout und den
 früheren Prüfstand.
 
+> **Aktueller Stand seit 01.12.2026:** Die Ethernet-OAK4 steht nicht mehr auf
+> dem Stativ. Sie sitzt auf einer am rechten Tisch verschraubten
+> Klemmhalterung und ist damit **tischgebunden**. Die weitere Beschreibung des
+> Stativs in diesem Dokument beschreibt die historische Montage bis
+> 30.11.2026. Offener Abgleich der Kamerapose:
+> [Tischmontage-Abgleich](../../work/oak-table-mount-recalibration-20261208.md).
+
 Nutzerziel vom **2026-11-09**: reale OAK4-D neben dem Tisch auf einem Stativ,
 aktuell rechts, nach unten auf beide Tischplatten gerichtet. Die genaue Montage
 ist offen. In Gazebo Höhe, Blickwinkel und Auflösung vergleichen, um Überblick

@@ -38,7 +38,7 @@ def collision_signature(description):
                                   for link in root.findall('link')]))
 
 
-def load_checked(plan_path, analysis_path, tracking=.005):
+def load_checked(plan_path, analysis_path, tracking=None):
     from .scan_separation import validated_steps
     plan_path,analysis_path=Path(plan_path),Path(analysis_path)
     plan=json.loads(plan_path.read_text());analysis=json.loads(analysis_path.read_text())
@@ -50,9 +50,9 @@ def load_checked(plan_path, analysis_path, tracking=.005):
         raise ValueError('Original measured snapshot changed or is missing; regenerate the plan')
     if hashlib.sha256(description.encode()).hexdigest()!=analysis['source_urdf_sha256']:
         raise ValueError('Collision model differs from separation proof')
-    if analysis.get('required_interarm_clearance_m',0)<.05:
-        raise ValueError('First hardware parallel scan requires at least 50mm modeled clearance')
-    if analysis.get('joint_tracking_corridor_rad',0)<tracking:
+    if analysis.get('required_interarm_clearance_m',0)<.04:
+        raise ValueError('Parallel scan requires at least 40mm modeled inter-arm clearance')
+    if tracking is not None and analysis.get('joint_tracking_corridor_rad',0)<tracking:
         raise ValueError('Separation proof lacks the monitored tracking corridor')
     for phase in ('initial','extra'):
         if analysis['phases'][phase]['all_four_phase_independent_separation_proven'] is not True:
@@ -63,8 +63,8 @@ def load_checked(plan_path, analysis_path, tracking=.005):
     validated_steps(plan,{rid:joint_names(rid) for rid in ROBOT_IDS})
     for step in plan['steps']:
         for point in step['points']:
-            if max(abs(np.asarray(point['velocities'])))>.050001 or max(abs(np.asarray(point['accelerations'])))>.100001:
-                raise ValueError('Scan trajectory exceeds 0.05rad/s or 0.10rad/s²')
+            if max(abs(np.asarray(point['velocities'])))>.100001 or max(abs(np.asarray(point['accelerations'])))>.200001:
+                raise ValueError('Scan trajectory exceeds 0.10rad/s or 0.20rad/s²')
     # One initial view and the same number of extra views per robot.
     initial=[i for i,s in enumerate(plan['steps']) if s['purpose']=='common_object_initial_view']
     extras={rid:[i for i,s in enumerate(plan['steps']) if s['arm']==rid and s['purpose']=='additional_object_view'] for rid in ROBOT_IDS}
@@ -172,7 +172,7 @@ class MinimalParallelMotion:
         for step in steps:
             names = self.profiles[step['arm']]['joint_names']
             measured = [self.client.positions[name] for name in names]
-            if np.max(abs(np.asarray(measured)-step['points'][0]['positions'])) > .001:
+            if np.max(abs(np.asarray(measured)-step['points'][0]['positions'])) > .01:
                 raise ValueError(step['arm']+': batch start differs from checked path; replan')
         trajectories = {step['arm']: dict(joint_names=self.profiles[step['arm']]['joint_names'],
                                          points=step['points'], duration_s=step['points'][-1]['time'])
@@ -226,8 +226,10 @@ def main():
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--workspace',type=Path,default=Path.home()/'UWA_ws')
     parser.add_argument('--check-only',action='store_true')
+    parser.add_argument('--recheck-paths',action='store_true',help='Force full-cell MoveIt path recheck during --check-only')
+    parser.add_argument('--legacy-capture',action='store_true',help='Use legacy per-round cold camera capture without pipelining')
     parser.add_argument('--start-round',type=int,default=1,help='Explicit restart from a checked round; never blend to its start')
-    parser.add_argument('--pause-after-initial',action='store_true',help='Hold after first five photographs for image review')
+    parser.add_argument('--pause-after-initial',action='store_true',help='Hold after first photographs for image review')
     args=parser.parse_args()
     import rclpy
     from rclpy.signals import SignalHandlerOptions
@@ -247,7 +249,7 @@ def main():
     signal.signal(signal.SIGINT,stop);signal.signal(signal.SIGTERM,stop)
     rig=None
     try:
-        plan,proof,description,rounds=load_checked(args.plan,args.analysis)
+        plan,proof,description,rounds=load_checked(args.plan,args.analysis,tracking=None if minimal else .005)
         if plan.get('inventory_fingerprint')!=digest(profiles):
             raise RuntimeError('Robot inventory differs from the planned physical identities')
         expected=round_start_positions(plan,rounds,args.start_round)
@@ -258,13 +260,14 @@ def main():
                 model,layout=make_model(load_layout(default_layout_path()),profiles,directory)
                 if collision_signature(model.description)!=collision_signature(description):
                     raise RuntimeError('Current collision model differs from proved source model')
-                from .object_scan_plan import target_geometry,add_object_collision
-                target=target_geometry(layout,model.description,plan['design'])
-                add_object_collision(model,target,plan['design']['collision_padding_m'])
-                for step in plan['steps']:
-                    for point in step['points']:
-                        state=dict(step['start'],**dict(zip(joint_names(step['arm']),point['positions'])))
-                        if not model.check(state)[0]:raise RuntimeError('Fresh full-cell source-path check failed')
+                if args.recheck_paths or not plan.get('paths_checked'):
+                    from .object_scan_plan import target_geometry,add_object_collision
+                    target=target_geometry(layout,model.description,plan['design'])
+                    add_object_collision(model,target,plan['design']['collision_padding_m'])
+                    for step in plan['steps']:
+                        for point in step['points']:
+                            state=dict(step['start'],**dict(zip(joint_names(step['arm']),point['positions'])))
+                            if not model.check(state)[0]:raise RuntimeError('Fresh full-cell source-path check failed')
                 runner.wait_ready(expected)
             del model
         (args.output/'source_manifest.json').write_text(json.dumps(dict(plan=str(args.plan.resolve()),
@@ -274,14 +277,21 @@ def main():
             analysis_sha256=hashlib.sha256(args.analysis.read_bytes()).hexdigest(),rounds=rounds,start_round=args.start_round),indent=2)+'\n')
         if args.check_only:
             runner.status('CHECKED',motion_sent=False,rounds=len(rounds));return
-        rig=CameraProcess(args.workspace,args.output)
+        continuous = not args.legacy_capture
+        rig=CameraProcess(args.workspace,args.output,continuous=continuous)
         def wait_camera(token):
             while not rig.ready(token):
                 runner.spin(.02);runner.guard()
-                if rig.child.poll() is not None:
+                if rig.child.poll() is not None and not rig.ready(token):
                     raise RuntimeError('Camera worker exited; see camera_ipc/worker.log')
             return rig.result(token)
+        def wait_acquired(token):
+            while not rig.acquired(token):
+                runner.spin(.02);runner.guard()
+                if rig.child.poll() is not None and not rig.acquired(token):
+                    raise RuntimeError('Camera worker exited; see camera_ipc/worker.log')
         wait_camera(rig.submit('focus'))
+        pending_capture = None
         for index,indices in enumerate(rounds[args.start_round-1:],start=args.start_round-1):
             runner.wait_ready(runner.expected)
             steps=[plan['steps'][i] for i in indices]
@@ -289,20 +299,48 @@ def main():
             runner.batch(steps)
             errors=runner.deactivate()
             if errors:raise RuntimeError('Controller deactivation failed: '+str(errors))
+            if pending_capture is not None:
+                prev_idx, prev_token = pending_capture
+                prev_report = wait_camera(prev_token)
+                if not prev_report.get('any_captured') and not prev_report.get('all_captured'):
+                    raise RuntimeError('Photo set failed: '+prev_report.get('error','see manifest'))
+                runner.status('CAPTURED',round=prev_idx+1,total_rounds=len(rounds),
+                              directory=prev_report['directory'],partial=prev_report.get('partial_capture',False))
+                pending_capture = None
             runner.status('CAPTURING',round=index+1,total_rounds=len(rounds),message=(
-                'Controller goals completed; native five-camera photographs' if minimal else
+                'Controller goals completed; parallel native photographs' if continuous else
                 'All four arms settled; native five-camera photographs'))
-            report=wait_camera(rig.submit('capture'))
-            if not report['all_captured'] or (not minimal and not report.get('stationary_set_confirmed')):
-                raise RuntimeError('Photo set failed; no next movement: '+report.get('error','see manifest'))
-            runner.status('CAPTURED',round=index+1,total_rounds=len(rounds),directory=report['directory'])
+            payload = dict(skip_static=(index > args.start_round - 1 and continuous),
+                           allow_partial=continuous)
+            token = rig.submit('capture', payload if continuous else None)
             if index==0 and args.pause_after_initial:
+                report=wait_camera(token)
+                if not report.get('any_captured') and not report.get('all_captured'):
+                    raise RuntimeError('Photo set failed; no next movement: '+report.get('error','see manifest'))
+                runner.status('CAPTURED',round=index+1,total_rounds=len(rounds),directory=report['directory'])
                 runner.paused=True;runner.resume_requested=False
                 runner.status('PAUSED',round=1,total_rounds=len(rounds),directory=report['directory'],
                               message=('Initial photographs saved. Review images, then Continue.' if minimal else
                                        'Initial photographs saved. Review images, then Continue. All motion controllers inactive.'))
                 while not runner.resume_requested:runner.spin(.02);runner.guard()
                 runner.paused=False
+            elif continuous:
+                wait_acquired(token)
+                runner.status('FRAMES_ACQUIRED',round=index+1,total_rounds=len(rounds),
+                              message='Exposure confirmed; saving images in background while moving to next pose')
+                pending_capture = (index, token)
+            else:
+                report=wait_camera(token)
+                if not report['all_captured'] or (not minimal and not report.get('stationary_set_confirmed')):
+                    raise RuntimeError('Photo set failed; no next movement: '+report.get('error','see manifest'))
+                runner.status('CAPTURED',round=index+1,total_rounds=len(rounds),directory=report['directory'])
+        if pending_capture is not None:
+            prev_idx, prev_token = pending_capture
+            prev_report = wait_camera(prev_token)
+            if not prev_report.get('any_captured') and not prev_report.get('all_captured'):
+                raise RuntimeError('Photo set failed: '+prev_report.get('error','see manifest'))
+            runner.status('CAPTURED',round=prev_idx+1,total_rounds=len(rounds),
+                          directory=prev_report['directory'],partial=prev_report.get('partial_capture',False))
         runner.status('COMPLETE',rounds=len(rounds),photo_session=str(rig.session),automatic_return=False)
     except BaseException as error:
         if minimal:

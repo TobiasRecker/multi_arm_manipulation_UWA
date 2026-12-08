@@ -52,6 +52,7 @@ INVENTORY = ROOT / 'config/hardware_inventory.yaml'
 HW_CONFIG = ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
 MAX_FEED_M_S = .005
 MAX_DEPTH_M = .003
+MAX_NOMINAL_DEPTH_M = .008
 MAX_CLEARANCE_M = .027
 CORNER_TOLERANCE_MM = 10.
 
@@ -86,10 +87,22 @@ def extended_probe_settings(plan, probe, travel):
     settings = plan.get('probe_settings')
     if not isinstance(settings, dict):
         raise ValueError('Extended probe requires probe settings.')
-    caps = {'maximum_travel_m': MAX_TRAVEL_M, 'maximum_depth_m': MAX_DEPTH_M,
+    nominal = plan['tool_profile'].get('geometry_source') == 'nominal'
+    caps = {'maximum_travel_m': MAX_TRAVEL_M,
+            'maximum_depth_m': MAX_NOMINAL_DEPTH_M if nominal else MAX_DEPTH_M,
             'maximum_step_m': MAX_STEP_M, 'maximum_speed_m_s': MAX_FEED_M_S}
     if any(not finite_number(settings.get(name)) or not 0. < settings[name] <= cap for name, cap in caps.items()):
         raise ValueError('Extended probe exceeds the travel, depth, step or feed limits.')
+    if nominal:
+        first, last = (probe.get(key) for key in ('first_possible_contact_m', 'last_possible_contact_m'))
+        uncertainty = settings.get('axial_uncertainty_m')
+        if not (all(finite_number(value) for value in (first, last, uncertainty))
+                and 0. < uncertainty <= .003 and 0. < first < last < travel
+                and abs(last - first - 2 * uncertainty) < 1e-6
+                and abs(first - settings['clearance_m']) < 1e-6
+                and travel - first <= settings['maximum_depth_m'] + 1e-6
+                and travel <= settings['maximum_travel_m'] + 1e-6):
+            raise ValueError('Nominal contact interval does not match the approved search limits.')
     return settings
 
 
@@ -173,9 +186,12 @@ def worker_gripper(client, profile):
     status = read_register_status(path, lambda: client.service(Trigger, path, Trigger.Request()))
     registers = status['registers']
     position = registers.get('POS')
+    nominal = profile.get('geometry_source') == 'nominal'
+    closed = type(position) is int and position >= (240 if nominal else 220)
     if (registers.get('ACT') != 1 or registers.get('STA') != 3 or registers.get('FLT') != 0
-            or type(position) is not int or position < 220 or status.get('busy') is True):
-        raise ValueError('The left-rear gripper must be activated, idle and closed (>=220).')
+            or not closed or status.get('busy') is True or (nominal and registers.get('OBJ') != 3)):
+        raise ValueError('The left-rear gripper must be activated, idle and fully closed without the carton.'
+                         if nominal else 'The left-rear gripper must be activated, idle and closed (>=220).')
     return registers
 
 
@@ -213,6 +229,9 @@ def run(args):
         contact_band = (f'The first possible modeled contact is at {1000 * first_contact:g} mm of travel. '
                         f'The path ends {1000 * (travel_m - first_contact):g} mm beyond it. '
                         if first_contact is not None else '')
+        if (last_contact := probe.get('last_possible_contact_m')) is not None:
+            contact_band = (f'The nominal CAD geometry places first contact between {1000 * first_contact:g} '
+                            f'and {1000 * last_contact:g} mm. The checked stroke ends at {1000 * travel_m:g} mm. ')
         description = (
             f'Inspect this current carton and the complete path to {corner}. The left-rear gripper must be closed '
             'and empty. Both right arms hold the carton still during contact. After each step of up to 0.5 mm, '
@@ -297,10 +316,14 @@ def run(args):
                     departure_mm = 1000 * max(np.linalg.norm(measured - physical_point(target)),
                                                np.linalg.norm(start_point - physical_point(previous)))
                     bound = limit + departure_mm if limit is not None else None
+                    world_from_carton = np.asarray(probe['T_world_carton'])
+                    world_interval = np.asarray([start_point, measured])
+                    carton_interval = (world_interval - world_from_carton[:3, 3]) @ world_from_carton[:3, :3]
                     return dict(within_tolerance=bound is not None and bound <= CORNER_TOLERANCE_MM,
                                 corner_id=corner, max_corner_error_mm=bound,
-                                force_threshold_interval_world_m=[start_point.tolist(), measured.tolist()],
-                                estimated_feature_position_world_m=((start_point + measured) / 2).tolist())
+                                force_threshold_interval_world_m=world_interval.tolist(),
+                                estimated_feature_position_world_m=world_interval.mean(axis=0).tolist(),
+                                force_threshold_interval_carton_m=carton_interval.tolist())
 
                 with ProbeForceSession(INVENTORY, rotations, probe['axis_world'], trace=trace) as force:
                     report = run_checked_probe(steps, send=probe_send, check_start=check_motion, force=force,

@@ -20,7 +20,6 @@ TASK = 'carton_corner_contact'
 TITLE = 'Touch eight corners of held carton'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
 TOOL_PROFILE = WORKSPACE / 'setup/skill_library/carton-closed-gripper-contact.json'
-TOOL_BLOCKER = 'Add the measured left-rear closed-gripper and corner geometry profile before requesting a real contact.'
 
 
 def validate_request(options, mode='plan'):
@@ -42,12 +41,13 @@ def catalog(runs, live):
             plan_blocker = str(error)
     else:
         plan_blocker = 'Open the N100-enabled UWA Robot Power Library.'
-    live_blocker = plan_blocker or (None if TOOL_PROFILE.is_file() else TOOL_BLOCKER)
+    live_blocker = plan_blocker
     return dict(id=PROGRAM, kind=TASK, title=TITLE, object='Held avocado carton',
                 arms=['Right front', 'Right rear', 'Left rear'],
                 description='Plan all eight corner contacts. Review a single contact with the closed, empty left-rear gripper.',
                 plan_available=bool(live), live_available=not live_blocker,
                 plan_blocker=plan_blocker, live_blocker=live_blocker,
+                contact_geometry='measured' if TOOL_PROFILE.is_file() else 'nominal',
                 demo_available=(REFERENCE / 'hardware_0p1/proof.json').is_file(),
                 grasp_run=source.name if source else None, held_drawing_run=repeat.name if repeat else None,
                 stages=[
@@ -149,8 +149,6 @@ def run(args, progress, result):
         validate_request(options, args.mode)
         if selected_runtime() is None:
             raise ValueError('Open the Library from the active N100 minimal Robot Power instance.')
-        if args.mode == 'live' and not TOOL_PROFILE.is_file():
-            raise ValueError(TOOL_BLOCKER)
         repeat, source, _ = held_drawing_reference(args.runs)
         if 'held_drawing_run' in options and (repeat is None or repeat.name != options['held_drawing_run']):
             raise ValueError('The drawing reference changed. Refresh the Library and confirm the current grip again.')
@@ -172,7 +170,10 @@ def run(args, progress, result):
         plan_args += ['--bind-held-run', source, '--snapshot-file', snapshot_path,
                       '--speed-percent', speed_percent]
         if args.mode == 'live':
-            plan_args += ['--tool-profile', TOOL_PROFILE]
+            if TOOL_PROFILE.is_file():
+                plan_args += ['--tool-profile', TOOL_PROFILE]
+            else:
+                plan_args.append('--nominal-gripper')
     if args.mode == 'live':
         plan_args += ['--scope', 'first']
 

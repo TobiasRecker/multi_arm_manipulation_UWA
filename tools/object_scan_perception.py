@@ -1,6 +1,8 @@
 """Camera acquisition and image-only Gemini proposals for the object scan."""
 
 import asyncio
+import atexit
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -11,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 
 from carton_hydrogen import ACP, EFFORT, MODEL, image_block, valid_box
 
@@ -20,6 +23,24 @@ WORKSPACE = REPO.parents[1]
 CAMERAS = ('oak4', 'oak_pro', 'wrist_left_front', 'wrist_left_rear',
            'wrist_right_front', 'wrist_right_rear')
 CUBOID_FACES = ('top', 'bottom', 'long side A', 'long side B', 'end A', 'end B')
+_DEFAULT_OPTICS = dict(
+    oak_manual_focus=107,
+    usb_oak_manual_focus=112,
+    wrist_manual_focus=dict(left_front=245, left_rear=406, right_front=435, right_rear=388),
+)
+
+
+def scan_optics_config(workspace):
+    import yaml
+
+    path = Path(workspace) / 'src/multi_arm_manipulation_UWA/config/digitization/six_camera_capture.yaml'
+    if path.is_file():
+        loaded = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        merged = dict(_DEFAULT_OPTICS, **loaded)
+        merged['wrist_manual_focus'] = dict(_DEFAULT_OPTICS['wrist_manual_focus'],
+                                            **(loaded.get('wrist_manual_focus') or {}))
+        return merged
+    return dict(_DEFAULT_OPTICS)
 
 
 def read_json(path):
@@ -56,14 +77,18 @@ def control_package_path():
         sys.path.insert(0, source)
 
 
-def oak4_capture(workspace, directory, rgbd):
+def oak4_capture(workspace, directory, rgbd=False, mode=None):
     path = workspace / 'src/oak_camera_calibration/tools/oak4_photo_service.py'
     spec = importlib.util.spec_from_file_location('uwa_object_scan_oak4', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     service = module.PhotoCapture(workspace)
-    if rgbd:
-        result = service.capture('rgbd_hq', focus=116)
+    focus = int(scan_optics_config(workspace)['oak_manual_focus'])
+    selected_mode = mode or ('rgbd_hq' if rgbd else 'standard')
+    if selected_mode not in ('standard', 'rgbd_hq', 'hdr_hq'):
+        raise ValueError(f'Unsupported OAK4 capture mode: {selected_mode}')
+    if selected_mode == 'rgbd_hq':
+        result = service.capture('rgbd_hq', focus=focus)
         target = directory / 'rgbd'
         shutil.copytree(result['directory'], target)
         metadata = target / 'metadata.json'
@@ -73,47 +98,112 @@ def oak4_capture(workspace, directory, rgbd):
         image = checked_file(target, report['hq']['rgb_path'])
         return image, metadata, dict(rgbd=str(target), source='oak4_aligned_rgbd_hq',
                                       display_rotation_deg=0)
-    result = service.capture('hdr_hq', focus=107)
-    target = directory / 'hdr'
-    shutil.copytree(result['directory'], target)
-    metadata = target / 'metadata.json'
-    return checked_file(target, read_json(metadata)['hdr']['path']), metadata, dict(
-        source='oak4_native_rgb_hdr_hq', display_rotation_deg=0)
+    if selected_mode == 'hdr_hq':
+        result = service.capture('hdr_hq', focus=focus)
+        target = directory / 'hdr'
+        shutil.copytree(result['directory'], target)
+        metadata = target / 'metadata.json'
+        return checked_file(target, read_json(metadata)['hdr']['path']), metadata, dict(
+            source='oak4_native_rgb_hdr_hq', display_rotation_deg=0)
+    result = service.capture('standard', focus=focus)
+    source = Path(result['images']['standard'])
+    image = directory / 'standard.png'
+    metadata = directory / 'metadata.json'
+    shutil.copy2(source, image)
+    shutil.copy2(result['metadata'], metadata)
+    return image, metadata, dict(source='oak4_native_rgb_standard', display_rotation_deg=0)
 
 
 def oak_pro_capture(workspace, directory):
     control_package_path()
     from uwa_cell_control.n100_usb_camera import N100UsbCamera
 
-    camera = N100UsbCamera(workspace, directory / 'transport', focus=112)
+    focus = int(scan_optics_config(workspace)['usb_oak_manual_focus'])
+    camera = N100UsbCamera(workspace, directory / 'transport', focus=focus)
     image, _ = camera.capture(directory)
     return image, directory / 'native/metadata.json', dict(
         source='oak_pro_native_rgb', display_rotation_deg=camera.display_rotation_deg)
 
 
-def wrist_capture(workspace, directory, camera_id):
+def wrist_capture(workspace, directory, camera_id, native=True):
     control_package_path()
     from uwa_cell_control.wrist_camera import WristCamera
 
     arm = camera_id.removeprefix('wrist_')
-    camera = WristCamera(camera_inventory(workspace)['robots'][arm]['ip'])
+    ip = camera_inventory(workspace)['robots'][arm]['ip']
+    camera = WristCamera(ip)
     image, metadata = directory / 'image.jpg', directory / 'metadata.json'
     started = datetime.now(timezone.utc).isoformat()
+    fallback_reason = None
+    if native:
+        try:
+            from uwa_cell_control.board_capture import restore_session_focus, write_session_focus
+            from uwa_cell_control.wrist_hd import LeftFrontNativeCapture, NativeCapture, SSH, control_path
+
+            target_focus = int(scan_optics_config(workspace)['wrist_manual_focus'][arm])
+            with camera.activity():
+                identity = camera.request('/hello')
+                original = camera.settings(refresh=True)
+                changed = original['focusAuto'] or original['focus'] != target_focus
+                if changed:
+                    settings_before = write_session_focus(camera, focus=target_focus, auto=False)
+                else:
+                    settings_before = original
+                try:
+                    ssh = SSH(ip, control_path(arm, ip))
+                    if arm == 'left_front':
+                        hd = LeftFrontNativeCapture(ip, ssh, directory / 'native')
+                    else:
+                        hd = NativeCapture(ip, ssh, directory / 'native',
+                                           resources=REPO / 'uwa_cell_control/remote')
+                    burst = hd.capture()
+                    source_img = Path(burst['directory']) / burst['frames_metadata'][-1]['image']
+                    shutil.copy2(source_img, image)
+                finally:
+                    if changed:
+                        restore_session_focus(camera, original)
+                settings_after = camera.settings(refresh=True)
+            save_json(metadata, dict(identity=identity, settings_before=settings_before,
+                                     settings_after=settings_after, native_burst=burst,
+                                     started_at=started, finished_at=datetime.now(timezone.utc).isoformat(),
+                                     timestamp_basis='Host request/completion window'))
+            return image, metadata, dict(source='wrist_native_2592x1944', display_rotation_deg=0)
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            fallback_reason = str(error)
+
     with camera.activity():
         identity = camera.request('/hello')
         settings = camera.settings(refresh=True)
         camera.trigger()
         image.write_bytes(camera.image())
-    save_json(metadata, dict(identity=identity, settings=settings, started_at=started,
-                             finished_at=datetime.now(timezone.utc).isoformat(),
-                             timestamp_basis='Host request/completion window'))
-    return image, metadata, dict(source='wrist_http_vga', display_rotation_deg=0)
+    meta_payload = dict(identity=identity, settings=settings, started_at=started,
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                        timestamp_basis='Host request/completion window')
+    if fallback_reason:
+        meta_payload['native_fallback_reason'] = fallback_reason
+    save_json(metadata, meta_payload)
+    source = 'wrist_http_vga_fallback' if fallback_reason else 'wrist_http_vga'
+    return image, metadata, dict(source=source, display_rotation_deg=0)
 
 
-def capture(camera_ids, output, *, workspace=WORKSPACE, rgbd=False):
-    """Save current images under output. Does not plan or send robot motion."""
+def _finalize_record(camera, image, metadata, details, directory):
     from PIL import Image
 
+    if not metadata.is_file():
+        raise ValueError('Capture metadata is unavailable.')
+    preview = directory / 'preview.jpg'
+    with Image.open(image) as native:
+        width, height = native.size
+        native.thumbnail((1600, 1200))
+        native.convert('RGB').save(preview, quality=92)
+    return dict(camera=camera, image=str(image), preview=str(preview),
+                metadata=str(metadata), image_sha256=digest(image),
+                preview_sha256=digest(preview),
+                width=width, height=height, **details)
+
+
+def capture(camera_ids, output, *, workspace=WORKSPACE, rgbd=False, oak4_mode=None, wrist_native=True):
+    """Save current images under output in parallel. Does not plan or send robot motion."""
     cameras = tuple(camera_ids)
     if not cameras or len(set(cameras)) != len(cameras) or set(cameras) - set(CAMERAS):
         raise ValueError('Select one or more distinct scan cameras.')
@@ -121,35 +211,133 @@ def capture(camera_ids, output, *, workspace=WORKSPACE, rgbd=False):
         raise ValueError('Aligned RGB-D is available for OAK4.')
     workspace, output = Path(workspace).resolve(), Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    records = []
-    for camera in cameras:
+
+    def acquire_one(camera):
         directory = output / camera
         directory.mkdir()
         try:
             if camera == 'oak4':
-                image, metadata, details = oak4_capture(workspace, directory, rgbd)
+                if oak4_mode is None:
+                    image, metadata, details = oak4_capture(workspace, directory, rgbd)
+                else:
+                    image, metadata, details = oak4_capture(workspace, directory, rgbd, mode=oak4_mode)
             elif camera == 'oak_pro':
                 image, metadata, details = oak_pro_capture(workspace, directory)
             else:
-                image, metadata, details = wrist_capture(workspace, directory, camera)
-            if not metadata.is_file():
-                raise ValueError('Capture metadata is unavailable.')
-            preview = directory / 'preview.jpg'
-            with Image.open(image) as native:
-                width, height = native.size
-                native.thumbnail((1600, 1200))
-                native.convert('RGB').save(preview, quality=92)
-            records.append(dict(camera=camera, image=str(image), preview=str(preview),
-                                metadata=str(metadata), image_sha256=digest(image),
-                                preview_sha256=digest(preview),
-                                width=width, height=height, **details))
+                if wrist_native:
+                    image, metadata, details = wrist_capture(workspace, directory, camera)
+                else:
+                    image, metadata, details = wrist_capture(workspace, directory, camera, native=False)
+            return _finalize_record(camera, image, metadata, details, directory)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError,
                 subprocess.SubprocessError) as error:
-            records.append(dict(camera=camera, error=str(error)))
-    save_json(output / 'captures.json', records)
-    if not any('image' in item for item in records):
-        raise RuntimeError('; '.join(f"{item['camera']}: {item['error']}" for item in records))
-    return records
+            return dict(camera=camera, error=str(error))
+
+    with ThreadPoolExecutor(max_workers=len(cameras)) as pool:
+        results = list(pool.map(acquire_one, cameras))
+    save_json(output / 'captures.json', results)
+    if not any('image' in item for item in results):
+        raise RuntimeError('; '.join(f"{item['camera']}: {item['error']}" for item in results))
+    return results
+
+
+_SCAN_TO_RIG = {
+    'oak4': 'oak4',
+    'oak_pro': 'oak_usb',
+    'wrist_left_front': 'left_front',
+    'wrist_left_rear': 'left_rear',
+    'wrist_right_front': 'right_front',
+    'wrist_right_rear': 'right_rear',
+}
+
+
+class WarmCameraSession:
+    """Keep native 6-camera streams open across UI clicks for sub-second acquisition."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._rig = None
+        self._workspace = None
+        self._started_at = None
+        atexit.register(self.release)
+
+    def status(self):
+        with self._lock:
+            return dict(active=self._rig is not None,
+                        cameras=list(self._rig.cameras) if self._rig else [],
+                        session=str(self._rig.session) if self._rig else None,
+                        started_at=self._started_at)
+
+    def open(self, workspace=WORKSPACE, output=None):
+        with self._lock:
+            if self._rig is not None:
+                return self.status()
+            control_package_path()
+            from uwa_cell_control.board_capture import SIX_CAMERAS
+            from uwa_cell_control.board_capture_session import ContinuousCaptureRig
+
+            ws = Path(workspace).resolve()
+            out = Path(output) if output else ws / 'setup/tasks/uwa_program_library/object-scans/.warm_session'
+            rig = ContinuousCaptureRig(
+                ws, out, cameras=SIX_CAMERAS,
+                optics_path=ws / 'src/multi_arm_manipulation_UWA/config/digitization/six_camera_capture.yaml',
+                board='both',
+            )
+            rig.audit_stationarity = False
+            rig.start_streams()
+            self._rig = rig
+            self._workspace = ws
+            self._started_at = datetime.now(timezone.utc).isoformat()
+            return self.status()
+
+    def release(self):
+        with self._lock:
+            rig, self._rig = self._rig, None
+            self._started_at = None
+            if rig is not None:
+                try:
+                    rig.stop_streams()
+                finally:
+                    rig.instance_lock.close()
+            return self.status()
+
+    def capture(self, camera_ids, output, *, workspace=WORKSPACE, rgbd=False, oak4_mode=None, wrist_native=True):
+        with self._lock:
+            can_use_warm = (self._rig is not None and not rgbd
+                            and oak4_mode in (None, 'standard') and wrist_native)
+            if not can_use_warm:
+                return capture(camera_ids, output, workspace=workspace, rgbd=rgbd,
+                               oak4_mode=oak4_mode, wrist_native=wrist_native)
+            rig_cams = [_SCAN_TO_RIG[c] for c in camera_ids]
+            report = self._rig.capture_all(cameras_subset=rig_cams, allow_partial=True)
+            output = Path(output).resolve()
+            output.mkdir(parents=True, exist_ok=True)
+            records = []
+            for cam in camera_ids:
+                rig_name = _SCAN_TO_RIG[cam]
+                rec = report['cameras'].get(rig_name, {})
+                cam_dir = output / cam
+                cam_dir.mkdir(exist_ok=True)
+                if not rec.get('success'):
+                    records.append(dict(camera=cam, error=rec.get('error', 'Camera capture failed')))
+                    continue
+                src_dir = Path(report['directory']) / rig_name
+                src_img = src_dir / rec['image']
+                dst_img = cam_dir / src_img.name
+                shutil.copy2(src_img, dst_img)
+                src_meta = src_dir / 'record.json'
+                dst_meta = cam_dir / 'record.json'
+                shutil.copy2(src_meta, dst_meta)
+                details = dict(source=rec.get('source', 'warm_native_stream'),
+                               display_rotation_deg=rec.get('display_rotation_deg', 0))
+                records.append(_finalize_record(cam, dst_img, dst_meta, details, cam_dir))
+            save_json(output / 'captures.json', records)
+            if not any('image' in item for item in records):
+                raise RuntimeError('; '.join(f"{item['camera']}: {item['error']}" for item in records))
+            return records
+
+
+WARM_SESSION = WarmCameraSession()
 
 
 def response_object(raw):

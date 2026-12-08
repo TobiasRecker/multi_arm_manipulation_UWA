@@ -619,6 +619,9 @@ function actions(program) {
     }
     if (corners) {
       section.append(element("p", "", "Plan corners checks all eight targets. Review first corner prepares a review of one real contact and its return path in UWA Robot Power."));
+      if (program.contact_geometry === "nominal") {
+        section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));
+      }
       for (const blocker of new Set([program.plan_blocker, program.live_blocker].filter(Boolean))) {
         section.append(element("p", "feedback", blocker));
       }
