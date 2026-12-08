@@ -216,9 +216,14 @@ def validated_sequence(plan, problem, expected_probes):
     if expected_probes == 4:
         corner_ids = [probe['corner_id'] for _, probe in legs]
         facing = {f'x_{x}_y_max_z_{z}' for x in ('min', 'max') for z in ('min', 'max')}
-        if (set(corner_ids) != facing or corner_ids != plan['corner_ids'] or not motions
-                or plan.get('end') != state or any(abs(state[key] - value) > 1e-6 for key, value in start.items())):
-            raise ValueError('The facing-side sequence must cover all four corners and return to the start.')
+        if set(corner_ids) != facing or corner_ids != plan['corner_ids'] or plan.get('end') != state:
+            raise ValueError('The facing-side sequence must cover all four corners and reach its planned endpoint.')
+        if plan['proof'].get('upright_return') is False:
+            if (len(motions) != 1 or motions[0]['arms'] != [WORKER]
+                    or motions[0]['phase'] != f'retreat_{corner_ids[-1]}'):
+                raise ValueError('The facing-side sequence must end with the last probe retreat while both holders stay in place.')
+        elif not motions or any(abs(state[key] - value) > 1e-6 for key, value in start.items()):
+            raise ValueError('The facing-side sequence must return to the start.')
     return legs, motions, nominal, physical_point, tolerance_mm
 
 
@@ -306,7 +311,10 @@ def run(args):
             description = ('Review the carton and all four side-wall approaches, including any carton positioning. '
                            'Both right arms hold the carton still during each probe. Left rear approaches in steps '
                            'of up to 0.5 mm, checks the three force streams, and retracts along the checked path '
-                           'when a 4 N change ends the search. The sequence returns to its starting position.')
+                           'when a 4 N change ends the search. ')
+            description += ('Both right arms keep holding at the probe position after the final retreat.'
+                            if plan['proof'].get('upright_return') is False else
+                            'The sequence returns to its starting position.')
         meta = dict(task=TASK, stage='contact', risk='medium', summary=summary,
                     reason=description, arms=list(ARMS), components=[component],
                     duration_s=preview['duration_s'], speed_percent=plan['speed_percent'],

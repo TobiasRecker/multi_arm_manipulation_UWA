@@ -99,8 +99,10 @@ let modelTime = 0, selected = null, zoom = 1, yaw = -.8, pitch = .4, pointer = n
 let width = 1, height = 1, scale = 1, focus = initialFocus;
 let playing = false, lastTick = null;
 
-const toolMode = data.closed_profile ? 'Measured closed-gripper profile' : 'Virtual pen';
-const presentation = data.selected_mode === 'archived_turn' ? 'Archived 180° presentation' : 'Variable presentation';
+const toolMode = !data.closed_profile ? 'Virtual pen' :
+  data.geometry_source === 'nominal' ? 'Nominal closed gripper' : 'Measured closed-gripper profile';
+const presentation = data.scope === 'facing' && !data.upright_return ? 'Carton stays at the final probe position' :
+  data.selected_mode === 'archived_turn' ? 'Archived 180° presentation' : 'Variable presentation';
 element('toolMode').textContent = toolMode + ' · ' + presentation + ' · Model preview';
 const assessment = element('assessment');
 assessment.textContent = assessed + ' / ' + inScope + ' paths checked' + (data.qualified ? ' · complete route' : ' · incomplete route');
@@ -225,8 +227,8 @@ function choose(id) {
   const corner = data.corners.find(item => item.id === id);
   const bounds = corner ? corner.corner_bounds_mm.filter(value => value !== null) : [];
   element('detail').textContent = bounds.length
-    ? 'Checked contact interval · up to ' + Math.max(...bounds).toFixed(1) + ' mm from this corner.'
-    : 'Accepted contact region · ' + data.tolerance_mm + ' mm from each corner.';
+    ? 'Checked contact interval · up to ' + Math.max(...bounds).toFixed(1) + ' mm from this contact target.'
+    : 'Accepted contact region · ' + data.tolerance_mm + ' mm from each contact target.';
 }
 
 for (const [index, corner] of data.corners.entries()) {
@@ -237,7 +239,7 @@ for (const [index, corner] of data.corners.entries()) {
   id.className = 'id';
   id.textContent = corner.id;
   status.className = 'tag' + (corner.checked ? ' checked' : corner.in_scope ? ' unresolved' : '');
-  status.textContent = corner.checked ? 'Controller-checked path' : corner.in_scope ? 'Unresolved' : 'Outside first-corner scope';
+  status.textContent = corner.checked ? 'Controller-checked path' : corner.in_scope ? 'Unresolved' : 'Outside selected scope';
   content.append(id, status);
   button.append(number, content);
   button.type = 'button';

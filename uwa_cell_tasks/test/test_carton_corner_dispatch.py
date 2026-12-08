@@ -84,18 +84,38 @@ def test_only_exact_single_probe_and_reverses_are_reviewed(monkeypatch):
         execution.validated_pilot(plan, model)
 
 
-def test_facing_review_covers_four_distinct_targets_and_returns(monkeypatch):
+@pytest.mark.parametrize('return_carton', [True, False])
+def test_facing_review_checks_four_distinct_targets_and_the_final_retreat(monkeypatch, return_carton):
     plan, model = pilot(monkeypatch)
     approach, probe, retreat = plan['sequence']
     corner_ids = [f'x_{x}_y_max_z_{z}' for x in ('max', 'min') for z in ('max', 'min')]
     plan.update(end=plan['start'], corner_ids=corner_ids, sequence=[])
     for corner in corner_ids:
         plan['sequence'].extend((approach, dict(probe, corner_id=corner), retreat))
+    if not return_carton:
+        group = retreat['group']
+        trajectory = group['trajectories'][execution.WORKER]
+        joint = trajectory['joint_names'][0]
+        final_position = group['start'][joint] / 2
+        final_point = dict(trajectory['points'][-1], positions=[final_position, 0., 0., 0., 0., 0.])
+        plan['end'] = dict(plan['start'], **{joint: final_position})
+        plan['proof']['upright_return'] = False
+        final_trajectory = dict(trajectory, points=[trajectory['points'][0], final_point])
+        final_group = dict(group, phase=f'retreat_{corner_ids[-1]}', end=plan['end'],
+                           trajectories={execution.WORKER: final_trajectory})
+        retreat = dict(kind='motion', group=final_group)
+        plan['sequence'][-1] = retreat
 
     legs, after, groups, _, _ = execution.validated_sequence(plan, model, 4)
     assert [entry['corner_id'] for _, entry in legs] == corner_ids
     assert after == [retreat['group']]
     assert len(groups) == 16
+
+    if not return_carton:
+        final_group['phase'] = 'return_upright'
+        with pytest.raises(ValueError, match='end with the last probe retreat'):
+            execution.validated_sequence(plan, model, 4)
+        final_group['phase'] = f'retreat_{corner_ids[-1]}'
 
     plan['sequence'][-2]['corner_id'] = corner_ids[0]
     with pytest.raises(ValueError, match='cover all four corners'):

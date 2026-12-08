@@ -118,7 +118,7 @@ die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-a
 aus der aktuellen Stellung. Die beiden rechten Arme versetzen den gehaltenen
 Karton gemeinsam um 50 mm nach hinten. Links hinten tastet die Seitenwand
 10 mm unter der oberen beziehungsweise über der unteren Kante an. Für
-jeden Kontakt tariert der N100 die Kräfte erneut. Die vorab geprüfte
-Sequenz enthält die Rückzüge nach jedem Kontakt und die gemeinsame
-Rückkehr zur Startstellung. Eine Motion Review zeigt die gesamte Folge.
+jeden Kontakt tariert der N100 die Kräfte erneut. Links hinten zieht nach
+jedem Kontakt zum geprüften Vorhaltepunkt zurück. Beide rechten Arme
+halten den Karton am Ende in der Antastposition. Eine Motion Review zeigt die gesamte Folge.
 Die Library meldet das Kraftergebnis je Ziel.

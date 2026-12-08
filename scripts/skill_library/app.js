@@ -618,7 +618,7 @@ function actions(program) {
       section.append(label);
     }
     if (corners) {
-      section.append(element("p", "", "Review four facing corners includes a 50 mm rearward carton shift by the two holding arms and a return to the starting pose."));
+      section.append(element("p", "", "Review four facing corners includes a 50 mm rearward carton shift. The two right arms hold the carton there after the last retreat."));
       if (program.contact_geometry === "nominal") {
         section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));
       }

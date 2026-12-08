@@ -876,8 +876,9 @@ class CornerPlanner:
             print(f'{mode}: qualified {cid} ({len(completed)}/{len(order)})', flush=True)
             if progress is not None:
                 progress(mode, list(completed), sequence)
+        keep_presentation = self.facing_shift_m is not None
         returned = False
-        if completed:
+        if completed and not keep_presentation:
             try:
                 try:
                     if mode == 'archived_turn':
@@ -899,7 +900,7 @@ class CornerPlanner:
                 returned = bool(max(abs(expected[j] - self.scene.start[j]) for j in NAMES) <= 1e-6)
             except ValueError as exc:
                 rejected.append(['return_upright', -1, 'controller', str(exc)])
-        proof = dict(mode=mode, complete=completed == list(order) and returned, corner_ids=completed,
+        proof = dict(mode=mode, complete=completed == list(order) and (keep_presentation or returned), corner_ids=completed,
                      requested_order=list(order),
                      upright_return=returned, nominal_duration_s=sum(g['duration_s'] for g in preview_groups(sequence)),
                      holder_transfers=sum(bool(set(group['arms']) & set(drawing.HOLDERS))

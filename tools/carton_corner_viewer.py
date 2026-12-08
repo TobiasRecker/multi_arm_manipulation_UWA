@@ -58,7 +58,9 @@ def preview_payload(plan, scene):
         probe = geometries.get(name)
         model_position = CORNERS[name] * teacher.dimensions / 2
         measurement = scene.tool.get('corners', {}).get(name)
-        if measurement:
+        if probe is not None:
+            model_position = probe['corner_carton_m']
+        elif measurement:
             model_position = measurement['centered_carton_m']
         corners.append(dict(id=name, position_carton_m=_round(model_position),
                             checked=name in plan['corner_ids'], in_scope=name in plan['corner_order'],
@@ -85,8 +87,11 @@ def preview_payload(plan, scene):
                 initial=frame(model_start, 0.), triangles=_round(teacher.triangles), boxes=boxes,
                 radii={arm: _round(radius) for arm, radius in spheres.radii.items()},
                 tool=scene.tool['kind'], closed_profile=scene.tool['kind'] == 'closed_gripper',
+                geometry_source=scene.tool.get('geometry_source'),
                 qualified=plan['qualified'], scope=plan['scope'], reason=plan.get('reason'),
-                selected_mode=plan['proof']['mode'], tolerance_mm=1000 * plan.get('corner_tolerance_m', .01))
+                upright_return=plan['proof']['upright_return'],
+                selected_mode=plan['proof']['mode'],
+                tolerance_mm=1000 * plan.get('side_contact_radius_m', plan.get('corner_tolerance_m', .01)))
 
 
 def write_viewer(path, plan, scene):
