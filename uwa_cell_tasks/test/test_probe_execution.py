@@ -1,0 +1,94 @@
+"""Exercise series reporting and the withdrawal order without devices."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+import execute_probe as execution
+import run_probe as library
+
+
+def test_probe_options_are_shared_between_demo_and_live():
+    assert library.validate_request({}) == library.DEFAULTS
+    assert library.validate_request({'force_threshold_n': 6, 'speed_mm_s': 10}, 'live') == dict(
+        library.DEFAULTS, force_threshold_n=6, speed_mm_s=10)
+    for invalid in ({'speed_mm_s': float('nan')}, {'force_threshold_n': False},
+                    {'repetitions': 1.5}, {'max_travel_mm': -1.}, {'arm': 'left_rear'}):
+        with pytest.raises(ValueError):
+            library.validate_request(invalid)
+
+
+def test_worker_pose_and_independent_signed_holder_sum():
+    sample = dict(outcome='force_limit', trigger_positions=[.002, 0., 0.],
+                  stopped_positions=[.003, 0., 0.], peak_force_n=5.8, force_threshold_n=4.,
+                  trigger_device_timestamp=60.04, brake_started_device_timestamp=60.04,
+                  stopped_device_timestamp=60.07)
+    axis = np.array([1., 0., 0.])
+    arms = ('worker', 'front', 'rear')
+    rotations = {arm: np.eye(3) for arm in arms}
+    rotations['rear'] = np.diag([-1., -1., 1.])
+
+    def row(received, stamp, force, position=0.):
+        return dict(received_monotonic_s=received, device_time_s=stamp,
+                    wrench_base=[force, 0., 0., 0., 0., 0.], positions=[position, 0., 0.])
+
+    rows = {
+        'worker': [row(1.02, 60.01, 0., .00185), row(1.05, 60.04, -5., .002)],
+        'front': [row(t, t + 100., f) for t, f in
+                  ((.1, 10.), (.2, 10.), (.9, 10.), (1., 10.), (1.05, 13.), (1.1, 10.))],
+        'rear': [row(t, t + 500., f) for t, f in
+                 ((.1, -9.), (.2, -9.), (.9, -9.), (1., -9.), (1.05, -7.), (1.1, -9.))],
+    }
+    metrics = execution.metrics(sample, rows, 'worker', arms[1:], axis, rotations, 0., 1., 1.12, np.asarray)
+    assert metrics['overtravel_m'] == pytest.approx(.001)
+    assert metrics['overshoot_n'] == pytest.approx(1.8)
+    assert metrics['trigger_to_standstill_s'] == pytest.approx(.03)
+    assert metrics['approach_speed_m_s'] == pytest.approx(.005)
+    assert metrics['holder_reaction_peak_n'] == pytest.approx(1.)
+    assert metrics['holder_corroboration'] == 'inconclusive'
+    rows['rear'][4]['wrench_base'][0] = -10.
+    metrics = execution.metrics(sample, rows, 'worker', arms[1:], axis, rotations, 0., 1., 1.12, np.asarray)
+    assert metrics['holder_reaction_peak_n'] == pytest.approx(4.)
+    assert metrics['holder_corroboration'] == 'confirmed'
+
+
+def test_withdraws_before_handling_telemetry_failure(monkeypatch):
+    events = []
+    arm = 'left_rear'
+    names = [str(i) for i in range(6)]
+    plan = dict(arm=arm, holders=[], tool0_point_m=[0, 0, 0],
+                sequence=[dict(kind='probe', label='centre', expects_contact=True,
+                               axis_world=[1, 0, 0], group=dict(start=dict.fromkeys(names, 0.)))])
+    problem = SimpleNamespace(original_description='', profiles={}, names={arm: names})
+    monkeypatch.setattr(execution, 'Chain', lambda *args: SimpleNamespace(forward=lambda _: np.eye(4)))
+    measured = [0.001] + [0.] * 5
+
+    @contextmanager
+    def capture(*args):
+        def fail(*args):
+            events.append('trace')
+            raise RuntimeError('telemetry read failed')
+        yield fail, {}
+
+    def make_return(entry, stopped, phase, **kwargs):
+        assert stopped == dict(zip(names, measured, strict=True))
+        assert phase == .2
+        return {'phase': 'retreat'}
+
+    monkeypatch.setattr(execution, 'capture_forces', capture)
+    monkeypatch.setattr(execution, 'run_stroke', lambda *args: (
+        dict(outcome='force_limit', stopped_positions=measured, stopped_command_phase_s=.2), 0., 1., 2.))
+    monkeypatch.setattr(execution, 'probe_return', make_return)
+    monkeypatch.setattr(execution, 'wait_for_reviewed_resume', lambda *args: None)
+    monkeypatch.setattr(execution, 'follow_unloaded', lambda _, group, __: events.append(group['phase']))
+    result = {'probes': []}
+    execution.run_sequence(None, plan, problem, result, [], lambda: events.append('save'))
+    assert events == ['retreat', 'trace', 'save']
+    assert result['probes'][0]['retreat_completed'] is True
+    assert result['probes'][0]['telemetry_error'] == 'telemetry read failed'

@@ -25,6 +25,9 @@ namespace uwa_cell_protection
 {
 using Json = nlohmann::json;
 using GoalID = rclcpp_action::GoalUUID;
+// The normal JTC goal tolerance can exceed the permitted probe speed. Use the
+// measured near-standstill state for the contact report and return point.
+static constexpr double probe_still_joint_velocity_rad_s = 0.005;
 
 enum class ProbeState
 {
@@ -119,7 +122,10 @@ class PausableJointTrajectoryController final
   rclcpp::Service<PrepareProbe>::SharedPtr prepare_probe_service_;
   rclcpp::Service<GetProbeStatus>::SharedPtr probe_status_service_;
   GoalID probe_reserved_{};  // Protected by admission_.
-  realtime_tools::RealtimeBuffer<ProbeRequest> probe_request_;
+  GoalID probe_admitted_{};
+  bool probe_active_lifecycle_ = false;
+  realtime_tools::RealtimeThreadSafeBox<ProbeRequest> probe_request_;
+  ProbeRequest probe_request_rt_;
   realtime_tools::RealtimeThreadSafeBox<ProbeReport> probe_status_;
   std::atomic<bool> probe_owned_{false};
   std::atomic<bool> probe_canceled_{false};
@@ -145,7 +151,7 @@ class PausableJointTrajectoryController final
 
   double probe_interface(size_t index) const
   {
-    return state_interfaces_[probe_interfaces_[index]].get_optional().value_or(missing_probe_value);
+    return state_interfaces_[probe_interfaces_[index]].get_optional(1).value_or(missing_probe_value);
   }
 
   void prepare_probe(const PrepareProbe::Request & request, PrepareProbe::Response & response)
@@ -158,7 +164,8 @@ class PausableJointTrajectoryController final
       return;
     }
     std::lock_guard<std::mutex> lock(admission_);
-    if (!subscriber_is_active_ || active_report_.load() || rt_has_pending_goal_ || probe_owned_.load()) {
+    if (!probe_active_lifecycle_ || active_report_.load() || rt_has_pending_goal_ || probe_owned_.load() ||
+        probe_admitted_ != GoalID{}) {
       response.message = "The trajectory controller must be active and idle at the preposition";
       return;
     }
@@ -169,7 +176,7 @@ class PausableJointTrajectoryController final
     probe_reserved_ = request.goal_id.uuid;
     probe_canceled_ = false;
     probe_action_status_ = GoalStatus::STATUS_UNKNOWN;
-    probe_request_.writeFromNonRT({probe_reserved_, {axis.x / norm, axis.y / norm, axis.z / norm},
+    probe_request_.set(ProbeRequest{probe_reserved_, {axis.x / norm, axis.y / norm, axis.z / norm},
       request.force_threshold_n});
     response.success = true;
   }
@@ -188,6 +195,12 @@ class PausableJointTrajectoryController final
       return;
     }
     response.state = probe_state_name(report.state);
+    if (report.state == ProbeState::MeasurementUnavailable) {
+      response.message = "The probe could not obtain a valid force measurement";
+    }
+    if (report.state == ProbeState::ControllerError) {
+      response.message = "The trajectory controller could not finish the probe";
+    }
     response.tare_force_n = report.tare_force;
     response.tare_scatter_n = report.tare_scatter;
     response.trigger_force_n = report.trigger_force;
@@ -208,6 +221,16 @@ class PausableJointTrajectoryController final
     return report.id == id && report.state == ProbeState::Ready;
   }
 
+  void discard_pending_probe()
+  {
+    if (probe_reserved_ == GoalID{}) {return;}
+    const auto report = probe_status_.get();
+    if (report.id != probe_reserved_ || !probe_terminal(report.state)) {
+      probe_reserved_ = GoalID{};
+      probe_request_.set(ProbeRequest{});
+    }
+  }
+
   // Called only for a registered probe. The normal controller path keeps its own
   // timing, including access to the native speed scaling state.
   bool sample_probe(const ProbeRequest & request)
@@ -222,7 +245,11 @@ class PausableJointTrajectoryController final
       probe_still_samples_ = 0;
       probe_path_sampled_ = false;
     }
-    if (probe_terminal(probe_.state)) {return true;}
+    if (probe_terminal(probe_.state)) {
+      // A force failure can race goal admission after a previously ready tare.
+      if (probe_owned_.load()) {request_probe_stop(ProbeState::MeasurementUnavailable);}
+      else {return true;}
+    }
     if (probe_owned_.load() && probe_.state == ProbeState::Ready) {probe_.state = ProbeState::Running;}
     const double stamp = probe_interface(0);
     const auto sample = probe_sample(stamp, probe_stamp_);
@@ -247,7 +274,7 @@ class PausableJointTrajectoryController final
     if (probe_.state == ProbeState::Taring && probe_tare_.observe(stamp, projected)) {
       probe_.tare_force = probe_tare_.offset();
       probe_.tare_scatter = probe_tare_.scatter();
-      probe_.state = probe_.tare_scatter < request.threshold ?
+      probe_.state = probe_tare_.count >= 5 && probe_.tare_scatter < request.threshold ?
         ProbeState::Ready : ProbeState::MeasurementUnavailable;
     }
     if (probe_owned_.load() && probe_.state >= ProbeState::Running) {
@@ -258,7 +285,7 @@ class PausableJointTrajectoryController final
         probe_.trigger_stamp = stamp;
         probe_.trigger_phase = last_probe_command_phase();
         for (size_t i = 0; i < probe_.trigger_joints.size(); ++i) {
-          probe_.trigger_joints[i] = joint_state_interface_[0][i].get().get_optional()
+          probe_.trigger_joints[i] = joint_state_interface_[0][i].get().get_optional(1)
             .value_or(missing_probe_value);
         }
         request_probe_stop(ProbeState::ForceLimit);
@@ -315,9 +342,8 @@ class PausableJointTrajectoryController final
     if (!frozen && !at_endpoint) {return;}
     probe_.state = ProbeState::Settling;
     if (!fresh) {return;}
-    const double stop_tolerance = params_.constraints.stopped_velocity_tolerance;
     const bool still = std::all_of(state_current_.velocities.begin(), state_current_.velocities.end(),
-      [stop_tolerance](double velocity) { return std::abs(velocity) <= stop_tolerance; });
+      [](double velocity) {return std::abs(velocity) <= probe_still_joint_velocity_rad_s;});
     probe_still_samples_ = still ? probe_still_samples_ + 1u : 0u;
     if (probe_still_samples_ < 3) {return;}
     probe_.stopped_stamp = probe_stamp_;
@@ -329,7 +355,9 @@ class PausableJointTrajectoryController final
       // global pause factor can increase again. Finish the same action goal.
       const auto hold = set_hold_position();
       std::copy_n(probe_.stopped_command.begin(), 6, hold->points[0].positions.begin());
-      new_trajectory_msg_.reset();
+      pending_traj_msg_.reset();
+      rt_active_goal_deferred_ = false;
+      // Probe ownership excludes trajectory writers until both slots hold this command.
       new_trajectory_msg_.initRT(hold);
       auto result = active->preallocated_result_;
       if (probe_canceled_.load()) {
@@ -510,8 +538,9 @@ public:
       [this](const rclcpp_action::GoalUUID & uuid,
       std::shared_ptr<const FollowJTrajAction::Goal> goal) {
         std::lock_guard<std::mutex> lock(admission_);
-        if (probe_owned_.load()) {return rclcpp_action::GoalResponse::REJECT;}
-        if (uuid == probe_reserved_ && (!probe_ready(uuid) || rejects_new_motion())) {
+        if (probe_owned_.load() || probe_admitted_ != GoalID{}) {return rclcpp_action::GoalResponse::REJECT;}
+        const bool probe_goal = probe_reserved_ != GoalID{} && uuid == probe_reserved_;
+        if (probe_goal && (!probe_active_lifecycle_ || !probe_ready(uuid) || rejects_new_motion())) {
           return rclcpp_action::GoalResponse::REJECT;
         }
         if (rejects_new_motion()) {
@@ -524,7 +553,9 @@ public:
           }
           return response;
         }
-        return Base::goal_received_callback(uuid, goal);
+        const auto response = Base::goal_received_callback(uuid, goal);
+        if (probe_goal && response != rclcpp_action::GoalResponse::REJECT) {probe_admitted_ = uuid;}
+        return response;
       },
       [this](std::shared_ptr<GoalHandle> goal) {
         std::lock_guard<std::mutex> lock(admission_);
@@ -543,9 +574,12 @@ public:
       [this](std::shared_ptr<GoalHandle> goal) {
         std::lock_guard<std::mutex> lock(admission_);
         const auto uuid = rclcpp_action::to_string(goal->get_goal_id());
-        const bool probe_goal = goal->get_goal_id() == probe_reserved_;
+        const bool probe_goal = probe_reserved_ != GoalID{} && goal->get_goal_id() == probe_reserved_;
+        const bool admitted_probe = probe_goal && goal->get_goal_id() == probe_admitted_;
+        if (probe_goal) {probe_admitted_ = GoalID{};}
         const bool recovery = uuid == recovery_reserved_uuid_ && matches_recovery(*goal->get_goal());
-        if (probe_owned_.load() || (probe_goal && !probe_ready(goal->get_goal_id())) ||
+        if (probe_owned_.load() || (probe_goal &&
+            (!probe_active_lifecycle_ || !admitted_probe || !probe_ready(goal->get_goal_id()))) ||
             (rejects_new_motion() && !recovery)) {
           auto result = std::make_shared<FollowJTrajAction::Result>();
           result->error_code = FollowJTrajAction::Result::INVALID_GOAL;
@@ -573,11 +607,10 @@ public:
         if (probe_goal) {
           probe_duration_ = rclcpp::Duration(goal->get_goal()->trajectory.points.back().time_from_start).seconds();
           probe_owned_ = true;
-        } else if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
+        } else {
           // A different valid trajectory may take the arm. Its motion makes a
           // preposition tare obsolete, and remains an ordinary goal.
-          probe_reserved_ = GoalID{};
-          probe_request_.writeFromNonRT({});
+          discard_pending_probe();
         }
         Base::goal_accepted_callback(goal);
       });
@@ -586,11 +619,8 @@ public:
       "~/joint_trajectory", rclcpp::SystemDefaultsQoS(),
       [this](const trajectory_msgs::msg::JointTrajectory::SharedPtr message) {
         std::lock_guard<std::mutex> lock(admission_);
-        if (!rejects_new_motion() && !probe_owned_.load()) {
-          if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
-            probe_reserved_ = GoalID{};
-            probe_request_.writeFromNonRT({});
-          }
+        if (!rejects_new_motion() && !probe_owned_.load() && probe_admitted_ == GoalID{}) {
+          discard_pending_probe();
           Base::topic_callback(message);
         }
       });
@@ -634,7 +664,12 @@ public:
     factor_ = requested_pause_.load() ? 0.0 : 1.0;
     factor_report_ = factor_;
     active_report_ = false;
-    return Base::on_activate(state);
+    const auto activated = Base::on_activate(state);
+    if (!probe_prefix_.empty()) {
+      std::lock_guard<std::mutex> lock(admission_);
+      probe_active_lifecycle_ = activated == controller_interface::CallbackReturn::SUCCESS;
+    }
+    return activated;
   }
 
   controller_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State & state) override
@@ -644,14 +679,16 @@ public:
     active_report_ = false;
     if (!probe_prefix_.empty()) {
       std::lock_guard<std::mutex> lock(admission_);
-      if (probe_reserved_ != GoalID{} && !probe_terminal(probe_status_.get().state)) {
-        probe_ = ProbeReport{};
+      probe_active_lifecycle_ = false;
+      if (probe_reserved_ != GoalID{}) {
+        if (probe_.id != probe_reserved_) {probe_ = ProbeReport{};}
         probe_.id = probe_reserved_;
-        probe_.state = ProbeState::ControllerError;
+        if (!probe_terminal(probe_.state)) {probe_.state = ProbeState::ControllerError;}
         probe_status_.set(probe_);
       }
       probe_owned_ = false;
-      probe_request_.writeFromNonRT({});
+      probe_admitted_ = GoalID{};
+      probe_request_.set(ProbeRequest{});
     }
     return Base::on_deactivate(state);
   }
@@ -664,10 +701,10 @@ public:
     bool probe_in_progress = false;
     bool probe_request_present = false;
     if (!probe_prefix_.empty()) {
-      const auto & request = *probe_request_.readFromRT();
-      probe_request_present = request.id != GoalID{};
+      if (const auto request = probe_request_.try_get()) {probe_request_rt_ = *request;}
+      probe_request_present = probe_request_rt_.id != GoalID{};
       if (probe_request_present) {
-        probe_sample_fresh = sample_probe(request);
+        probe_sample_fresh = sample_probe(probe_request_rt_);
         probe_in_progress = probe_owned_.load();
         if (probe_in_progress && probe_canceled_.load()) {request_probe_stop(ProbeState::Canceled);}
       }
@@ -676,6 +713,7 @@ public:
     const bool stop = paused || probe_braking;
     const double increment = probe_in_progress && !probe_sample_fresh ? 0.0 : period.seconds();
     double previous = factor_;
+    const double factor_before = factor_;
     const auto incoming = *new_trajectory_msg_.readFromRT();
     const auto current = current_trajectory_ ? current_trajectory_->get_trajectory_msg() : nullptr;
     const bool future_incoming = incoming && incoming != current && !is_internal_hold(incoming) &&
@@ -690,7 +728,8 @@ public:
       factor_ = next_pause_factor(factor_, stop, increment, acceleration_, normal_velocity_,
         command_next_.velocities, command_next_.accelerations);
     }
-    if (probe_braking && factor_ < previous && !std::isfinite(probe_.brake_stamp)) {
+    if (probe_braking && probe_sample_fresh && (factor_ < factor_before || factor_before <= 0.0) &&
+        !std::isfinite(probe_.brake_stamp)) {
       probe_.brake_stamp = probe_stamp_;
     }
     // The public period parameter is JTC6.9.0's trajectory-clock increment.

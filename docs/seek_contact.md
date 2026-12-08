@@ -1,4 +1,41 @@
-# Mit der Stiftspitze Kontakt suchen
+# Antasten mit Greifer oder Werkzeug
+
+## Durchgehendes Antasten in der realen Zelle
+
+**Probe held carton** in der Program Library plant einen Freihub und fünf
+Kontakte in der Mitte der zugewandten Kartonwand. Vorgabe sind 4 N Auslösung,
+5 mm/s TCP-Sollvorschub und höchstens 30 mm Suchweg. Links hinten tastet mit
+dem nominalen geschlossenen Greifer. Die beiden rechten Arme halten den
+Karton. Die Motion Review zeigt die Anfahrten, Tastwege und Rückzüge der
+gesamten Reihe. Der Offline-Demo verwendet den archivierten Griff.
+
+Der N100-Controller tariert an jedem freien Vorpunkt. Er prüft die axiale
+Kraftänderung mit dem Gerätezeitstempel aus demselben RTDE-Paket. Bei einem
+Treffer bremst er auf der geprüften Bahn. Die Kraftschwelle ist der Auslösewert.
+Die Kraftspitze bis zum bestätigten Stillstand, der Nachlauf und die
+Wiederholbarkeit werden im Bericht separat ausgewiesen. Die beiden Halter
+liefern einen unabhängigen, zeitlich über die Empfangszeit auf N100
+zugeordneten Kraftverlauf. Ihre Messung steuert die Fahrt nicht.
+
+`tools/plan_probe.py::probe_plan` erzeugt dieselbe ausführbare Planstruktur
+für einen einzelnen Tastauftrag. Der Aufrufer gibt Arm, physische Tastspitze
+in `tool0`, Richtung (`world` oder `tool`), Weg, Tempo und Schwelle an und
+stellt die Abstandsprüfung für die konkrete Werkzeug- und Objektgeometrie.
+Der Ausführungsadapter bindet jedes Tastziel über `PrepareProbe` an seine
+Trajektorien-UUID. `GetProbeStatus` liefert Auslöse- und Stopppose, die
+Kraftwerte und die Bahnphase für den geprüften Rückzug.
+
+Zur Aktivierung einen isolierten N100-Kandidaten mit dem erweiterten Treiber
+und Controller bauen. Die Unit `uwa-ur-driver-left-rear.service` muss auf
+diesen Kandidaten zeigen. Ein Neustart einer bereits bestehenden Unit lädt
+weiter deren bisheriges Arbeitsverzeichnis. Den Wechsel nur im Leerlauf
+nach Freigabe vornehmen. Die Library liest die Installation aus dem
+Arbeitsverzeichnis des laufenden linken hinteren Treibers. Änderungen an der
+Library werden durch Neuladen von `skill_library_server.py` beziehungsweise
+**UWA Robot Power** übernommen. Für die Folgereihe erst die Kraftspitzen
+und den Nachlauf des 4-N-Piloten auswerten.
+
+## Gazebo-Beispiel mit Stiftspitze
 
 `seek_contact` führt einen kraftabhängigen Schritt zwischen zwei geplanten
 Bewegungen aus. Die rechten Arme halten den Karton in der bekannten

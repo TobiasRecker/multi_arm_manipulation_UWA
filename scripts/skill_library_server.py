@@ -229,7 +229,7 @@ class Runs:
                           key=lambda path: path.stat().st_mtime, reverse=True)
         latest = self.get(recorded[0].parent.name) if recorded else None
         concurrent_live = None
-        if latest and latest['program'] == SYNC_PROGRAM and latest['mode'] != 'live':
+        if latest and latest['program'] in (SYNC_PROGRAM, PROBE_PROGRAM) and latest['mode'] != 'live':
             for path in recorded[1:]:
                 if (path.parent / 'exit.json').is_file() or read_json(path).get('mode') != 'live':
                     continue

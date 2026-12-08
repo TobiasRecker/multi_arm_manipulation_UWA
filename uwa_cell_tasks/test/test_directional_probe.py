@@ -1,0 +1,84 @@
+"""Verify the arbitrary-stop withdrawing trajectory sent to JTC."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.interpolate import BPoly
+
+from uwa_cell_motion.common import joint_names
+from uwa_cell_tasks import directional_probe as probe
+from uwa_cell_tasks.timing import interpolation_peak
+
+
+@pytest.fixture
+def forward():
+    arm = 'left_rear'
+    names = joint_names(arm)
+    parent = 'world'
+    joints = []
+    for name in names:
+        link = name + '_link'
+        joints.append(f'<joint name="{name}" type="revolute"><parent link="{parent}"/>'
+                      f'<child link="{link}"/><origin xyz="0.1 0 0"/><axis xyz="0 0 1"/></joint>')
+        parent = link
+    joints.append(f'<joint name="tool_mount" type="fixed"><parent link="{parent}"/>'
+                  f'<child link="{arm}_tool0"/><origin xyz="0.1 0 0"/></joint>')
+    problem = SimpleNamespace(original_description=f'<robot name="probe">{"".join(joints)}</robot>')
+    knots = np.array([0., .3, .6, .9])
+    q = np.zeros((4, 6))
+    q[:, 0] = [.0, .001, .002, .003]
+    velocity = np.zeros_like(q)
+    velocity[1:3, 0] = 1. / 300
+    zero = np.zeros_like(q)
+    points = [dict(time=t, positions=x.tolist(), velocities=v.tolist(), accelerations=a.tolist())
+              for t, x, v, a in zip(knots, q, velocity, zero, strict=True)]
+    curve = BPoly.from_derivatives(knots, np.stack([q, velocity, zero], axis=1))
+    trajectory = dict(joint_names=names, points=points, duration_s=.9)
+    state = dict.fromkeys(probe.JOINTS, 0.)
+    group = dict(arms=[arm], start=state, duration_s=.9, trajectories={arm: trajectory})
+    entry = dict(label='test', group=group, checked_return=dict(tool0_point_m=[.02, 0., 0.],
+                 joint_limit_rad_s=.1, tcp_limit_m_s=.005, minimum_neighbor_gap_m=.047))
+    return problem, entry, arm, names, state, curve
+
+
+@pytest.mark.parametrize('phase', [.02, .2, .3, .44, .77, .9])
+def test_reverse_prefix_starts_at_measured_joints(forward, phase):
+    problem, entry, arm, names, state, curve = forward
+    actual = curve(phase)
+    actual[1] += .0002
+    state.update(zip(names, actual, strict=True))
+    withdrawal = probe.probe_return(entry, state, phase, problem=problem)
+    assert withdrawal['start'] == state
+    assert withdrawal['end'] == dict.fromkeys(probe.JOINTS, 0.)
+    trajectory = withdrawal['trajectories'][arm]
+    positions = [p['positions'][0] for p in trajectory['points']]
+    assert positions == sorted(positions, reverse=True)
+    assert interpolation_peak(trajectory, 2) <= probe.ACCELERATION_RAD_S2
+    assert interpolation_peak(trajectory, 3) <= probe.JERK_RAD_S3
+    assert withdrawal['qualification']['minimum_neighbor_gap_m'] == .047
+
+
+def test_reverse_uses_adjacent_certified_interval(forward):
+    problem, entry, arm, names, state, curve = forward
+    # A measured point 0.2 s ahead of the nominal knot estimate is accepted
+    # when the neighboring checked envelope contains its return connector.
+    q = curve(.44)
+    q[0] += .0007
+    state.update(zip(names, q, strict=True))
+    withdrawal = probe.probe_return(entry, state, .299, problem=problem)
+    assert withdrawal['trajectories'][arm]['points'][1]['positions'][0] == .001
+
+
+def test_reverse_missing_geometric_coverage(forward):
+    problem, entry, _, names, state, curve = forward
+    q = curve(.44)
+    q[2] += .02
+    state.update(zip(names, q, strict=True))
+    with pytest.raises(ValueError, match='No certified return interval'):
+        probe.probe_return(entry, state, .44, problem=problem)
+
+
+def test_reverse_not_needed_at_start(forward):
+    problem, entry, _, _, state, _ = forward
+    assert probe.probe_return(entry, state, 0., problem=problem) is None

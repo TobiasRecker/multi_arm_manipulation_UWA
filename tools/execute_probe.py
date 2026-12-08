@@ -19,7 +19,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Vector3
 from unique_identifier_msgs.msg import UUID
 
-from execute_return_home import approval, cancel_submitted_goals, check_start, follow_unloaded
+from execute_return_home import approval, cancel_submitted_goals, check_start, follow_unloaded, wait_for_reviewed_resume
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 from uwa_cell_control.capture_rtde import OutputReader
@@ -28,7 +28,10 @@ from uwa_cell_motion.common import config
 from uwa_cell_motion.execution import motion_context
 from uwa_cell_motion.minimal_execution import MinimalHardwareClient, PauseAwareClock, build_goal
 from uwa_cell_tasks.carton_review import entry_photo
-from uwa_cell_tasks.motion_review import PROBE_TASK, ReviewStore, digest
+try:
+    from probe_review_store import PROBE_TASK, ReviewStore, digest
+except ModuleNotFoundError:
+    from uwa_cell_tasks.motion_review import PROBE_TASK, ReviewStore, digest
 
 try:
     from directional_probe import probe_return, validate_probe_plan
@@ -40,6 +43,7 @@ ROOT = Path('src/multi_arm_manipulation_UWA')
 INVENTORY = ROOT / 'config/hardware_inventory.yaml'
 MODEL_CONFIG = ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
 SUCCESS_OUTCOMES = {'force_limit', 'travel_exhausted'}
+TERMINAL_OUTCOMES = SUCCESS_OUTCOMES | {'canceled', 'measurement_unavailable', 'controller_error'}
 
 
 class WrenchStream(OutputReader):
@@ -82,6 +86,7 @@ def capture_forces(profiles, arms):
     done = threading.Event()
     samples = {arm: deque(maxlen=25000) for arm in arms}
     errors = {}
+    lock = threading.Lock()
 
     def collect(arm):
         try:
@@ -93,18 +98,25 @@ def capture_forces(profiles, arms):
                     if row['device_time_s'] <= previous:
                         raise RuntimeError('Probe telemetry device time did not advance')
                     previous = row['device_time_s']
-                    samples[arm].append(row)
+                    with lock:
+                        samples[arm].append(row)
             finally:
                 stream.close()
         except (OSError, RuntimeError) as error:
             if not done.is_set():
-                errors[arm] = str(error)
+                with lock:
+                    errors[arm] = str(error)
+
+    def snapshot(began, ended):
+        with lock:
+            return {arm: [row for row in samples[arm] if began <= row['received_monotonic_s'] <= ended]
+                    for arm in arms}
 
     with ThreadPoolExecutor(max_workers=len(arms)) as pool:
         for arm in arms:
             pool.submit(collect, arm)
         try:
-            yield samples, errors
+            yield snapshot, errors
         finally:
             done.set()
 
@@ -122,17 +134,30 @@ def force_window(rows, axis_base, began, sent, stopped, sign):
     return stamps[forward], sign * (projected[forward] - baseline), scatter
 
 
-def metrics(sample, rows, arm, holders, axis, rotations, began, sent, finished, point):
+def metrics(sample, rows, arm, holders, axis, rotations, began, sent, finished, point, start_q=None):
     result = {}
-    if sample['outcome'] != 'force_limit':
+    q_stop = sample['stopped_positions']
+    if q_stop is None:
         return result
-    q_hit, q_stop = sample['trigger_positions'], sample['stopped_positions']
-    if q_hit is None or q_stop is None:
+    worker_rows = rows[arm]
+    stop_point = point(q_stop)
+    free_samples = [row for row in worker_rows if row['received_monotonic_s'] <= sent]
+    measured_start = point(free_samples[-1]['positions']) if free_samples else None
+    origin = measured_start if measured_start is not None else point(start_q) if start_q is not None else None
+    result['stopped_point_world_m'] = stop_point.tolist()
+    if origin is not None:
+        result.update(axial_travel_at_standstill_m=float((stop_point - origin) @ axis),
+                      travel_reference='native_dispatch_sample' if measured_start is not None else 'reviewed_start')
+    q_hit = sample['trigger_positions']
+    if sample['outcome'] != 'force_limit' or q_hit is None:
         return result
-    hit_point, stop_point = point(q_hit), point(q_stop)
-    result.update(trigger_point_world_m=hit_point.tolist(), stopped_point_world_m=stop_point.tolist(),
-                  overtravel_m=float((stop_point - hit_point) @ axis),
-                  overshoot_n=sample['peak_force_n'] - sample['force_threshold_n'])
+    hit_point = point(q_hit)
+    result['trigger_point_world_m'] = hit_point.tolist()
+    if origin is not None:
+        result['axial_travel_at_trigger_m'] = float((hit_point - origin) @ axis)
+    stopped_travel = float((stop_point - hit_point) @ axis)
+    result['overshoot_n'] = (sample['peak_force_n'] - sample['force_threshold_n']
+                             if sample['peak_force_n'] is not None else None)
     hit_stamp = sample.get('trigger_device_timestamp')
     brake_stamp = sample.get('brake_started_device_timestamp')
     stop_stamp = sample.get('stopped_device_timestamp')
@@ -143,7 +168,11 @@ def metrics(sample, rows, arm, holders, axis, rotations, began, sent, finished, 
 
     # Match the worker trace by its own device timestamps. Other arms' device
     # clocks are independent, so only their N100 receipt times are compared.
-    worker_rows = rows[arm]
+    braking_travel = [float((point(row['positions']) - hit_point) @ axis) for row in worker_rows
+                       if hit_stamp is not None and stop_stamp is not None
+                       and hit_stamp <= row['device_time_s'] <= stop_stamp]
+    result['overtravel_m'] = max(0., stopped_travel, *braking_travel)
+    result['overtravel_sample_count'] = len(braking_travel) + 1
     near_hit = [row for row in worker_rows if hit_stamp is not None and
                 hit_stamp - .05 <= row['device_time_s'] <= hit_stamp]
     if len(near_hit) >= 2:
@@ -199,7 +228,7 @@ def run_stroke(client, arm, entry, axis_base):
     threshold = entry['force_threshold_n']
     direction = Vector3(x=float(axis_base[0]), y=float(axis_base[1]), z=float(axis_base[2]))
     client.activate([arm])
-    client.wait_unpaused()
+    wait_for_reviewed_resume(client, [arm])
     began = time.monotonic()
     response = client.service(PrepareProbe, endpoint + '/prepare_probe',
                               PrepareProbe.Request(goal_id=goal_id, direction_base=direction,
@@ -221,10 +250,12 @@ def run_stroke(client, arm, entry, axis_base):
         state = status()
     if state.state != 'ready':
         raise RuntimeError(state.message or f'Probe tare did not complete ({state.state}).')
-    client.wait_unpaused()
+    wait_for_reviewed_resume(client, [arm])
     goal = build_goal(group['trajectories'][arm])
     action = client.actions[arm]
     client.wait(action.server_is_ready, timeout=3.)
+    start = client.get_clock().now().nanoseconds + 200_000_000
+    goal.trajectory.header.stamp.sec, goal.trajectory.header.stamp.nanosec = divmod(start, 10**9)
     sent = time.monotonic()
     pending = {arm: action.send_goal_async(goal, goal_uuid=goal_id)}
     try:
@@ -238,8 +269,14 @@ def run_stroke(client, arm, entry, axis_base):
             client.spin_once(timeout_sec=.01)
             if timer.tick(client.paused) > group['duration_s'] * 5 + 8.:
                 raise TimeoutError('Probe trajectory result timed out')
-        finished = time.monotonic()
         state = status()
+        deadline = time.monotonic() + 5.
+        while state.state not in TERMINAL_OUTCOMES and time.monotonic() < deadline:
+            client.spin_once(timeout_sec=.02)
+            state = status()
+        if state.state not in TERMINAL_OUTCOMES:
+            raise RuntimeError(f'{arm}: the probe controller did not report its final pose ({state.state}).')
+        finished = time.monotonic()
     except (KeyboardInterrupt, TimeoutError):
         cancel_submitted_goals(client, pending, {}, timeout_s=1.)
         raise
@@ -251,15 +288,35 @@ def run_stroke(client, arm, entry, axis_base):
               'trigger_device_timestamp', 'brake_started_device_timestamp', 'stopped_device_timestamp',
               'trigger_phase_s', 'stopped_command_phase_s')
     data = {key: finite(getattr(state, key)) for key in fields}
+    has_stop = data['stopped_device_timestamp'] is not None
     data.update(outcome=state.state, message=state.message, force_threshold_n=threshold,
-                trigger_positions=positions(state.trigger_positions),
-                stopped_positions=positions(state.stopped_positions),
-                stopped_command_positions=positions(state.stopped_command_positions),
+                trigger_positions=positions(state.trigger_positions) if data['trigger_device_timestamp'] is not None else None,
+                stopped_positions=positions(state.stopped_positions) if has_stop else None,
+                stopped_command_positions=positions(state.stopped_command_positions) if has_stop else None,
                 follow_status=response.status, forward_duration_s=finished - sent)
     return data, began, sent, finished
 
 
-def run_sequence(client, plan, problem, result, save):
+def series_summary(trials):
+    contacts = [trial for trial in trials if trial['outcome'] == 'force_limit' and trial['expects_contact'] is not False]
+    summary = dict(contacts=len(contacts), holder_confirmed=sum(
+        trial.get('holder_corroboration') == 'confirmed' for trial in contacts))
+    summary['holder_measurements'] = sum('holder_reaction_peak_n' in trial for trial in contacts)
+    for key in ('peak_force_n', 'overshoot_n', 'overtravel_m', 'approach_speed_m_s',
+                'trigger_to_brake_s', 'trigger_to_standstill_s'):
+        values = np.array([trial[key] for trial in contacts if trial.get(key) is not None], float)
+        if len(values):
+            summary[key] = dict(min=float(values.min()), max=float(values.max()),
+                                median=float(np.median(values)), sample_std=float(values.std(ddof=1))
+                                if len(values) > 1 else None)
+    points = np.array([trial['trigger_point_world_m'] for trial in contacts if 'trigger_point_world_m' in trial])
+    if len(points) > 1:
+        summary['maximum_contact_spread_m'] = max(
+            float(np.linalg.norm(left - right)) for index, left in enumerate(points) for right in points[index + 1:])
+    return summary
+
+
+def run_sequence(client, plan, problem, result, trace_rows, save):
     arm, holders = plan['arm'], plan.get('holders', [])
     arms = [arm, *holders]
     chains = {rid: Chain(problem.original_description, 'world', rid + '_base') for rid in arms}
@@ -270,8 +327,8 @@ def run_sequence(client, plan, problem, result, save):
     def point(q):
         return (tip.forward(dict(zip(problem.names[arm][:6], q, strict=True))) @ tip_offset)[:3]
 
-    trace_rows = []
     with capture_forces(problem.profiles, arms) as (samples, trace_errors):
+        result['trace_errors'] = trace_errors
         for entry in plan['sequence']:
             if entry['kind'] == 'motion':
                 group = entry['group']
@@ -286,29 +343,35 @@ def run_sequence(client, plan, problem, result, save):
             stroke, began, sent, stopped = run_stroke(client, arm, entry, rotations[arm].T @ axis)
             trial = dict(label=label, expects_contact=entry['expects_contact'], **stroke)
             result['probes'].append(trial)
-            if stroke['outcome'] in SUCCESS_OUTCOMES:
+            trial['retreat_completed'] = False
+            recoverable = (stroke['outcome'] == 'measurement_unavailable'
+                           and stroke.get('stopped_device_timestamp') is not None)
+            if stroke['outcome'] in SUCCESS_OUTCOMES or recoverable:
+                if stroke['stopped_positions'] is None or stroke['stopped_command_phase_s'] is None:
+                    raise RuntimeError('The probe result lacks the measured stop or trajectory phase for the withdrawal.')
                 retreat_state = dict(entry['group']['start'])
                 retreat_state.update(zip(problem.names[arm][:6], stroke['stopped_positions'], strict=True))
                 retreat = probe_return(entry, retreat_state, stroke['stopped_command_phase_s'], problem=problem)
                 if retreat is not None:
+                    wait_for_reviewed_resume(client, [arm])
                     follow_unloaded(client, retreat, {})
                 trial['retreat_completed'] = True
 
             try:
                 # Capture and analyse after the physical withdrawal.
-                rows = {rid: [row for row in tuple(samples[rid])
-                              if began <= row['received_monotonic_s'] <= stopped] for rid in arms}
+                rows = samples(began, stopped)
                 for rid, values in rows.items():
                     trace_rows.extend(dict(arm=rid, probe=label, **row) for row in values)
-                trial.update(metrics(trial, rows, arm, holders, axis, rotations, began, sent, stopped, point))
+                start_q = [entry['group']['start'][name] for name in problem.names[arm][:6]]
+                trial.update(metrics(trial, rows, arm, holders, axis, rotations, began, sent, stopped, point, start_q))
             except (ValueError, TypeError, RuntimeError, ArithmeticError) as error:
                 trial['telemetry_error'] = str(error)
+            expected = {True: {'force_limit'}, False: {'travel_exhausted'}, None: SUCCESS_OUTCOMES}[entry['expects_contact']]
+            result['summary'] = series_summary(result['probes'])
             save()
-            expected = 'force_limit' if entry['expects_contact'] else 'travel_exhausted'
-            if stroke['outcome'] != expected:
-                raise RuntimeError(f'{label}: {stroke["outcome"]}, expected {expected}. {stroke["message"]}')
-        result['trace_errors'] = dict(trace_errors)
-    return trace_rows
+            if stroke['outcome'] not in expected:
+                raise RuntimeError(f'{label}: {stroke["outcome"]}, expected {" or ".join(sorted(expected))}. '
+                                   f'{stroke["message"]}')
 
 
 def write(path, value):
@@ -324,6 +387,11 @@ def run(args):
     try:
         raw = args.plan.read_bytes()
         plan = json.loads(raw)
+        try:
+            from uwa_cell_protection.srv import PrepareProbe
+        except ImportError as error:
+            raise RuntimeError('The selected N100 arm does not have the probe controller installed.') from error
+
         if plan.get('executable') is not True:
             raise ValueError('The probe plan must be bound to the current cell for execution.')
         problem = lightweight_hardware_problem(output.parent / 'native-probe-model', config(MODEL_CONFIG), INVENTORY)
@@ -333,37 +401,53 @@ def run(args):
         arm, holders = plan['arm'], plan.get('holders', [])
         arms = [arm, *holders]
         store = ReviewStore()
-        status = store.status(PROBE_TASK)
+        review_speed = args.review_speed_percent
+        if review_speed is None:
+            review_speed = store.status(PROBE_TASK)['settings']['speed_percent']
         settings = plan['settings']
         preview = plan['preview']
         image = None
         if args.photo is not None:
-            image = entry_photo(args.photo, args.metadata, args.after, time.time(), entry_state_sha256=digest(raw))
+            image = entry_photo(args.photo, args.metadata, entry_state_sha256=digest(raw))
             preview = dict(preview, image=image)
         component = digest(raw + (image['original_sha256'].encode() if image else b''))
         meta = dict(task=PROBE_TASK, stage='motion', risk='high', arms=arms, components=[component],
                     summary='Probe the held carton' if holders else 'Directional probe',
                     reason='Review the continuous probe path, force cutoff, and checked withdrawal from each stop. '
-                           'For the carton pilot, both right arms hold still and Left rear uses the closed empty gripper.',
-                    duration_s=preview['duration_s'], speed_percent=status['settings']['speed_percent'],
+                           f"Maximum travel {1000 * settings['max_travel_m']:g} mm. "
+                           f"Requested feed {1000 * settings['speed_m_s']:g} mm/s. "
+                           f"Trigger {settings['force_threshold_n']:g} N. ",
+                    duration_s=preview['duration_s'], speed_percent=review_speed,
                     joint_limit_rad_s=plan['limits']['joint_rad_s'], requires_area=False)
         if image:
             meta['capture_sha256'] = image['original_sha256']
+        if holders:
+            meta['reason'] += (f"One free stroke and {settings['repetitions']} centre contacts. "
+                               'Both right arms hold and Left rear uses the closed, empty gripper.')
         result['settings'] = settings
         write(output, result)
-        with approval(store, 'directional-probe/' + output.parent.name + '/' + component, meta, preview) as ticket:
-            with motion_context():
-                client = MinimalHardwareClient(problem, 'hardware', arms)
+        with motion_context():
+            client = MinimalHardwareClient(problem, 'hardware', arms)
+            try:
+                endpoint = problem.profiles[arm]['namespace'] + '/scaled_joint_trajectory_controller/prepare_probe'
+                service = client.create_client(PrepareProbe, endpoint)
                 try:
+                    client.wait(service.service_is_ready, timeout=3.)
+                except TimeoutError as error:
+                    raise RuntimeError(f'{arm}: the probe-enabled controller is not available.') from error
+                finally:
+                    client.destroy_client(service)
+                with approval(store, 'directional-probe/' + output.parent.name + '/' + component,
+                              meta, preview) as ticket:
                     client.connect()
                     client.wait_unpaused()
                     check_start(client, plan['start'], arms)
                     store.begin_component(ticket, component)
-                    trace_rows = run_sequence(client, plan, problem, result, lambda: write(output, result))
-                finally:
-                    client.destroy_node()
+                    run_sequence(client, plan, problem, result, trace_rows, lambda: write(output, result))
+            finally:
+                client.destroy_node()
         result['success'] = True
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, KeyboardInterrupt) as error:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, KeyboardInterrupt) as error:
         result['error'] = str(error) or 'Probe interrupted.'
     finally:
         try:
@@ -384,11 +468,10 @@ def main():
     parser.add_argument('--plan', required=True, type=Path)
     parser.add_argument('--photo', type=Path)
     parser.add_argument('--metadata', type=Path)
-    parser.add_argument('--after', type=float)
+    parser.add_argument('--review-speed-percent', type=float)
     args = parser.parse_args()
-    if any(item is not None for item in (args.photo, args.metadata, args.after)) and (
-            args.photo is None or args.metadata is None or args.after is None):
-        parser.error('--photo, --metadata and --after are used together')
+    if (args.photo is None) != (args.metadata is None):
+        parser.error('--photo and --metadata are used together')
     return run(args)
 
 

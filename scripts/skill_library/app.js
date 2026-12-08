@@ -78,9 +78,7 @@ function selectedProgram() {
 }
 
 function visibleRun(program = selectedProgram()) {
-  if (program?.kind === "carton_sync_grasp" && state.run?.program !== program.id) {
-    return state.syncRun ?? state.run;
-  }
+  if (state.syncRun && state.syncRun.program === program?.id) return state.syncRun;
   return state.run;
 }
 
@@ -364,8 +362,9 @@ function confirmedCartonStart(program, mode) {
   return drawingStart(program, mode) || (program?.kind === "carton_sync_grasp" && ["plan", "live"].includes(mode));
 }
 
-function syncPlanning(program, mode) {
-  return program?.kind === "carton_sync_grasp" && ["plan", "demo", "video", "mock"].includes(mode);
+function backgroundPlanning(program, mode) {
+  return (program?.kind === "carton_sync_grasp" && ["plan", "demo", "video", "mock"].includes(mode)) ||
+    (program?.kind === "directional_probe" && ["plan", "demo"].includes(mode));
 }
 
 function syncStandoff(program) {
@@ -397,7 +396,7 @@ function syncPilotLabel(program, mode) {
 
 function startBlocked(program, mode) {
   if (state.pending) return true;
-  if (syncPlanning(program, mode)) {
+  if (backgroundPlanning(program, mode)) {
     const run = visibleRun(program);
     return run?.program === program.id && run.state === "running";
   }
@@ -862,6 +861,11 @@ function summarizeResult(result, mode) {
   if (result.probe_settings) {
     const settings = result.probe_settings;
     rows.push(["Probe series", `${settings.repetitions} repeats · ${settings.force_threshold_n} N · ${settings.speed_mm_s} mm/s`]);
+  }
+  if (result.probe_model) {
+    const model = result.probe_model;
+    rows.push(["Planned contact stroke", `${model.forward_duration_s.toFixed(2)} s · ${model.plateau_mm_s.toFixed(2)} mm/s plateau`]);
+    rows.push(["Minimum neighbour-arm clearance", `${model.minimum_neighbor_gap_mm.toFixed(1)} mm`]);
   }
   if (Number.isFinite(result.probe_summary?.contacts)) {
     const summary = result.probe_summary;
@@ -1605,13 +1609,13 @@ async function start(program, mode, cornerOptions) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
-    if (syncPlanning(program, mode) && state.run?.program !== program.id && state.run?.state === "running") {
+    if (backgroundPlanning(program, mode) && state.run?.program !== program.id && state.run?.state === "running") {
       state.syncRun = run;
       state.syncConnectionError = "";
     } else {
       state.run = run;
       state.connectionError = "";
-      if (program.kind === "carton_sync_grasp") state.syncRun = null;
+      if (state.syncRun?.program === program.id) state.syncRun = null;
     }
     updateStatus();
     poll();

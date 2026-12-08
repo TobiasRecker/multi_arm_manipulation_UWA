@@ -23,9 +23,10 @@ def test_catalog_programs_have_valid_preview_media(tmp_path, monkeypatch):
     monkeypatch.setattr(library, 'checked_wood_plan', lambda: (b'{}', {'duration_s': 49.09}))
     runs = library.Runs(tmp_path)
     programs = runs.catalog()["programs"]
-    assert len(programs) == 10
+    assert len(programs) == 11
     corners = next(p for p in programs if p["id"] == library.CORNER_PROGRAM)
     synchronized = next(p for p in programs if p["id"] == library.SYNC_PROGRAM)
+    probe = next(p for p in programs if p["id"] == library.PROBE_PROGRAM)
     wood = next(p for p in programs if p["id"] == library.WOOD_PROGRAM)
     assert wood['model_preview'] == library.WOOD_PREVIEW
     assert wood['model_plan'] == library.WOOD_PLAN_URL
@@ -36,10 +37,13 @@ def test_catalog_programs_have_valid_preview_media(tmp_path, monkeypatch):
     assert not corners["live_available"] and corners["live_blocker"]
     assert synchronized["kind"] == "carton_sync_grasp"
     assert not synchronized["live_available"]
+    assert probe["kind"] == "directional_probe"
+    assert not probe["live_available"] and probe["live_blocker"]
+    assert probe["defaults"]["force_threshold_n"] == 4.
     assert synchronized["pilot_standoffs_mm"] == (100, 65, 30, 20, 10, 0)
     assert synchronized["pilot_near_grasp_standoffs_mm"] == (20, 10, 0)
     for program in programs:
-        if program in (corners, synchronized, wood):
+        if program in (corners, synchronized, probe, wood):
             continue
         preview = program.get("preview")
         assert preview and preview.get("video") and preview.get("poster"), program["id"]

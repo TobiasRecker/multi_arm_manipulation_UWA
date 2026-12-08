@@ -2,10 +2,9 @@
 """Plan the held-carton probe or submit the complete series for Motion Review."""
 
 import argparse
-import math
 import json
-import os
-from pathlib import Path, PurePosixPath
+import math
+from pathlib import Path
 import subprocess
 
 from run_carton_drawing_continuation import held_drawing_reference
@@ -60,14 +59,11 @@ def catalog(runs, live):
                 ])
 
 
-def stage_and_run(progress, result, source, plan_path):
+def stage_and_run(progress, result, source, plan_path, review_speed):
     output = progress.output
     stage = output / 'execution'
     stage.mkdir()
     remote = f'setup/tasks/directional-probe/{output.name}'
-    probe_install = os.getenv('UWA_PROBE_INSTALL', '')
-    if probe_install and not PurePosixPath(probe_install).is_absolute():
-        raise ValueError('UWA_PROBE_INSTALL must be an absolute N100 install path.')
     progress.update('motion_review', 'Capturing the held carton for Motion Review.', result=result)
     capture = capture_review_photo(output, source, display_dir=stage)
     photo, metadata = capture['photo'], capture['metadata']
@@ -79,15 +75,18 @@ def stage_and_run(progress, result, source, plan_path):
                    stage / 'mkdir.log', 20)
     tools = REPO / 'tools'
     task = REPO / 'uwa_cell_tasks/uwa_cell_tasks'
+    review_store = stage / 'probe_review_store.py'
+    review_store.write_bytes((task / 'motion_review.py').read_bytes())
     upload(remote + '/', tools / 'execute_probe.py', stage / 'upload.log',
            tools / 'execute_return_home.py', tools / 'lightweight_hardware_model.py',
-           tools / 'return_home_model.py', task / 'directional_probe.py', plan_path, photo, metadata, *files)
+           tools / 'return_home_model.py', task / 'directional_probe.py', review_store, plan_path, photo, metadata, *files)
     command = n100('''source "$1/scripts/control_env.bash" || exit $?
-if [[ -n "$4" ]]; then source "$4/setup.bash" || exit $?; fi
+probe_workspace=$(systemctl --user show --property=WorkingDirectory --value uwa-ur-driver-left-rear.service)
+if [[ -n "$probe_workspace" ]]; then source "$probe_workspace/install_lyrical/setup.bash" || exit $?; fi
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-exec /usr/bin/python3 "$2/execute_probe.py" --plan "$2/plan.json" --after "$3" \
-    --photo "$2/standard.png" --metadata "$2/metadata.json"
-''', CELL, remote, capture['after'], probe_install)
+exec /usr/bin/python3 "$2/execute_probe.py" --plan "$2/plan.json" \
+    --photo "$2/standard.png" --metadata "$2/metadata.json" --review-speed-percent "$3"
+''', CELL, remote, review_speed)
 
     marker = output / 'motion-may-have-run'
     with (stage / 'execution.log').open('w') as stream, subprocess.Popen(
@@ -118,6 +117,9 @@ exec /usr/bin/python3 "$2/execute_probe.py" --plan "$2/plan.json" --after "$3" \
         result['artifacts']['probe_trace'] = 'execution/force-trace.jsonl'
     if code or not execution.get('success'):
         raise RuntimeError(execution.get('error') or 'The probe series did not complete.')
+    summary = result['probe_summary']
+    if summary.get('holder_measurements', 0) < summary.get('contacts', 0):
+        return 'The probes and withdrawals completed. Some contacts lack force evidence from both holders.'
     return 'The probe series and withdrawals completed.'
 
 
@@ -151,8 +153,12 @@ def run(args, progress, result):
         result['artifacts']['probe_preview'] = 'probe/viewer.html'
     result['duration_s'] = plan['preview']['duration_s']
     result['probe_settings'] = options
+    first_contact = next(entry['group'] for entry in plan['sequence'] if entry.get('expects_contact') is True)
+    result['probe_model'] = dict(forward_duration_s=first_contact['duration_s'],
+                                plateau_mm_s=1000 * first_contact['qualification']['command_tcp_plateau_m_s'],
+                                minimum_neighbor_gap_mm=1000 * plan['proof']['minimum_neighbor_gap_m'])
     if args.mode == 'live':
-        return stage_and_run(progress, result, source, plan_path)
+        return stage_and_run(progress, result, source, plan_path, status['settings']['speed_percent'])
     return 'The probe and withdrawal paths passed the offline check.'
 
 

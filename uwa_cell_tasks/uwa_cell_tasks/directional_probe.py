@@ -6,7 +6,7 @@ import numpy as np
 
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
 from uwa_cell_motion.motion_envelope import MotionEnvelope
-from .reviewed_carton import TRACKING_TOLERANCE, bernstein_controls
+from uwa_cell_tasks.reviewed_carton import TRACKING_TOLERANCE, bernstein_controls
 
 
 SCHEMA = 'directional-probe-v1'
@@ -68,6 +68,17 @@ def probe_return(probe, stopped_state, phase_s, *, problem):
     joint_boxes = return_boxes(group['trajectories'][arm])
     stop = vector([stopped_state[name] for name in names], 6)
     interval = min(len(joint_boxes) - 1, max(0, int(np.searchsorted(times, phase_s, side='right')) - 1))
+    # The actual stop can fall across a knot from the settled command phase.
+    # A neighboring certified interval is sufficient if it covers the entire
+    # connector from the measured position, with no separate pose gate.
+    for candidate in (interval, interval - 1, interval + 1):
+        if 0 <= candidate < len(joint_boxes):
+            lo, hi = joint_boxes[candidate]
+            if np.all((lo <= stop) & (stop <= hi)):
+                interval = candidate
+                break
+    else:
+        raise ValueError('No certified return interval encloses the measured stop')
     positions = np.asarray([p['positions'] for p in points[:interval + 1]][::-1], dtype=float)
     start = {name: float(stopped_state[name]) for name in JOINTS}
     destination = dict(start, **dict(zip(names, points[0]['positions'], strict=True)))
@@ -123,10 +134,10 @@ def validate_probe_plan(plan, problem):
     vector([current[name] for name in JOINTS], len(JOINTS))
 
     def check_group(group, before, bounds):
-        if group['arms'] != [arm] or not set(group['trajectories']) == {arm} or group['start'] != before:
+        if group['arms'] != [arm] or set(group['trajectories']) != {arm} or group['start'] != before:
             raise ValueError('The probe moved an unexpected arm or lost phase continuity')
         q = group['qualification']
-        if q['checked_samples'] < 2 or q['minimum_neighbor_gap_m'] < MARGIN_M:
+        if q['checked_samples'] < 2 or not math.isfinite(q['minimum_neighbor_gap_m']) or q['minimum_neighbor_gap_m'] < MARGIN_M:
             raise ValueError('The phase has insufficient geometry evidence')
         trajectory = group['trajectories'][arm]
         points = trajectory['points']
@@ -150,18 +161,21 @@ def validate_probe_plan(plan, problem):
         elif entry['kind'] == 'probe':
             if (entry['axis_world'] != plan['axis_world'] or entry['force_threshold_n'] != threshold
                     or positive(entry['travel_m'], 'Qualified stroke') > travel
-                    or type(entry['expects_contact']) is not bool):
+                    or (entry['expects_contact'] is not None and type(entry['expects_contact']) is not bool)):
                 raise ValueError('The stroke differs from its qualified recipe')
             record = entry['checked_return']
+            proof = group['qualification']
             if (record['tool0_point_m'] != plan['tool0_point_m'] or record['joint_limit_rad_s'] != joint_limit
-                    or record['tcp_limit_m_s'] != speed or record['minimum_neighbor_gap_m'] < MARGIN_M 
+                    or record['tcp_limit_m_s'] != speed
+                    or record['minimum_neighbor_gap_m'] != proof['minimum_neighbor_gap_m']
+                    or not 0. < proof['tracking_upper_axial_travel_m'] <= entry['travel_m']
                     or record['checked_intervals'] != len(group['trajectories'][arm]['points']) - 1):
                 raise ValueError('The return evidence differs from the checked stroke')
             check_group(group, current, probe_envelope)
             check_group(entry['nominal_return'], group['end'], probe_envelope)
             if entry['nominal_return']['end'] != current:
                 raise ValueError('The checked return must lead back to the stroke origin')
-            contact_strokes += entry['expects_contact']
+            contact_strokes += entry['expects_contact'] is not False
         else:
             raise ValueError('Unknown directional probe phase')
     if current != plan['end'] or contact_strokes != plan['settings']['repetitions']:

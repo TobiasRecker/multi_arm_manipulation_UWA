@@ -490,6 +490,7 @@ class ReviewPanel(QtWidgets.QWidget):
         instructions = {
             'pen_holder_grasp': ' · Check the open left-rear pads around the pen adapter, the holder rim and vertical lift clearance.',
             'return_to_home': ' · Verify the support, grip group and release space against the current image.',
+            'directional_probe': ' · Check the held carton, wall centre and closed empty left-rear gripper against the checked path.',
             CORNER_TASK: ' · Check the held carton, selected corner and closed empty left-rear gripper against the checked path.',
             SYNC_TASK: ' · Check both right grips and the starting position of the left gripper against the checked path.',
         }
