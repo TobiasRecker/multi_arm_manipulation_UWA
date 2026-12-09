@@ -15,7 +15,7 @@ Visualization Manager:
       Cell Size: 0.25
       Alpha: 0.23
     - Class: rviz_default_plugins/RobotModel
-      Name: Calibrated cell and measured arms
+      Name: Cell model
       Enabled: true
       Alpha: 0.68
       Description Source: Topic
@@ -27,7 +27,7 @@ Visualization Manager:
       Visual Enabled: true
       Collision Enabled: false
     - Class: rviz_default_plugins/MarkerArray
-      Name: Unsigned distance slice
+      Name: Distance slice
       Enabled: true
       Topic:
         Value: /uwa_cell/live_distance_field/slice
@@ -35,7 +35,7 @@ Visualization Manager:
         Durability Policy: Volatile
         Depth: 1
     - Class: rviz_default_plugins/MarkerArray
-      Name: Distance legend and live status
+      Name: Legend and status
       Enabled: true
       Topic:
         Value: /uwa_cell/live_distance_field/status
@@ -43,7 +43,7 @@ Visualization Manager:
         Durability Policy: Volatile
         Depth: 1
     - Class: rviz_default_plugins/PointCloud2
-      Name: OAK4 Ethernet depth
+      Name: Ethernet OAK4
       Enabled: false
       Topic:
         Value: /uwa_cell/live_distance_field/oak4_points
@@ -59,7 +59,7 @@ Visualization Manager:
       Alpha: 0.75
       Selectable: false
     - Class: rviz_default_plugins/PointCloud2
-      Name: OAK-D Pro USB depth
+      Name: USB OAK-D Pro
       Enabled: false
       Topic:
         Value: /uwa_cell/live_distance_field/oak_usb_points

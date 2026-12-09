@@ -1,5 +1,11 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Live-Distanzfeld in RViz, 09.12.2026
+
+- `distance_field.launch.py` zeigt die kalibrierte reale Zelle in Domain 65. Die passiven OAK-Stereoframes beider Kameras liefern ein 4-cm-Raster mit vorzeichenlosen Abständen, unbekannten Voxeln, einstellbarer Schnitthöhe und Einzelpunktwolken. Ein temporärer SSH-Abonnent liest die Iststellungen der vier Arme vom vorhandenen Zustandstopic in Domain 66. [Start und Bedienung](docs/rviz_digital_twin.md#live-distance-field-of-the-real-cell)
+- Real 600 Zweikamera-Ausgaben in rund 120 s, 5,00 Hz Feldrate, je ca. 10,00 fps. Gültiger Tiefenanteil im Median 55 % OAK4 und 66 % USB. Lokales Empfangsalter p95 53/76 ms. In 6.291 Paarzuordnungen im Tischbereich betrug der mediane nächste 3D-Abstand 35 mm und die mediane absolute Höhendifferenz 11 mm. Live-Anzeige, Ein-Kamera-Betrieb bei belegter OAK4 und ein zweisekündiger Streamaussetzer mit Rückkehr zu zwei Kameras geprüft. [Messung](../../setup/logs/uwa-live-distance-field/20261209-dual-rviz/summary.json) · [RViz-Ansicht](../../setup/logs/uwa-live-distance-field/20261209-display-stall/rviz.png)
+- 12 gezielte Viewer-Tests bestanden. Im gemeinsamen Paketlauf 98 bestanden, ein bestehender Overlay-Test erwartet weiterhin nominale Arm-Montagekoordinaten. Die Kartonbewegung wurde synthetisch geprüft. Kameraleases, temporäre SSH-Leser und RViz nach der Abnahme freigegeben. [Arbeitsprotokoll](../../work/live-distance-field-20261209.md)
+
 ## Asset-Eigenschaften für taktile Lokalisierung, 09.12.2026
 
 - Die Asset Library speichert Eignung als Tastziel und als Tastwerkzeug mit Bewertungsquelle, Bedingungen, optionalen Prozessgrenzen und Versuchsbelegen. Object Scan übernimmt die Einschätzung und Rückfragen des Aufnahmeagenten. Bedienereingaben bleiben bei erneuter Analyse erhalten. Die Paarabfrage meldet die unter den zwei Rollen angegebenen gemeinsamen Grenzen und offene Werte. [Asset Library](docs/object_scan_library.md#taktile-lokalisierung)

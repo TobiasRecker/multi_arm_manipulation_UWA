@@ -21,10 +21,10 @@ from std_msgs.msg import ColorRGBA, Header, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .distance_field_core import FREE, OCCUPIED, UNKNOWN, VoxelGrid
+from .live_distance_inputs import FRAME_LIFETIME_S, make_camera_inputs
 
 
 CAMERA_LABELS = {'oak4': 'OAK4 Ethernet', 'oak_usb': 'OAK-D Pro USB'}
-CAMERA_MAX_AGE_S = 0.5
 FIELD_PERIOD_S = 0.2
 INITIAL_SLICE_Z_M = 1.06
 MARKER_LIFETIME = Duration(seconds=1.0).to_msg()
@@ -34,15 +34,15 @@ OCCUPIED_STYLE = 0
 UNKNOWN_STYLE = len(DISTANCE_EDGES_M) + 2
 NO_DISTANCE_STYLE = UNKNOWN_STYLE + 1
 DISTANCE_STYLES = (
-    ('Occupied  0 m', (0.99, 0.20, 0.33, 0.90)),
-    ('< 0.10 m', (1.0, 0.47, 0.19, 0.82)),
-    ('0.10 - 0.20 m', (1.0, 0.73, 0.25, 0.76)),
-    ('0.20 - 0.30 m', (0.76, 0.82, 0.38, 0.70)),
-    ('0.30 - 0.40 m', (0.42, 0.78, 0.55, 0.68)),
-    ('0.40 - 0.50 m', (0.30, 0.72, 0.75, 0.66)),
-    ('>= 0.50 m', (0.35, 0.65, 0.94, 0.65)),
+    ('0:Occupied', (0.99, 0.20, 0.33, 0.90)),
+    ('<0.10', (1.0, 0.47, 0.19, 0.82)),
+    ('0.10-0.20', (1.0, 0.73, 0.25, 0.76)),
+    ('0.20-0.30', (0.76, 0.82, 0.38, 0.70)),
+    ('0.30-0.40', (0.42, 0.78, 0.55, 0.68)),
+    ('0.40-0.50', (0.30, 0.72, 0.75, 0.66)),
+    ('>=0.50', (0.35, 0.65, 0.94, 0.65)),
     ('Unknown', (0.48, 0.50, 0.55, 0.52)),
-    ('Observed, no distance', (0.76, 0.59, 0.80, 0.60)),
+    ('Observed:no-distance', (0.76, 0.59, 0.80, 0.60)),
 )
 
 
@@ -91,16 +91,13 @@ def camera_timing(snapshot, now):
     state = snapshot.state.upper()
     age = None if frame is None else now - frame.received_monotonic_s
     if state not in UNAVAILABLE and age is not None:
-        state = 'LIVE' if 0.0 <= age <= CAMERA_MAX_AGE_S else 'STALE'
+        state = 'LIVE' if 0.0 <= age <= FRAME_LIFETIME_S else 'STALE'
     return state, age
 
 
 class LiveDistanceField(Node):
     def __init__(self):
         super().__init__('field')
-        # Import the process-backed adapter only at the entry point.
-        from .live_distance_inputs import make_camera_inputs
-
         self.grid = VoxelGrid()
         self.declare_parameter('slice_z', INITIAL_SLICE_Z_M)
         worker_path = self.declare_parameter('worker_path', '').value
@@ -203,31 +200,29 @@ class LiveDistanceField(Node):
                 publisher.publish(create_cloud_xyz32(header, projection.points(frame.depth_mm, stride=2)))
                 self.drawn_frames[name] = key
 
-    def publish_status(self, header, section, mode, camera_metrics, field_hz, now):
+    def publish_status(self, header, section, camera_count, camera_metrics, field_hz, now):
         bright = (0.91, 0.94, 1.0)
-        markers = [text_marker(header, 'Inputs', 0, f'{mode}  |  Field {field_hz:.1f} Hz',
-                               (-1.28, 0.0, 2.46), 0.078, bright)]
+        markers = [text_marker(header, 'Inputs', 0, f'Cameras:{camera_count}/2\nField:{field_hz:.1f}Hz',
+                               (-1.35, 0.0, 2.55), 0.090, bright)]
         for index, (name, label) in enumerate(CAMERA_LABELS.items(), start=1):
             row = camera_metrics[name]
-            caption = f'{label}  |  {row["state"]}'
+            caption = f'{label.replace(" ", "-")}:{row["state"]}'
             if row['state'] == 'LIVE':
-                caption += (f'\n{row["fps"]:.1f} fps  |  received {row["age_s"] * 1000:.0f} ms ago'
-                            f'  |  valid {row["valid_fraction"]:.0%}')
-            elif row['detail']:
-                caption += '\n' + ' '.join(row['detail'].split())[:90]
+                caption += (f'\n{row["fps"]:.1f}fps/{row["age_s"] * 1000:.0f}ms'
+                            f'/{row["valid_fraction"]:.0%}-valid')
             color = bright if row['state'] == 'LIVE' else (1.0, 0.72, 0.40)
             markers.append(text_marker(header, 'Inputs', index, caption,
-                                       (-1.28, 0.0, 2.30 - 0.16 * (index - 1)), 0.055, color))
-        arm_text = 'Arm state: waiting for N100'
+                                       (-1.35, 0.0, 2.32 - 0.23 * (index - 1)), 0.073, color))
+        arm_text = 'Arms:waiting'
         if now - self.arm_status_time <= 1.0 and self.arm_status:
-            arm_text = self.arm_status
-        markers.append(text_marker(header, 'Inputs', 3, arm_text, (-1.28, 0.0, 1.95), 0.052, bright))
+            arm_text = self.arm_status.splitlines()[0].replace('Arm state: ', 'Arms:').replace(' ', '-')
+        markers.append(text_marker(header, 'Inputs', 3, arm_text, (-1.35, 0.0, 1.86), 0.073, bright))
 
-        markers.append(text_marker(header, 'Distance legend', 0, f'Distance  |  Z = {section.height_m:.2f} m',
-                                   (1.28, 0.0, 2.46), 0.071, bright))
+        markers.append(text_marker(header, 'Distance legend', 0, f'Distance[m]\nZ={section.height_m:.2f}m',
+                                   (1.34, 0.0, 2.58), 0.083, bright))
         for index, (label, color) in enumerate(DISTANCE_STYLES, start=1):
             markers.append(text_marker(header, 'Distance legend', index, label,
-                                       (1.28, 0.0, 2.38 - 0.082 * index), 0.056, color[:3]))
+                                       (1.34, 0.0, 2.42 - 0.092 * index), 0.074, color[:3]))
         self.status_pub.publish(MarkerArray(markers=markers))
 
     def update(self):
@@ -269,7 +264,7 @@ class LiveDistanceField(Node):
             'slice_occupied_cells': int(np.count_nonzero(section.state == OCCUPIED)),
         }
         self.metrics_pub.publish(String(data=json.dumps(metrics, allow_nan=False)))
-        self.publish_status(header, section, mode, camera_metrics, field_hz, now)
+        self.publish_status(header, section, len(active), camera_metrics, field_hz, now)
 
 
 def main(args=None):

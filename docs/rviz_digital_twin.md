@@ -1,5 +1,56 @@
 # RViz: simulated and measured arms together
 
+## Live distance field of the real cell
+
+From `~/UWA_ws` on ROSmini, load the Lyrical environment and open the dedicated view.
+
+```bash
+source setup/lyrical_env.bash
+ros2 launch uwa_cell_visualization distance_field.launch.py
+```
+
+The view uses the active calibrated `world` frame, the four measured arm poses,
+and passive stereo depth from Ethernet OAK4 and the N100 USB OAK-D Pro. The arm
+display shows the available measured joints. The gripper bodies are drawn with
+fixed geometry. The point clouds include the observed fingers and other surfaces
+where stereo returns are available.
+
+**Distance field** shows a horizontal slice of a 4 cm voxel grid. Its colours
+give unsigned distances to the nearest measured surface within the grid. Grey
+means **Unknown**, including occlusions and holes in stereo depth. **Observed,
+no distance** means a valid ray traversed the voxel but the grid has no surface
+return. Toggle either camera cloud in RViz to compare their coverage and
+alignment. The two cameras acquire independently. The displayed frame age is
+measured since receipt on ROSmini.
+
+Use `slice_z:=1.14` at launch for a different height, or adjust the running view
+with the following command. The display snaps to the closest grid layer.
+
+```bash
+ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  ros2 param set /uwa_cell/live_distance_field/field slice_z 1.14
+```
+
+The two cameras are leased for this RViz session. **Busy** identifies a camera
+already in use. The view continues with the other camera. Close RViz to release
+both leases or reopen it to retry. For logging without a GUI, use `rviz:=false`
+and stop the session with Ctrl+C. The read-only `metrics` topic in
+`/uwa_cell/live_distance_field` reports update rates, camera state and valid depth
+coverage. Visualization runs in the local camera domain 65. The N100 provides
+USB depth and an SSH subscription to its existing arm state in domain 66.
+
+For a fresh build in the configured workspace, install the three packages below
+and then source `setup/lyrical_env.bash` again. The capture workers use the existing
+DepthAI Python environments on ROSmini and N100.
+
+```bash
+colcon --log-base log_lyrical build --base-paths src --build-base build_lyrical \
+  --install-base install_lyrical --symlink-install --packages-select \
+  uwa_cell_description oak_camera_calibration uwa_cell_visualization
+```
+
+## Simulated cell with measured overlays
+
 Since2026-11-11, simulation, measured overlay and MoveIt use the
 [shared measured profile](applied_calibrations.md). The rear measured arm also
 has `real_right_rear_wrist_camera_optical_frame` and

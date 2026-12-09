@@ -74,7 +74,11 @@ def setup(context):
                viewer, arm_state, state_publisher]
     if LaunchConfiguration('rviz').perform(context) == 'true':
         rviz = Node(package='rviz2', executable='rviz2', name='uwa_live_distance_field_rviz',
-                    arguments=['-d', str(package_share / 'rviz/distance_field.rviz')], output='screen')
+                    arguments=['-d', str(package_share / 'rviz/distance_field.rviz')], output='screen',
+                    # Native RViz must not load GTK modules inherited from the editor snap.
+                    additional_env={key: '' for key in ('GTK_PATH', 'GTK_EXE_PREFIX',
+                                                        'GTK_IM_MODULE_FILE', 'GIO_MODULE_DIR',
+                                                        'GSETTINGS_SCHEMA_DIR', 'GTK_MODULES')})
         actions.extend([RegisterEventHandler(OnProcessExit(target_action=rviz, on_exit=shutdown)), rviz])
     return actions
 
