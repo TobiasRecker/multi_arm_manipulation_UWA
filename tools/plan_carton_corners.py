@@ -66,6 +66,14 @@ def mirrored_wall_insets(rectangle, signs):
                      for axis, index in (('x', 0), ('z', 2))])
 
 
+def valid_wall_rectangle(rectangle, dimensions):
+    return (isinstance(rectangle, dict) and set(rectangle) == {'x_min', 'x_max', 'z_min', 'z_max'}
+            and all(type(value) in (int, float) and math.isfinite(value) and value > 0.
+                    for value in rectangle.values())
+            and rectangle['x_min'] + rectangle['x_max'] < dimensions[0]
+            and rectangle['z_min'] + rectangle['z_max'] < dimensions[2])
+
+
 def align_wall(pose, side, outward):
     """Rotate the presented side onto the shared outward direction in world."""
     previous = side * pose[:3, 1]
@@ -486,9 +494,9 @@ class CornerPlanner:
                     for surface in hits_for(direction)[1:]:
                         yield direction, local, surface
 
-        max_candidates = 8 if self.continuous_feed is not None else (3 if pen_operation is None else 5)
+        max_candidates = 3 if pen_operation is None else 5
         for direction, (relative_rotation, roll_value), surface in targets():
-            direction_key = tuple(direction)
+            direction_key = (tuple(direction), tuple(relative_rotation[:, 0])) if self.continuous_feed is not None else tuple(direction)
             target_point = surface if side_contact else corner
             if counts.get(direction_key, 0) >= max_candidates:
                 continue
@@ -1176,8 +1184,7 @@ def main():
 
         rectangle = recipe.get('continuous_rectangle_m')
         preset = recipe.get('continuous_speed_preset', 'slow')
-        if (not isinstance(rectangle, dict) or set(rectangle) != {'x_min', 'x_max', 'z_min', 'z_max'}
-                or any(type(value) not in (int, float) or not 0. < value < .03 for value in rectangle.values())
+        if (not valid_wall_rectangle(rectangle, scene.teacher.dimensions)
                 or not isinstance(preset, str) or preset not in SPEED_PRESETS_MM_S):
             parser.error('Continuous corner probing requires a valid wall inset and feed preset.')
         continuous_feed = SPEED_PRESETS_MM_S[preset] / 1000

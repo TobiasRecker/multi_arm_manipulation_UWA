@@ -38,6 +38,12 @@ def test_align_opposite_wall_preserves_one_world_probe_axis():
     assert np.linalg.det(aligned[:3, :3]) == pytest.approx(1.)
 
 
+def test_wall_rectangle_allows_lowering_its_top_without_crossing_the_bottom():
+    rectangle = dict(x_min=.012, x_max=.012, z_min=.010, z_max=.031)
+    assert planning.valid_wall_rectangle(rectangle, [.44, .345, .18])
+    assert not planning.valid_wall_rectangle(dict(rectangle, z_max=.175), [.44, .345, .18])
+
+
 def test_default_physical_search_has_27_mm_clearance_and_3_mm_depth():
     physical = planning.read_recipe(planning.DEFAULT_PHYSICAL_RECIPE, physical=True)
     virtual = planning.read_recipe(planning.DEFAULT_RECIPE)
