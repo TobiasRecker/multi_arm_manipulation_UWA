@@ -1141,10 +1141,45 @@ def write_artifact(path, payload):
     temp.replace(path)
 
 
+def retime_continuous_transfers(sequence, scene):
+    from uwa_cell_tasks.directional_probe import envelope
+
+    frames = dict.fromkeys(drawing.HOLDERS, (0., 0., 0.))
+    frames[drawing.WORKER] = scene.tool['tool0_point_m']
+    limits = scene.limits
+    bounds = {arm: envelope(scene.teacher.problem, arm, point, limits['joint_rad_s'], limits['tcp_m_s'])
+              for arm, point in frames.items()}
+    for entry in sequence:
+        if entry['kind'] != 'motion':
+            continue
+        group = entry['group']
+        original = group['trajectories']
+        trajectories = original
+        scale = 1.
+        for _ in range(8):
+            extra = max(bounds[arm].time_scale(arm, trajectory['points']) for arm, trajectory in trajectories.items())
+            if extra <= 1. + 1e-10:
+                break
+            scale *= extra
+            trajectories = {}
+            for arm, trajectory in original.items():
+                points = [dict(time=round(point['time'] * scale * 1e9) / 1e9, positions=point['positions'],
+                               velocities=(np.asarray(point['velocities']) / scale).tolist(),
+                               accelerations=(np.asarray(point['accelerations']) / scale**2).tolist())
+                          for point in trajectory['points']]
+                trajectories[arm] = dict(trajectory, points=points, duration_s=points[-1]['time'])
+        else:
+            raise ValueError(f"{group['phase']}: unable to preserve the transfer within the continuous probe limits")
+        group.update(trajectories=trajectories, duration_s=max(t['duration_s'] for t in trajectories.values()))
+
+
 def write_results(out, planner, args, recipe, tool, scene, results, *, render):
     qualified = [(proof, seq) for proof, seq in results if proof['complete']]
     winner, sequence = min(qualified, key=lambda result: result[0]['nominal_duration_s']) if qualified else max(
         results, key=lambda result: len(result[0]['corner_ids']))
+    if args.continuous and qualified:
+        retime_continuous_transfers(sequence, scene)
+        winner['nominal_duration_s'] = sum(group['duration_s'] for group in preview_groups(sequence))
     executable = bool(qualified and not args.supported_preview and (args.scope in ('first', 'facing') or args.continuous) and args.bind_held_run
                       and args.snapshot_file and tool['kind'] == 'closed_gripper')
     groups = list(preview_groups(sequence))

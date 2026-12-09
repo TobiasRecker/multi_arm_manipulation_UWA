@@ -45,6 +45,22 @@ def write_layout_reference(source, destination):
     Path(destination).write_text(yaml.safe_dump(layout, sort_keys=False))
 
 
+def render_cell_urdf(layout, directory, *, controllers_file=''):
+    """Expand the shared cell and apply the measured robot calibration."""
+    from ament_index_python.packages import get_package_share_directory
+    import xacro
+
+    from .calibration_profile import apply_description
+
+    layout_file = Path(directory) / 'layout.yaml'
+    layout_file.write_text(yaml.safe_dump(layout))
+    xacro_file = Path(get_package_share_directory('uwa_cell_description')) / 'urdf/cell.urdf.xacro'
+    description = xacro.process_file(str(xacro_file), mappings={
+        'layout': str(layout_file), 'controllers_file': str(controllers_file),
+    }).toxml()
+    return apply_description(description, layout)
+
+
 def number(value, label, positive=False):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f'{label} must be a number')
