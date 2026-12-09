@@ -143,7 +143,7 @@ def run(node):
     def status(goal_id):
         return response(report, GetProbeStatus.Request(goal_id=goal_id))
 
-    def start(start_position, end, duration, lead=.2):
+    def start(start_position, end, duration, lead=.2, quintic=False):
         identity = UUID(uuid=list(uuid.uuid4().bytes))
         armed = response(prepare, PrepareProbe.Request(goal_id=identity,
                          direction_base=Vector3(x=1.), force_threshold_n=4.))
@@ -155,6 +155,10 @@ def run(node):
         request.trajectory.points = [JointTrajectoryPoint(positions=[q] * 6,
                                      time_from_start=Duration(seconds=t).to_msg())
                                      for t, q in ((0., start_position), (duration, end))]
+        if quintic:
+            for point in request.trajectory.points:
+                point.velocities = [0.] * 6
+                point.accelerations = [0.] * 6
         future = action.send_goal_async(request, goal_uuid=identity)
         until(future.done)
         handle = future.result()
@@ -203,6 +207,18 @@ def run(node):
     assert prestart.stopped_command_phase_s == 0.0
     spin(1.1)
     assert math.isclose(positions[-1], stopped, abs_tol=1e-7)
+
+    force.publish(Float64MultiArray(data=[0., 0., 0.]))
+    spin(.1)
+    identity, handle = start(stopped, stopped + .05, 4.0, quintic=True)
+    result = handle.get_result_async()
+    until(lambda: positions[-1] > stopped + .0125)
+    force.publish(Float64MultiArray(data=[-6., 0., 0.]))
+    until(result.done)
+    contact = status(identity)
+    assert result.result().status == GoalStatus.STATUS_SUCCEEDED and contact.state == 'force_limit'
+    assert 0.0 < contact.stopped_command_phase_s - contact.trigger_phase_s < .20
+    stopped = contact.stopped_command_positions[0]
 
     force.publish(Float64MultiArray(data=[0., 0., 0.]))
     spin(.1)

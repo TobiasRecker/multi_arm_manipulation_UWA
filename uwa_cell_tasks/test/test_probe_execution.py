@@ -1,10 +1,11 @@
 """Exercise series reporting and the withdrawal order without devices."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -19,8 +20,10 @@ def test_probe_options_are_shared_between_demo_and_live():
     assert library.validate_request({}) == library.DEFAULTS
     assert library.validate_request({'force_threshold_n': 6, 'speed_mm_s': 10}, 'live') == dict(
         library.DEFAULTS, force_threshold_n=6, speed_mm_s=10)
+    assert library.validate_request({'precontact_advance_mm': 3.5}, 'live')['precontact_advance_mm'] == 3.5
     for invalid in ({'speed_mm_s': float('nan')}, {'force_threshold_n': False},
-                    {'repetitions': 1.5}, {'max_travel_mm': -1.}, {'arm': 'left_rear'}):
+                    {'repetitions': 1.5}, {'max_travel_mm': -1.}, {'precontact_advance_mm': -1.},
+                    {'precontact_advance_mm': float('inf')}, {'precontact_advance_mm': True}, {'arm': 'left_rear'}):
         with pytest.raises(ValueError):
             library.validate_request(invalid)
 
@@ -40,6 +43,46 @@ def test_executor_resolves_relative_staged_plan_before_building_model(monkeypatc
     monkeypatch.setattr(execution, 'config', lambda _: None)
     assert execution.run(SimpleNamespace(plan=path)) == 1
     assert json.loads(path.with_name('execution.json').read_text())['error'] == 'model test finished'
+
+
+def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch, tmp_path):
+    arm = 'left_rear'
+    holders = ['right_front', 'right_rear']
+    arms = [arm, *holders]
+    plan = dict(executable=True, model_identity='model', arm=arm, holders=holders, start={},
+                preview={'duration_s': 10.}, limits={'joint_rad_s': .1},
+                settings=dict(max_travel_m=.03, speed_m_s=.005, force_threshold_n=4., repetitions=5))
+    path = tmp_path / 'plan.json'
+    path.write_text(json.dumps(plan))
+    client = Mock()
+    client.protection_status = dict(paused=False, reason='OPERATOR RESUME', generation=2, arms={
+        name: dict(confirmed=False, generation=1, paused=True, factor=0.) for name in arms})
+
+    def acknowledge(timeout_sec):
+        for channel in client.protection_status['arms'].values():
+            channel.update(confirmed=True, generation=2, paused=False, factor=1.)
+
+    client.spin_once.side_effect = acknowledge
+    client.health.side_effect = lambda: setattr(client, 'records', {
+        name: {'received_monotonic_s': execution.time.monotonic()} for name in arms})
+    store = Mock()
+    dispatch = Mock()
+    monkeypatch.setitem(sys.modules, 'uwa_cell_protection.srv', SimpleNamespace(PrepareProbe=object))
+    monkeypatch.setattr(execution, 'lightweight_hardware_problem', lambda *args: SimpleNamespace(
+        profiles={arm: {'namespace': '/left_rear'}}))
+    monkeypatch.setattr(execution, 'config', lambda _: None)
+    monkeypatch.setattr(execution, 'model_identity', lambda _: 'model')
+    monkeypatch.setattr(execution, 'validate_probe_plan', lambda *args: None)
+    monkeypatch.setattr(execution, 'ReviewStore', lambda: store)
+    monkeypatch.setattr(execution, 'motion_context', nullcontext)
+    monkeypatch.setattr(execution, 'MinimalHardwareClient', lambda *args: client)
+    monkeypatch.setattr(execution, 'approval', lambda *args: nullcontext('review'))
+    monkeypatch.setattr(execution, 'run_sequence', dispatch)
+
+    assert execution.run(SimpleNamespace(plan=path, photo=None, review_speed_percent=100 / 3)) == 0
+    client.spin_once.assert_called_once()
+    store.begin_component.assert_called_once()
+    dispatch.assert_called_once()
 
 
 def test_worker_pose_and_independent_signed_holder_sum():

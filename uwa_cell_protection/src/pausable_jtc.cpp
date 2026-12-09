@@ -6,6 +6,7 @@
 #include <cctype>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include <joint_trajectory_controller/joint_trajectory_controller.hpp>
@@ -18,6 +19,7 @@
 
 #include "uwa_cell_protection/directional_probe.hpp"
 #include "uwa_cell_protection/pause_ramp.hpp"
+#include "uwa_cell_protection/probe_brake.hpp"
 #include "uwa_cell_protection/srv/get_probe_status.hpp"
 #include "uwa_cell_protection/srv/prepare_probe.hpp"
 
@@ -135,6 +137,8 @@ class PausableJointTrajectoryController final
   ProbeState probe_stop_ = ProbeState::Idle;
   double probe_stamp_ = missing_probe_value;
   std::atomic<double> probe_duration_{0.0};
+  ProbeSplineBounds probe_spline_bounds_;
+  ProbeBrakeRamp probe_brake_;
   unsigned probe_still_samples_ = 0;
   bool probe_path_sampled_ = false;
   GoalID published_probe_{};
@@ -231,6 +235,32 @@ class PausableJointTrajectoryController final
     }
   }
 
+  ProbeSplineBounds probe_spline_bounds(const trajectory_msgs::msg::JointTrajectory & trajectory) const
+  {
+    ProbeSplineBounds bounds;
+    const auto & points = trajectory.points;
+    if (!has_position_command_interface_ || has_velocity_command_interface_ ||
+      has_acceleration_command_interface_ || has_effort_command_interface_ ||
+      interpolation_method_ != joint_trajectory_controller::interpolation_methods::DEFAULT_INTERPOLATION ||
+      trajectory.joint_names != params_.joints || points.size() < 2 ||
+      rclcpp::Duration(points.front().time_from_start).nanoseconds() != 0) {return bounds;}
+    const auto & final = points.back();
+    const auto not_zero = [](double value) {return value != 0.0;};
+    if (std::any_of(final.velocities.begin(), final.velocities.end(), not_zero) ||
+      std::any_of(final.accelerations.begin(), final.accelerations.end(), not_zero)) {return bounds;}
+
+    for (size_t i = 1; i < points.size(); ++i) {
+      const auto & left = points[i - 1];
+      const auto & right = points[i];
+      const double duration = (rclcpp::Duration(right.time_from_start) -
+        rclcpp::Duration(left.time_from_start)).seconds();
+      if (!bounds.include(duration, left.positions, left.velocities, left.accelerations,
+          right.positions, right.velocities, right.accelerations)) {return bounds;}
+    }
+    bounds.valid = true;
+    return bounds;
+  }
+
   // Called only for a registered probe. The normal controller path keeps its own
   // timing, including access to the native speed scaling state.
   bool sample_probe(const ProbeRequest & request)
@@ -242,6 +272,7 @@ class PausableJointTrajectoryController final
       probe_tare_ = ProbeTare{};
       probe_stamp_ = missing_probe_value;
       probe_stop_ = ProbeState::Idle;
+      probe_brake_ = {};
       probe_still_samples_ = 0;
       probe_path_sampled_ = false;
     }
@@ -605,7 +636,9 @@ public:
           active_recovery_valid_ = false;
         }
         if (probe_goal) {
-          probe_duration_ = rclcpp::Duration(goal->get_goal()->trajectory.points.back().time_from_start).seconds();
+          const auto & trajectory = goal->get_goal()->trajectory;
+          probe_duration_ = rclcpp::Duration(trajectory.points.back().time_from_start).seconds();
+          probe_spline_bounds_ = probe_spline_bounds(trajectory);
           probe_owned_ = true;
         } else {
           // A different valid trajectory may take the arm. Its motion makes a
@@ -721,12 +754,32 @@ public:
     const bool before_start = current && !is_internal_hold(current) &&
       current_trajectory_->is_sampled_already() &&
       traj_time_ < current_trajectory_->time_from_start();
+    std::optional<double> force_progress;
     if (stop && (future_incoming || before_start || (probe_braking && !probe_path_sampled_))) {
       // No moving segment has started. Freeze its remaining start delay too.
       factor_ = previous = 0.0;
     } else {
-      factor_ = next_pause_factor(factor_, stop, increment, acceleration_, normal_velocity_,
-        command_next_.velocities, command_next_.accelerations);
+      if (probe_braking && probe_stop_ == ProbeState::ForceLimit && !paused && !probe_canceled_.load() &&
+        probe_spline_bounds_.valid) {
+        if (probe_brake_.duration == 0.0 && increment > 0.0 && factor_ > 0.0) {
+          // JTC stores the last issued spline sample (including its fixed
+          // lookahead), with derivatives in unscaled trajectory time.
+          probe_brake_ = make_probe_brake(factor_, update_period_.seconds(), acceleration_,
+            factor_ * normal_velocity_ / acceleration_, last_commanded_state_.velocities,
+            last_commanded_state_.accelerations, probe_spline_bounds_);
+          if (probe_brake_.duration >= factor_ * normal_velocity_ / acceleration_) {
+            probe_brake_.duration = missing_probe_value;
+          }
+        }
+        if (probe_brake_.duration > 0.0) {force_progress = probe_brake_.advance(increment, factor_);}
+      } else if (probe_braking) {
+        // A shared pause or explicit cancellation keeps the existing rate.
+        probe_brake_ = {};
+      }
+      if (!force_progress) {
+        factor_ = next_pause_factor(factor_, stop, increment, acceleration_, normal_velocity_,
+          command_next_.velocities, command_next_.accelerations);
+      }
     }
     if (probe_braking && probe_sample_fresh && (factor_ < factor_before || factor_before <= 0.0) &&
         !std::isfinite(probe_.brake_stamp)) {
@@ -738,7 +791,8 @@ public:
     // Keep JTC's fixed native lookahead. Shrinking it with the pause factor
     // would move the sampled point backwards near the end of the ramp. Once
     // virtual time is frozen, this same future point remains a constant hold.
-    const double progress = probe_in_progress && !probe_sample_fresh ? 0.0 : (previous + factor_) * 0.5;
+    const double progress = probe_in_progress && !probe_sample_fresh ? 0.0 :
+      force_progress.value_or((previous + factor_) * 0.5);
     const auto result = Base::update(time, period * progress);
     if (probe_in_progress) {
       const auto path = current_trajectory_ ? current_trajectory_->get_trajectory_msg() : nullptr;

@@ -421,6 +421,9 @@ def run(args):
                            f"Trigger {settings['force_threshold_n']:g} N. ",
                     duration_s=preview['duration_s'], speed_percent=review_speed,
                     joint_limit_rad_s=plan['limits']['joint_rad_s'], requires_area=False)
+        advance = settings.get('precontact_advance_m', 0.)
+        if advance:
+            meta['reason'] += f'The probe starts {1000 * advance:g} mm closer to the nominal surface. '
         if image:
             meta['capture_sha256'] = image['original_sha256']
         if holders:
@@ -434,15 +437,15 @@ def run(args):
                 endpoint = problem.profiles[arm]['namespace'] + '/scaled_joint_trajectory_controller/prepare_probe'
                 service = client.create_client(PrepareProbe, endpoint)
                 try:
-                    client.wait(service.service_is_ready, timeout=3.)
+                    client.wait(service.service_is_ready, timeout=10.)
                 except TimeoutError as error:
-                    raise RuntimeError(f'{arm}: the probe-enabled controller is not available.') from error
+                    raise RuntimeError(f'{arm}: ROS did not discover {endpoint} within 10 seconds.') from error
                 finally:
                     client.destroy_client(service)
                 with approval(store, 'directional-probe/' + output.parent.name + '/' + component,
                               meta, preview) as ticket:
                     client.connect()
-                    client.wait_unpaused()
+                    wait_for_reviewed_resume(client, arms)
                     check_start(client, plan['start'], arms)
                     store.begin_component(ticket, component)
                     run_sequence(client, plan, problem, result, trace_rows, lambda: write(output, result))

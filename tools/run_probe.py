@@ -18,14 +18,15 @@ from stage_carton_drawing_continuation import capture_review_photo, write_displa
 PROGRAM = 'directional-probe-v1'
 TASK = 'directional_probe'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
-DEFAULTS = dict(max_travel_mm=30., speed_mm_s=5., force_threshold_n=4., repetitions=5)
+DEFAULTS = dict(max_travel_mm=30., speed_mm_s=5., force_threshold_n=4., repetitions=5,
+                precontact_advance_mm=0.)
 
 
 def validate_request(options, mode='plan'):
     if options is None:
         return dict(DEFAULTS)
     if not isinstance(options, dict) or options.keys() - DEFAULTS.keys():
-        raise ValueError('Choose probe travel, speed, force threshold and repetitions.')
+        raise ValueError('Choose probe travel, speed, force threshold, repetitions and precontact advance.')
     settings = dict(DEFAULTS, **options)
     for key in ('max_travel_mm', 'speed_mm_s', 'force_threshold_n'):
         value = settings[key]
@@ -33,6 +34,9 @@ def validate_request(options, mode='plan'):
             raise ValueError(f'{key} must be a finite positive number.')
     if type(settings['repetitions']) is not int or settings['repetitions'] < 1:
         raise ValueError('Repetitions must be a positive integer.')
+    advance = settings['precontact_advance_mm']
+    if type(advance) not in (int, float) or not math.isfinite(advance) or advance < 0.:
+        raise ValueError('Precontact advance must be a finite non-negative distance.')
     return settings
 
 

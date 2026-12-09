@@ -360,7 +360,7 @@ def _carton_clearance(planner, approach, first_contact, expects_contact):
     return check
 
 
-def _center_candidates(planner, travel):
+def _center_candidates(planner, travel, precontact_advance_m=0.):
     scene = planner.scene
     worker = planner.worker_chain.forward(scene.start)[:3, 3]
     toward_worker = scene.center[:3, :3].T @ (worker - scene.center[:3, 3])
@@ -375,10 +375,10 @@ def _center_candidates(planner, travel):
         world_normal = scene.center[:3, :3] @ outward
         centers = [pose[:3, :3] @ surface + pose[:3, 3] for pose in scene.stationary_poses]
         shift = [float((point - centers[0]) @ world_normal) for point in centers]
-        depth = min(.008, travel / 3.)
-        pre = centers[0] + world_normal * (travel - depth)
-        first_contact = travel - depth - max(shift) - MODEL_CONTACT_UNCERTAINTY_M
-        last_contact = travel - depth - min(shift) + MODEL_CONTACT_UNCERTAINTY_M
+        standoff = travel - min(.008, travel / 3.) - precontact_advance_m
+        pre = centers[0] + world_normal * standoff
+        first_contact = standoff - max(shift) - MODEL_CONTACT_UNCERTAINTY_M
+        last_contact = standoff - min(shift) + MODEL_CONTACT_UNCERTAINTY_M
         if first_contact > .003 and last_contact < travel:
             geometry.append((surface, world_normal, pre, first_contact, last_contact))
     for roll in nominal_roll_order():
@@ -390,15 +390,16 @@ def _motions(groups):
     return [dict(kind='motion', group=group) for group in groups]
 
 
-def _carton_standoff(planner, start, near, outward):
+def _carton_standoff(planner, start, near, outward, precontact_advance_m):
     # Clear the box before following branches with a large wrist rotation.
     # Check each leg at its actual interpolant and holder poses.
     for distance, rise in ((.15, .06), (.10, .06), (.20, .06), (.15, 0.)):
         try:
             clear = []
-            for state in (start, near):
+            # Keep the far pose fixed when the probe's near pose moves toward the carton.
+            for state, advance in ((start, 0.), (near, precontact_advance_m)):
                 target = planner.worker_chain.forward(state).copy()
-                target[:3, 3] += distance * outward + [0., 0., rise]
+                target[:3, 3] += (distance + advance) * outward + [0., 0., rise]
                 candidate = planner.worker_ik(target, state, local=False)
                 planner.check(candidate)
                 clear.append(candidate)
@@ -436,7 +437,8 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
         (0., 0., 0., np.pi, np.pi, 0.), (0., 0., 0., -np.pi, -np.pi, 0.),
     )]
     seen = set()
-    for surface, outward, pre, first, last, rotation in _center_candidates(planner, travel):
+    advance = settings['precontact_advance_m']
+    for surface, outward, pre, first, last, rotation in _center_candidates(planner, travel, advance):
         for seed in seeds:
             stage = 'contact prepoint IK'
             try:
@@ -456,7 +458,7 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
                 to_near = []
                 if not use_preposition:
                     if connector == 'standoff':
-                        to_near = _carton_standoff(planner, start, near, outward)
+                        to_near = _carton_standoff(planner, start, near, outward, advance)
                     else:
                         try:
                             to_near = planner.connect('approach_carton_center', start, HeldPath([start]),
@@ -493,16 +495,22 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
         next_connector = 'standoff' if connector == 'direct' else 'detour'
         return _plan_carton_sequence(planner, settings, connector=next_connector, rejections=rejections)
     reason = '; '.join(f'{count} × {reason}' for reason, count in rejections.most_common(10))
+    if not reason and advance:
+        reason = f'No facing wall center has a free approach and a contact interval with {advance * 1000:g} mm advance.'
     raise ValueError('No complete center-probe route through the facing wall candidates. ' +
                      (reason or 'The center ray did not intersect a solid facing wall.'))
 
 
 def plan_carton_probe(output, reference=DEFAULT_REFERENCE, *, bind_held_run=None, snapshot_file=None,
                       repeat_from=None, layout=None, speed_percent=100 / 3, max_travel_m=.03,
-                      speed_m_s=.005, force_threshold_n=4., repetitions=5):
+                      speed_m_s=.005, force_threshold_n=4., repetitions=5, precontact_advance_m=0.):
+    if (type(precontact_advance_m) not in (int, float) or not math.isfinite(precontact_advance_m)
+            or precontact_advance_m < 0.):
+        raise ValueError('Precontact advance must be a finite nonnegative number')
     settings = dict(max_travel_m=positive(max_travel_m, 'Maximum travel'),
                     speed_m_s=positive(speed_m_s, 'Probe speed'),
-                    force_threshold_n=positive(force_threshold_n, 'Force threshold'), repetitions=repetitions)
+                    force_threshold_n=positive(force_threshold_n, 'Force threshold'), repetitions=repetitions,
+                    precontact_advance_m=float(precontact_advance_m))
     if (max_travel_m > MAX_CARTON_TRAVEL_M or type(repetitions) is not int or repetitions < 1
             or not 0. < speed_percent <= 100 / 3):
         raise ValueError('The carton pilot needs a travel of at most 30 mm and the approved joint limit')
@@ -573,12 +581,14 @@ def main():
     parser.add_argument('--speed-mm-s', type=float, default=5.)
     parser.add_argument('--force-threshold-n', type=float, default=4.)
     parser.add_argument('--repetitions', type=int, default=5)
+    parser.add_argument('--precontact-advance-mm', type=float, default=0.,
+                        help='Move the checked preposition toward the same wall center (mm).')
     args = parser.parse_args()
     plan = plan_carton_probe(args.output, args.reference, bind_held_run=args.bind_held_run,
                              snapshot_file=args.snapshot_file, repeat_from=args.repeat_from, layout=args.layout,
                              speed_percent=args.speed_percent, max_travel_m=args.max_travel_mm / 1000,
                              speed_m_s=args.speed_mm_s / 1000, force_threshold_n=args.force_threshold_n,
-                             repetitions=args.repetitions)
+                             repetitions=args.repetitions, precontact_advance_m=args.precontact_advance_mm / 1000)
     print(f"Checked {len(plan['sequence'])} phases, "
           f"minimum neighbor gap {1000 * plan['proof']['minimum_neighbor_gap_m']:.2f} mm, "
           f"nominal duration {plan['duration_s']:.2f} s")

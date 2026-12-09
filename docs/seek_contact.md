@@ -17,6 +17,16 @@ Wiederholbarkeit werden im Bericht separat ausgewiesen. Die beiden Halter
 liefern einen unabhängigen, zeitlich über die Empfangszeit auf N100
 zugeordneten Kraftverlauf. Ihre Messung steuert die Fahrt nicht.
 
+Bei einem bestätigten Krafttreffer kann der positionsgeregelte Tastcontroller
+die Bahnzeit mit einer eigenen glatten Rampe anhalten. Die beiden Enden der
+Rampe haben jeweils Steigung und Krümmung null. Der Regler wählt die Dauer
+aus den Ableitungsgrenzen der freigegebenen Quintik und der vorhandenen
+Gelenkbeschleunigungsgrenze. Auf dem N100 beträgt diese Grenze derzeit
+0,2 rad/s². Die Tastbremse verwendet die geprüften Punkte derselben Bahn.
+Für gemeinsame Pause, Abbruch und Messausfall gilt die bisherige Rampe.
+Das gilt auch, wenn die Tastbahn oder der Regler die separate Rampe nicht
+unterstützt oder die berechnete Rampe länger als die bisherige wäre.
+
 `tools/plan_probe.py::probe_plan` erzeugt dieselbe ausführbare Planstruktur
 für einen einzelnen Tastauftrag. Der Aufrufer gibt Arm, physische Tastspitze
 in `tool0`, Richtung (`world` oder `tool`), Weg, Tempo und Schwelle an und
