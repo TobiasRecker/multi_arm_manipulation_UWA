@@ -7,8 +7,24 @@ import pytest
 from scipy.interpolate import BPoly
 
 from uwa_cell_motion.common import joint_names
-from uwa_cell_tasks import directional_probe as probe
+from uwa_cell_tasks import contact_drawing, directional_probe as probe
 from uwa_cell_tasks.timing import interpolation_peak
+
+
+def test_transport_spline_preserves_exact_rest_conditions(monkeypatch):
+    original = contact_drawing.sample_segment
+
+    def rounded_segment(segment, times, derivative):
+        sampled = original(segment, times, derivative).copy()
+        sampled[[0, -1]] = np.nextafter(sampled[[0, -1]], np.inf)
+        return sampled
+
+    monkeypatch.setattr(contact_drawing, 'sample_segment', rounded_segment)
+    rows = [[-.37, .63], [-.52, .78]]
+    _, values, _, _ = contact_drawing.controller_spline(rows, np.array([0., 1.]),
+                                                        (.1, .2, 2.), 'probe_transfer')
+    np.testing.assert_array_equal(values[[0, -1], 0], [rows[0], rows[-1]])
+    np.testing.assert_array_equal(values[[0, -1], 1:], np.zeros((2, 2, 2)))
 
 
 @pytest.fixture

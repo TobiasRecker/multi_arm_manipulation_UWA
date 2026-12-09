@@ -31,6 +31,9 @@ def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False):
     point_period = min(.04, .004 / law['smooth_bounds']['velocity_rad_s'])
     times = np.linspace(0,duration,max(3,int(np.ceil(duration/point_period))+1))
     values = np.stack([sample_segment(law,times,k) for k in (0,1,2)], axis=1)
+    # Preserve the exact rest conditions when spline evaluation rounds an endpoint.
+    values[[0, -1], 0] = np.asarray(rows)[[0, -1]]
+    values[[0, -1], 1:] = 0.
     # The controller uses exactly these quintics. Check its coefficients
     # conservatively in Bernstein form and sample its realized geometry.
     spline = BPoly.from_derivatives(times, values)

@@ -1,5 +1,11 @@
 # UWA-Zelle – Ziele, Anforderungen und Übergabe
 
+## Durchgehendes Antasten, 08.12.2026
+
+- `directional_probe` verwendet den pausierbaren N100-Trajektoriencontroller mit einem an die Ziel-UUID gebundenen Tastauftrag. Er erfasst den ersten frischen Krafttreffer, bremst entlang der Trajektorie und meldet die Bahnphase für den geprüften Rückzug. **Probe held carton** führt Freihub und fünf mittige Kontakte mit separat gemessener Halterreaktion durch. [Schnittstellen und Betrieb](docs/seek_contact.md)
+- Modellprüfung für die aktuelle Haltepose erreicht 52,73 mm Nachbararmabstand bei 4.934 Prüfungen. Der isolierte N100-Build `minimal.szncswkh` bestand alle neun Domain-67-Tests. Der Umschaltauftrag für den Treiber `left_rear`, das Neuladen der Program Library und die reale Motion Review der 4-N-Reihe stehen aus. [Nachweis](../../setup/tasks/directional-probe-20261208/current-hold-qualified/plan.json) · [Arbeitsprotokoll](../../work/fast-probe-20261208.md)
+- Der Pilot wurde anschließend für den neuen `left_rear`-Treiber geplant und als Motion Review `b87cb80f` freigegeben. Zwei Vorbereitungskorrekturen betreffen die exakten Ruhe-Endpunkte im Controller-Spline und den absoluten Xacro-Modellpfad im N100-Executor. 81 fokussierte Tests bestanden. Die erste Anfahrt brach bei aktiver Sollbahn und fehlender Reverse-Verbindung ab. Keine Tastphase und keine Kraftmessung. `ros.urp` für `left_rear` separat neu starten und Reverse-Verbindung prüfen. [Abbruchdiagnose](../../setup/tasks/uwa_program_library/95eb50774e8c4064bece1cbf6cdb3953/execution/abort-diagnosis.json)
+
 ## Objekt-Scan-Optimierung, k3=0-Refit & scan3d auf titanpc, 08.12.2026
 
 - **Schnelle Erfassung & Vierarm-Planung:** `ContinuousCaptureRig` (inkl. optionalem USB-OAK) und `CameraProcess` unterstützen jetzt `--continuous` / `--acquired`-Pipelining; `object_scan_perception.py` / `object_scan_library.py` / `object-scan.js` nutzen `WarmCameraSession`, OAK4 `standard`, parallele Worker und HD-Wrist-Capture (`VGA`-Fallback). `object_scan_plan.py` & `parallel_scan.py` fahren bis `0,10 rad/s` (`0,20 rad/s²`), generieren 2-Ring-Orbits und bieten 4 Presets unter `config/digitization/presets/`. `digitization_job.py` entkoppelt `capture()` (`allow_partial=True`) von `ingest()` (`require_stationarity=True`).

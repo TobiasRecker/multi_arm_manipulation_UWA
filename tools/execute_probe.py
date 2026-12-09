@@ -18,6 +18,7 @@ import numpy as np
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Vector3
 from unique_identifier_msgs.msg import UUID
+from xacro import XacroException
 
 from execute_return_home import approval, cancel_submitted_goals, check_start, follow_unloaded, wait_for_reviewed_resume
 from lightweight_hardware_model import lightweight_hardware_problem
@@ -381,11 +382,12 @@ def write(path, value):
 
 
 def run(args):
-    output = args.plan.parent / 'execution.json'
+    plan_path = args.plan.resolve()
+    output = plan_path.parent / 'execution.json'
     result = dict(success=False, dispatch_started=False, probes=[])
     trace_rows = []
     try:
-        raw = args.plan.read_bytes()
+        raw = plan_path.read_bytes()
         plan = json.loads(raw)
         try:
             from uwa_cell_protection.srv import PrepareProbe
@@ -447,7 +449,7 @@ def run(args):
             finally:
                 client.destroy_node()
         result['success'] = True
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, KeyboardInterrupt) as error:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, XacroException, KeyboardInterrupt) as error:
         result['error'] = str(error) or 'Probe interrupted.'
     finally:
         try:

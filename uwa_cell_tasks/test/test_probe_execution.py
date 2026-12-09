@@ -1,6 +1,7 @@
 """Exercise series reporting and the withdrawal order without devices."""
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -22,6 +23,23 @@ def test_probe_options_are_shared_between_demo_and_live():
                     {'repetitions': 1.5}, {'max_travel_mm': -1.}, {'arm': 'left_rear'}):
         with pytest.raises(ValueError):
             library.validate_request(invalid)
+
+
+def test_executor_resolves_relative_staged_plan_before_building_model(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    path = Path('staging/plan.json')
+    path.parent.mkdir()
+    path.write_text('{"executable": true}')
+    monkeypatch.setitem(sys.modules, 'uwa_cell_protection.srv', SimpleNamespace(PrepareProbe=object))
+
+    def model(directory, *args):
+        assert directory == tmp_path / 'staging/native-probe-model'
+        raise RuntimeError('model test finished')
+
+    monkeypatch.setattr(execution, 'lightweight_hardware_problem', model)
+    monkeypatch.setattr(execution, 'config', lambda _: None)
+    assert execution.run(SimpleNamespace(plan=path)) == 1
+    assert json.loads(path.with_name('execution.json').read_text())['error'] == 'model test finished'
 
 
 def test_worker_pose_and_independent_signed_holder_sum():
