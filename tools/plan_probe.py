@@ -20,6 +20,7 @@ from plan_carton_corners import (Approach, CornerPlanner, DEFAULT_REFERENCE, Hel
                                  nominal_roll_order, preview_model, write_artifact)
 import plan_carton_drawing_1to1 as drawing
 from return_home_model import model_identity
+from tactile_probing import MAX_APPROACH_SPEED_MM_S, SPEED_PRESETS_MM_S
 from uwa_cell_motion.carton_paths import solve_near
 from uwa_cell_motion.smooth_paths import curve_bounds, plan_segment, sample_segment
 from uwa_cell_tasks.directional_probe import (
@@ -232,6 +233,9 @@ def probe_plan(problem, start, *, output, arm, tool_profile, direction_xyz, dire
     The scene-specific clearance callback proves each returned joint box and
     limits any permitted touch to the supplied contact geometry.
     """
+    speed_m_s = positive(speed_m_s, 'Probe speed')
+    if executable and speed_m_s > MAX_APPROACH_SPEED_MM_S / 1000:
+        raise ValueError(f'Approach speed must be at most {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
     out = Path(output).resolve()
     out.mkdir(parents=True, exist_ok=False)
     tool_profile = dict(tool_profile, tool0_point_m=vector(tool_profile['tool0_point_m'], 3).tolist())
@@ -503,7 +507,8 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
 
 def plan_carton_probe(output, reference=DEFAULT_REFERENCE, *, bind_held_run=None, snapshot_file=None,
                       repeat_from=None, layout=None, speed_percent=100 / 3, max_travel_m=.03,
-                      speed_m_s=.005, force_threshold_n=4., repetitions=5, precontact_advance_m=0.):
+                      speed_m_s=SPEED_PRESETS_MM_S['normal'] / 1000, force_threshold_n=4., repetitions=5,
+                      precontact_advance_m=0.):
     if (type(precontact_advance_m) not in (int, float) or not math.isfinite(precontact_advance_m)
             or precontact_advance_m < 0.):
         raise ValueError('Precontact advance must be a finite nonnegative number')
@@ -511,6 +516,8 @@ def plan_carton_probe(output, reference=DEFAULT_REFERENCE, *, bind_held_run=None
                     speed_m_s=positive(speed_m_s, 'Probe speed'),
                     force_threshold_n=positive(force_threshold_n, 'Force threshold'), repetitions=repetitions,
                     precontact_advance_m=float(precontact_advance_m))
+    if settings['speed_m_s'] > MAX_APPROACH_SPEED_MM_S / 1000:
+        raise ValueError(f'Approach speed must be at most {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
     if (max_travel_m > MAX_CARTON_TRAVEL_M or type(repetitions) is not int or repetitions < 1
             or not 0. < speed_percent <= 100 / 3):
         raise ValueError('The carton pilot needs a travel of at most 30 mm and the approved joint limit')
@@ -578,7 +585,8 @@ def main():
     parser.add_argument('--layout', type=Path)
     parser.add_argument('--speed-percent', type=float, default=100 / 3)
     parser.add_argument('--max-travel-mm', type=float, default=30.)
-    parser.add_argument('--speed-mm-s', type=float, default=5.)
+    parser.add_argument('--speed-mm-s', type=float, default=SPEED_PRESETS_MM_S['normal'],
+                        help=f'Approach speed for the carton, up to {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
     parser.add_argument('--force-threshold-n', type=float, default=4.)
     parser.add_argument('--repetitions', type=int, default=5)
     parser.add_argument('--precontact-advance-mm', type=float, default=0.,

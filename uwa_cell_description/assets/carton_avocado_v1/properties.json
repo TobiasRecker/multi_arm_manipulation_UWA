@@ -20,6 +20,26 @@
     "assessment": "operator_assessment",
     "assessed_on": "2026-12-04"
   },
+  "tactile_probing": {
+    "target": {
+      "suitability": "suitable",
+      "assessment": "measured",
+      "conditions": "After acquisition by both right arms, the carton was held upright and probed normal to the center of one side wall with closed, bare Robotiq fingers. The force response includes wall and hold compliance. Repeatability applies to this setup.",
+      "qualification": {
+        "counterpart_asset_id": "robotiq_2f85_v1",
+        "command_speed_mm_s": 25.2,
+        "measured_speed_mm_s": [22.8148, 23.6396],
+        "measured_peak_force_n": [27.80465, 28.15427],
+        "trigger_force_n": 4.0,
+        "contact_count": 5,
+        "contacts_confirmed": 5,
+        "free_strokes": 1,
+        "false_triggers": 0,
+        "test_peak_limit_n": 50.0,
+        "run_id": "e8856695e0064820bed5c26837128b09"
+      }
+    }
+  },
   "return_to_home": {
     "model_signature": "3f1960812ef0fff7a62ca57ea4c8b948d2241a672b7944250a92766745bcdffd",
     "arms": ["right_front", "right_rear"],

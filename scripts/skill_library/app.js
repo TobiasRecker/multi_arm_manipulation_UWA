@@ -702,6 +702,7 @@ function actions(program) {
     const fields = element("fieldset", "home-object");
     fields.id = "probe-options";
     fields.append(element("legend", "", "Probe settings"));
+    const speedPolicy = program.program_speed ?? {};
     for (const [name, caption] of [
       ["max_travel_mm", "Maximum travel (mm)"], ["speed_mm_s", "Approach speed (mm/s)"],
       ["force_threshold_n", "Trigger force (N)"], ["repetitions", "Centre contacts"],
@@ -713,6 +714,27 @@ function actions(program) {
       input.min = name === "repetitions" ? "1" : "0";
       input.required = true;
       input.value = program.defaults[name];
+      if (name === "speed_mm_s") {
+        if (Number.isFinite(speedPolicy.max_mm_s)) input.max = speedPolicy.max_mm_s;
+        const presets = Object.entries(speedPolicy.presets_mm_s ?? {});
+        if (presets.length) {
+          const speedPreset = homeSelect("probe-speed-preset", "Speed preset", [
+            ...presets.map(([key, speed]) => [key, `${key[0].toUpperCase()}${key.slice(1)} (${speed} mm/s)`]),
+            ["custom", "Custom"],
+          ]);
+          const select = speedPreset.querySelector("select");
+          const selectCurrentSpeed = () => {
+            select.value = presets.find(([, speed]) => speed === input.valueAsNumber)?.[0] ?? "custom";
+          };
+          selectCurrentSpeed();
+          input.addEventListener("input", selectCurrentSpeed);
+          select.addEventListener("change", () => {
+            if (select.value === "custom") input.focus();
+            else input.value = speedPolicy.presets_mm_s[select.value];
+          });
+          fields.append(speedPreset);
+        }
+      }
       fields.append(label);
     }
     section.append(fields);
@@ -1560,6 +1582,8 @@ async function start(program, mode, cornerOptions) {
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
     if (program.kind === "directional_probe") {
       const fields = [...document.querySelectorAll("#probe-options input")];
+      const speed = fields.find(input => input.name === "speed_mm_s");
+      if (speed?.validity.rangeOverflow) throw new Error(`Choose an approach speed at or below ${speed.max} mm/s.`);
       if (fields.some(input => !input.checkValidity() || input.valueAsNumber <= 0)) {
         throw new Error("Enter positive probe settings and a whole number of contacts.");
       }

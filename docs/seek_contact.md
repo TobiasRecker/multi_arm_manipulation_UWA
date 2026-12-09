@@ -4,10 +4,16 @@
 
 **Probe held carton** in der Program Library plant einen Freihub und fünf
 Kontakte in der Mitte der zugewandten Kartonwand. Vorgabe sind 4 N Auslösung,
-5 mm/s TCP-Sollvorschub und höchstens 30 mm Suchweg. Links hinten tastet mit
+17,5 mm/s TCP-Sollvorschub und höchstens 30 mm Suchweg. Links hinten tastet mit
 dem nominalen geschlossenen Greifer. Die beiden rechten Arme halten den
 Karton. Die Motion Review zeigt die Anfahrten, Tastwege und Rückzüge der
 gesamten Reihe. Der Offline-Demo verwendet den archivierten Griff.
+
+Die Vorgaben für den Sollvorschub sind **Slow** bei 10 mm/s, **Normal** bei
+17,5 mm/s und **Fast** bei 25 mm/s. 25 mm/s sind die vorläufige Obergrenze für
+neue Läufe. Eine Erhöhung kann nach weiteren Tests bewertet werden. Die
+passenden Grenzwerte beider Kontaktflächen stehen in der
+[Asset Library](object_scan_library.md#taktile-lokalisierung).
 
 Der N100-Controller tariert an jedem freien Vorpunkt. Er prüft die axiale
 Kraftänderung mit dem Gerätezeitstempel aus demselben RTDE-Paket. Bei einem

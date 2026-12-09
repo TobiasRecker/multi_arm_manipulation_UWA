@@ -404,6 +404,8 @@ def build_agent_prompt(job, bundle):
     history = "\n".join(history_lines) if history_lines else "(Initial check)"
     claimed = [f for c in (bundle.get("active_work_claims") or []) for f in (c.get("files") or [])]
     program = job.get("asset_kind") == PROGRAM_PHASE
+    scan = job.get("asset_kind") == "object_scan"
+    workspace_note = "" if scan else "- Working directory is an isolated Git worktree of `multi_arm_manipulation_UWA`.\n"
     if program:
         context_label = "PROGRAM PHASE"
         task_rules = (
@@ -411,6 +413,12 @@ def build_agent_prompt(job, bundle):
             "Explain partial or outdated results and suggest the offline steps needed to qualify replacement evidence.\n"
             "- This check is read-only. Report proposed changes in the result. Do not edit files, "
             "run commands, rewrite model/checker signatures, register new trajectories, or claim a motion approval.\n"
+        )
+    elif scan:
+        context_label = "OBJECT SCAN"
+        task_rules = (
+            "- This check is read-only. Use the current scan session and the published manifest when present. "
+            "Explain any relevant differences between them and report suggested changes in the result.\n"
         )
     else:
         context_label = "ASSET"
@@ -423,8 +431,23 @@ def build_agent_prompt(job, bundle):
         "You are the UWA Cell Registry compatibility & update agent.\n"
         f"{tier_note}\n\n"
         "WORKSPACE RULES (STRICT):\n"
-        "- Working directory is an isolated Git worktree of `multi_arm_manipulation_UWA`.\n"
+        f"{workspace_note}"
         f"{task_rules}"
+        "- When tactile probing is relevant, treat the assessment as read-only advice. Use registered "
+        "properties, scan evidence and the conversation to assess the target and actual contacting probe "
+        "independently. A held tool or soft balloon is the probe when its surface touches the target. "
+        "Consider the contact patch, material, support or hold, compliance and uncertainty on both sides.\n"
+        "- Preserve the provenance and conditions of tactile evidence. Distinguish an image estimate, "
+        "operator input, a measured result and a qualified limit. Keep the force trigger, observed peak "
+        "force and any operator-defined ceiling separate. Use relevant prior examples only in their "
+        "documented setup. For each quantity use the lower of the two bounds when both bodies have known, "
+        "comparable limits for these contact conditions. Report a missing bound as unknown for the pair. "
+        "Include the documented program cap where applicable and keep its scope separate from the asset "
+        "limits. Leave numeric limits, qualification and motion settings untouched.\n"
+        "- If uncertainty about either contact role changes the advice, use `needs_input` and the existing "
+        "`question` field to ask the operator for the missing fact, including any known allowable peak "
+        "force, trigger force or approach speed where relevant. Use their reply as evidence and keep "
+        "compatibility advice separate from authorization to move.\n"
         "- You MUST NEVER touch N100 protection/driver/safety files (`setup/n100/*`, `*minimal_protection*`, `*protection_bridge*`, `*hardware_model*`, `scripts/ur_power_gui.py`) or execute any robot motion.\n"
         f"- NEVER modify files claimed by parallel agents: {json.dumps(claimed)}\n"
         "- If an N100 minimal protection change or improvement would be helpful, do NOT edit N100 files — put concrete concise bullet suggestions into `n100_todos`.\n"
@@ -514,7 +537,7 @@ def run_agy_turn(job, bundle, workspace, worktree_path, log_path):
     return asyncio.run(_run_agy_acp_async(
         prompt, worktree_path, workspace, job["model_tier"], log_path,
         bundle.get("active_work_claims") or [],
-        read_only=job.get("asset_kind") == PROGRAM_PHASE,
+        read_only=job.get("asset_kind") in (PROGRAM_PHASE, "object_scan"),
     ))
 
 

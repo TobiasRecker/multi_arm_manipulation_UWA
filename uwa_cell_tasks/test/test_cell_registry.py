@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from cell_registry import CellRegistry, active_work_claims, read_n100_todos
 from cell_registry_geometry import collision_fingerprint
+import cell_registry_agent
 from cell_registry_agent import CellRegistryAgentManager
 from carton_trajectory_catalog import TrajectoryCatalog, source_file
 
@@ -213,6 +214,46 @@ def test_carton_scaling_compatibility_requires_checked_asset_and_profile(tmp_pat
 
     (repo / relative_asset / "carton.stl").write_text("changed")
     assert status() == "incompatible"
+
+
+def test_tactile_context_keeps_registered_and_published_evidence(tmp_path, monkeypatch):
+    repo = _init_sample_repo(tmp_path)
+    runs = tmp_path / "runs"
+    registry = CellRegistry(tmp_path / "cell-reg", runs, repo=repo, workspace=tmp_path)
+    profile = dict(target=dict(suitability="limited", assessment="operator", conditions="Supported side wall."))
+    props = dict(asset_id="box_ok_v1", tactile_probing=profile)
+    (repo / "uwa_cell_description/assets/box_ok_v1/properties.json").write_text(json.dumps(props))
+    bundle = registry.build_context_bundle("box_ok_v1")
+    assert bundle["asset_details"]["properties.json"] == props
+
+    scan_id = "a" * 32
+    scan = runs / "object-scans" / scan_id
+    current = scan / "published" / "current" / "scan-manifest.json"
+    stale = scan / "published" / "previous" / "scan-manifest.json"
+    artifacts = {}
+    for path in (stale, current):
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"generation": path.parent.name}))
+        artifacts[f"asset/{path.parent.name}/scan-manifest.json"] = path.relative_to(scan).as_posix()
+    scan_asset = dict(manipulation_approved=False, properties=props, files=[
+        dict(url=f"/api/scans/{scan_id}/files/asset/current/scan-manifest.json")])
+    session = dict(id=scan_id, asset=scan_asset, tactile_probing=profile, artifacts=artifacts)
+    (scan / "session.json").write_text(json.dumps(session))
+    bundle = registry.build_context_bundle(f"scan:{scan_id}")
+    assert bundle["asset_details"]["session"] == session
+    assert bundle["asset_details"]["scan-manifest.json"] == {"generation": "current"}
+
+    async def review(prompt, *args, read_only):
+        assert read_only is True
+        assert "actual contacting probe" in prompt
+        assert "It rests on the table." in prompt
+        return {"status": "completed"}
+
+    monkeypatch.setattr(cell_registry_agent, "_run_agy_acp_async", review)
+    job = dict(asset_kind="object_scan", model_tier="fast",
+               messages=[dict(role="user", text="It rests on the table.")])
+    assert cell_registry_agent.run_agy_turn(job, bundle, tmp_path, None, tmp_path / "agent.log") == {
+        "status": "completed"}
 
 
 def test_agent_escalation_chat_worktree_apply_and_revert(tmp_path):
@@ -469,6 +510,23 @@ def test_http_cell_registry_endpoints_and_origin_guard(tmp_path, monkeypatch):
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             headers = {"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+
+            conn.request("GET", "/api/assets/tactile-probing?target=carton_avocado_v1&probe=robotiq_2f85_v1",
+                         headers=headers)
+            tactile = conn.getresponse()
+            pairing = json.loads(tactile.read())
+            assert tactile.status == 200 and pairing["matching_qualifications"] == ["target", "probe"]
+            assert pairing["program_speed"]["max_mm_s"] == 25
+
+            conn.request("GET", "/api/assets/robotiq_2f85_v1/files/properties.json", headers=headers)
+            properties = conn.getresponse()
+            assert properties.status == 200
+            assert json.loads(properties.read())["tactile_probing"]["probe"]["assessment"] == "measured"
+
+            conn.request("GET", "/api/assets/tactile-probing?target=carton_avocado_v1", headers=headers)
+            invalid_tactile = conn.getresponse()
+            assert invalid_tactile.status == 400
+            invalid_tactile.read()
 
             conn.request("GET", "/cell-registry.js", headers={"Host": f"127.0.0.1:{port}"})
             js_resp = conn.getresponse()

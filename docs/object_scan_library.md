@@ -24,6 +24,39 @@ Admittanz vor, damit sie relative Positionsfehler durch Nachgeben
 ausgleichen können. Das Profil ist bereits mit dem zugehörigen Scan
 verknüpft. Ein Modell-Entwurf kann separat aus dem Scan veröffentlicht werden.
 
+## Taktile Lokalisierung
+
+**Tactile probing** erfasst für jedes Asset die Eignung als Tastziel
+(**Object being probed**) und als Tastwerkzeug (**Object used as a probe**).
+Für jede Rolle können Kontaktfläche, Abstützung,
+Nachgiebigkeit und Empfindlichkeit in den Bedingungen stehen. Zusätzlich
+lassen sich der maximale Zustellvorschub, die zulässige axiale Spitzenkraft
+und eine maximale Auslöseschwelle für den beschriebenen Aufbau hinterlegen.
+Die Auslöseschwelle löst die Bremsung aus. Die Kraft kann während der Bremsung
+weiter ansteigen.
+
+**Analyze with Gemini** kann beide Rollen qualitativ einschätzen und bei
+offenem Materialverhalten oder fehlenden Prozessgrenzen Rückfragen vorschlagen.
+Zahlenwerte können Bediener im selben Abschnitt eintragen. Eine neue Analyse
+bewahrt bereits bestätigte Rollen. **Save asset draft** oder **Update asset
+draft** übernimmt die Eigenschaften in die Asset-Karte und das Scanmanifest.
+
+Bei der Auswahl zählen die beiden Körper, deren Flächen sich tatsächlich
+berühren. Tastet ein gehaltener Ballon, gilt seine Rolle als Tastwerkzeug.
+Der Agent kann die Daten mit
+`GET /api/assets/tactile-probing?target=<Ziel-ID>&probe=<Werkzeug-ID>` abfragen.
+`shared_limits` enthält je Größe die kleinere der beiden hinterlegten Grenzen,
+wenn beide Rollen einen Wert angeben. `missing_limits` benennt offene Angaben.
+Kontaktbedingungen und die bekannte Paarung eines Messlaufs bestimmen dessen
+Übertragbarkeit. Die aktuelle Programmobergrenze liegt bei 25 mm/s. Für einen
+Aufbau mit einer niedrigeren passenden Asset-Grenze gilt das niedrigere Tempo.
+
+Der offene Avocado-Karton und die geschlossenen Robotiq-Fingerspitzen sind als
+konkrete Paarung erfasst. Der Versuch an der mittigen, aufrecht gehaltenen
+Kartonwand ergab fünf bestätigte Kontakte bei 4 N Auslöseschwelle und maximal
+28,15 N gemessener axialer Spitze. Die 50 N waren die Obergrenze dieses Versuchs.
+[Messbericht](../../../setup/tasks/uwa_program_library/e8856695e0064820bed5c26837128b09/execution/result.json)
+
 ## Holzbalken aufnehmen
 
 1. Lege den Balken auf den Tisch und beschreibe seine Lage und ein eindeutiges

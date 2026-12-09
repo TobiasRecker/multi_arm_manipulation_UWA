@@ -13,6 +13,7 @@ from threading import Thread
 from uuid import uuid4
 
 from carton_asset import catalog_entry
+from tactile_probing import contact_pair, validate_tactile_probing
 from tool_operations_catalog import catalog_entries as tool_catalog_entries
 
 
@@ -109,6 +110,11 @@ def candidate_dimensions(data):
     return None, None
 
 
+def tactile_properties(data):
+    probing = data.get('tactile_probing')
+    return {'properties': {'tactile_probing': probing}} if probing else {}
+
+
 def lease(stack, path, message):
     handle = stack.enter_context(path.open('a'))
     try:
@@ -140,7 +146,8 @@ class Scans:
         return self.perception
 
     def create(self, payload):
-        fields(payload, ('name', 'description', 'camera_ids', 'robot_count'), ('shape', 'dimensions_mm'))
+        fields(payload, ('name', 'description', 'camera_ids', 'robot_count'),
+               ('shape', 'dimensions_mm', 'tactile_probing'))
         robot_count = payload['robot_count']
         if robot_count is not None and (type(robot_count) is not int or robot_count not in range(1, 5)):
             raise ValueError('Choose one to four robots, or ask Gemini.')
@@ -157,7 +164,8 @@ class Scans:
                     camera_ids=camera_selection(payload['camera_ids']), robot_count=robot_count,
                     shape=shape, dimensions_mm=size, status='ready', created_at=created, updated_at=created,
                     captures=[], analysis=None, proposal=None, approval=None, coverage=None, textures=[],
-                    asset=None, error=None)
+                    asset=None, error=None,
+                    tactile_probing=validate_tactile_probing(payload.get('tactile_probing', {})))
         directory = self.directory / identifier
         directory.mkdir(parents=True, mode=0o700)
         write(directory / 'session.json', data)
@@ -224,6 +232,13 @@ class Scans:
                 *handling_profiles,
                 *sorted(published.values(), key=lambda asset: asset['updated_at'], reverse=True)]
 
+    def tactile_pair(self, target_id, probe_id):
+        assets = {asset['id']: asset for asset in self.assets()}
+        for asset_id in (target_id, probe_id):
+            if asset_id not in assets:
+                raise FileNotFoundError(f'Asset {asset_id} was not found.')
+        return contact_pair(assets[target_id], assets[probe_id])
+
     @staticmethod
     def presentation(data):
         visible = {key: value for key, value in data.items() if key != 'artifacts'}
@@ -249,6 +264,7 @@ class Scans:
         handlers = dict(capture=self._capture, analyze=self._analyze, assess=self._assess, approve=self._approve,
                         texture=self._texture, dimensions=self._dimensions, publish=self._publish,
                         camera_session=self._camera_session, reconstruct=self._reconstruct)
+        handlers['tactile-probing'] = self._tactile_probing
         if action not in handlers:
             raise FileNotFoundError('Scan action not found.')
         directory = self._directory(identifier)
@@ -399,6 +415,7 @@ class Scans:
                     preview=result['asset_updates'].get('preview') or (photos[0].get('preview') if photos else None),
                     coverage=data.get('coverage'), model=model, files=files,
                     photo_count=len(photos), manipulation_approved=False,
+                    **tactile_properties(data),
                 )
                 updates['asset'] = asset
             return updates
@@ -446,6 +463,12 @@ class Scans:
             proposal['revision'] = revision(dict(proposal=proposal, analysis=result, answer=answer))
             metric = next((geometry for geometry in result['geometry'] if geometry.get('obb')), None)
             updates = dict(analysis=result, answer=answer, proposal=proposal, approval=None)
+            if 'tactile_probing' in result:
+                profile = dict(data.get('tactile_probing', {}))
+                for role, estimate in validate_tactile_probing(result['tactile_probing'], estimated=True).items():
+                    if profile.get(role, {}).get('assessment') not in ('operator', 'measured'):
+                        profile[role] = estimate
+                updates['tactile_probing'] = profile
             if metric:
                 updates['metric_geometry'] = {**metric, 'source_capture_id': proposal['source_capture_id']}
             return updates
@@ -479,6 +502,10 @@ class Scans:
         if data['shape'] != 'box':
             raise ValueError('Box dimensions apply to box-shaped objects.')
         data['dimensions_mm'] = dimensions(payload['dimensions_mm'])
+
+    def _tactile_probing(self, directory, data, payload, stack):
+        fields(payload, ('tactile_probing',))
+        data['tactile_probing'] = validate_tactile_probing(payload['tactile_probing'])
 
     def _texture(self, directory, data, payload, stack):
         fields(payload, ('face', 'capture_id', 'camera', 'corners'))
@@ -556,7 +583,7 @@ class Scans:
         asset = dict(id=data['id'], name=data['name'], description=data['description'], status='draft',
                      created_at=previous['created_at'] if previous else published, updated_at=published,
                      preview=photos[0].get('preview'), coverage=data['coverage'], model=model, files=files,
-                     photo_count=len(photos), manipulation_approved=False)
+                     photo_count=len(photos), manipulation_approved=False, **tactile_properties(data))
         provenance = dict(asset=asset, scan_id=data['id'], robot_count=data['robot_count'],
                           capture_sets=[dict(id=group['id'], label=group['label'], notes=group.get('notes'), at=group['at'],
                                              files=[{key: photo[key] for key in ('camera', 'image_sha256', 'width',

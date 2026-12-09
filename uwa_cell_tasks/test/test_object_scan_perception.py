@@ -90,6 +90,28 @@ def test_gemini_proposals_reject_camera_or_point_outside_image_review(tmp_path):
                          answer='Use two robots', reviewer=reviewer)
 
 
+def test_gemini_tactile_estimates_preserve_two_roles_without_measured_claims(tmp_path):
+    profile = dict(
+        target=dict(suitability='limited', assessment='estimated',
+                    conditions='Supported wall with uncertain backing.'),
+        probe=dict(suitability='unknown', assessment='unknown'),
+    )
+    proposal = dict(observations=[dict(camera='oak4', status='uncertain', box_2d=None,
+                                     axis_2d=None, grasp_points=[], reason='Indistinct surface')],
+                    questions=['What supports the contact surface?'], approach='Inspect the wall.',
+                    presentation_views=[], tactile_probing=profile)
+    photo = dict(camera='oak4', image='present')
+    result = scan.investigate('Soft balloon', [photo], tmp_path,
+                              reviewer=lambda *_: proposal)
+    assert result['tactile_probing'] == profile
+    assert result['questions'] == proposal['questions']
+    assert result['motion_authorized'] is False
+    for extra in (dict(limits={'trigger_force_n': 4}), dict(assessment='measured')):
+        invalid = dict(proposal, tactile_probing=dict(profile, target=dict(profile['target'], **extra)))
+        with pytest.raises(ValueError, match='tactile probing'):
+            scan.check_investigation(invalid, ['oak4'])
+
+
 def test_cuboid_coverage_adds_missing_faces_and_rejects_unrelated_photo(tmp_path):
     record = dict(label='Same label', captures=[dict(camera='oak4', image='present', image_sha256='photo')])
     def report(view):

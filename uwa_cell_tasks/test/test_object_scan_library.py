@@ -15,9 +15,12 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools'))
 from object_scan_library import BEAM_HANDLING, Scans, lease, read, write
 import object_scan_perception as perception
+from tactile_probing import contact_pair, validate_tactile_probing
 
 
 class TestImages:
+    tactile_probing = None
+
     def capture(self, cameras, output, *, workspace, rgbd):
         output.mkdir(parents=True)
         result = []
@@ -35,10 +38,13 @@ class TestImages:
     def investigate(self, description, images, output, **kwargs):
         def review(prompt, photos, output, workspace):
             assert photos[0][1]['preview_sha256'] == photos[0][1]['image_sha256']
-            return dict(approach=kwargs['answer'] or 'Use the top view.', presentation_views=['Both ends'],
-                        questions=['How heavy is the beam?'], observations=[
+            result = dict(approach=kwargs['answer'] or 'Use the top view.', presentation_views=['Both ends'],
+                          questions=['How heavy is the beam?'], observations=[
                             dict(camera=camera, status='found', box_2d=[100, 100, 900, 900], axis_2d=None,
                                  grasp_points=[], reason='Synthetic test image') for camera, _ in photos])
+            if self.tactile_probing is not None:
+                result['tactile_probing'] = self.tactile_probing
+            return result
 
         return perception.investigate(description, images, output, **kwargs, reviewer=review)
 
@@ -188,6 +194,85 @@ def test_beam_handling_profile_survives_asset_publication(tmp_path):
     assert len(assets) == 1 and assets[0]['status'] == 'draft'
     assert assets[0]['properties'] == profile['properties']
     assert assets[0]['manipulation_approved'] is False
+
+
+def test_tactile_probing_survives_agent_analysis_and_asset_publication(tmp_path):
+    provider = TestImages()
+    estimate = dict(suitability='limited', assessment='estimated', conditions='Possible yielding at the tip.')
+    provider.tactile_probing = dict(target=estimate, probe=estimate)
+    scans = Scans(tmp_path / 'object-scans', tmp_path, perception=provider)
+    scan = scans.create(dict(name='Sample', description='Synthetic test piece', camera_ids=['oak4'], robot_count=1))
+    identifier = scan['id']
+    path = scans.directory / identifier / 'session.json'
+    legacy = read(path)
+    del legacy['tactile_probing']
+    write(path, legacy)
+    scans.action(identifier, 'capture', dict(label='Overview'))
+    assert wait(scans, identifier)['status'] == 'ready'
+    scans.action(identifier, 'analyze', {})
+    scan = wait(scans, identifier)
+    assert scan['tactile_probing'] == provider.tactile_probing
+    scans.action(identifier, 'approve', dict(revision=scan['proposal']['revision']))
+
+    operator = dict(suitability='suitable', assessment='operator', conditions='Supported test piece, broad face.',
+                    limits=dict(approach_speed_mm_s=8, peak_force_n=12, trigger_force_n=3))
+    profile = dict(target=operator, probe=estimate)
+    asynchronous, scan = scans.action(identifier, 'tactile-probing', dict(tactile_probing=profile))
+    assert not asynchronous and scan['approval']
+    scans.action(identifier, 'analyze', dict(answer='The contact would be on the broad face.'))
+    assert wait(scans, identifier)['tactile_probing'] == profile
+
+    scans.action(identifier, 'publish', {})
+    asset = wait(scans, identifier)['asset']
+    assert asset['properties']['tactile_probing'] == profile
+    manifest = next(file for file in asset['files'] if file['label'] == 'Scan manifest')
+    path, _ = scans.artifact(identifier, manifest['url'].partition('/files/')[2])
+    assert read(path)['asset']['properties']['tactile_probing'] == profile
+    scans.action(identifier, 'tactile-probing', dict(tactile_probing={}))
+    assert scans.get(identifier)['asset']['properties']['tactile_probing'] == profile
+    scans.action(identifier, 'publish', {})
+    assert 'properties' not in wait(scans, identifier)['asset']
+
+
+def test_tactile_pair_combines_the_contacting_roles_and_keeps_evidence_scoped(tmp_path):
+    scans = Scans(tmp_path / 'object-scans', tmp_path)
+    pair = scans.tactile_pair('carton_avocado_v1', 'robotiq_2f85_v1')
+    assert pair['suitability'] == 'suitable'
+    assert pair['matching_qualifications'] == ['target', 'probe']
+    assert pair['shared_limits'] == {}
+    for role in pair['roles'].values():
+        result = role['qualification']
+        assert result['command_speed_mm_s'] == 25.2 and result['trigger_force_n'] == 4
+        assert result['measured_peak_force_n'][1] == pytest.approx(28.154, abs=0.01)
+        assert result['test_peak_limit_n'] == 50 and result['contacts_confirmed'] == 5
+
+    pair = scans.tactile_pair('carton_avocado_v1', 'pen_grasp_v1')
+    assert pair['suitability'] == 'unknown' and pair['matching_qualifications'] == []
+    assert pair['roles']['probe']['assessment'] == 'unknown'
+
+    def asset(identifier, role, limits):
+        record = dict(suitability='limited', assessment='operator', conditions='Same test fixture.', limits=limits)
+        return dict(id=identifier, properties=dict(tactile_probing=validate_tactile_probing({role: record})))
+
+    target = asset('target', 'target', dict(approach_speed_mm_s=5, peak_force_n=8))
+    probe = asset('probe', 'probe', dict(approach_speed_mm_s=8, peak_force_n=2, trigger_force_n=1))
+    pair = contact_pair(target, probe)
+    assert pair['shared_limits'] == dict(approach_speed_mm_s=5, peak_force_n=2)
+    assert pair['missing_limits'] == ['trigger_force_n']
+
+
+def test_tactile_limits_require_contact_conditions_and_supported_values():
+    basic = dict(suitability='limited', assessment='operator')
+    with pytest.raises(ValueError, match='contact conditions'):
+        validate_tactile_probing(dict(target=dict(basic, limits=dict(peak_force_n=5))))
+    for peak in (True, 0, float('inf'), float('nan')):
+        with pytest.raises(ValueError, match='positive finite'):
+            validate_tactile_probing(dict(target=dict(basic, conditions='On a support.', limits=dict(peak_force_n=peak))))
+    with pytest.raises(ValueError, match='maximum trigger force'):
+        validate_tactile_probing(dict(target=dict(basic, conditions='On a support.',
+                                                  limits=dict(peak_force_n=5, trigger_force_n=6))))
+    with pytest.raises(ValueError, match='Invalid tactile probing fields'):
+        validate_tactile_probing(dict(target=dict(basic, limits=dict(peak_force_n=5))), estimated=True)
 
 
 def test_running_work_prevents_mutation_and_orphan_is_recoverable(tmp_path):

@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 import re
 
+from tactile_probing import validate_tactile_probing
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_ROOT = Path('uwa_cell_description/assets')
@@ -64,14 +66,41 @@ def _profile(root, asset_id):
     return profile, sources, revision
 
 
+def _properties_url(asset_id):
+    return f'/api/assets/{asset_id}/files/properties.json'
+
+
+def registered_properties_files():
+    files = {}
+    for profile in (ROOT / ASSET_ROOT).glob('*/operations.json'):
+        asset_id = _require_id(profile.parent.name)
+        path = profile.with_name('properties.json')
+        if path.is_file() and path.resolve().is_relative_to(ROOT):
+            files[_properties_url(asset_id)] = (path, 'application/json')
+    return files
+
+
+def _properties(path, asset_id):
+    data = json.loads(path.read_bytes())
+    if not isinstance(data, dict) or data.get('schema') != 1 or data.get('asset_id') != asset_id:
+        raise ValueError(f'Invalid properties for registered tool {asset_id}.')
+    return {'tactile_probing': validate_tactile_probing(data['tactile_probing'])} if 'tactile_probing' in data else {}
+
+
 def catalog_entries():
     entries = []
+    registered_files = registered_properties_files()
     for path in sorted((ROOT / ASSET_ROOT).glob('*/operations.json')):
-        profile, sources, revision = _profile(ROOT, path.parent.name)
+        asset_id = path.parent.name
+        profile, sources, revision = _profile(ROOT, asset_id)
+        url = _properties_url(asset_id)
+        properties_file = registered_files.get(url)
+        properties = _properties(properties_file[0], asset_id) if properties_file else {}
+        files = [dict(label='Asset properties (JSON)', url=url)] if properties_file else []
         entries.append(dict(
-            id=profile['asset_id'], name=profile['name'], kind='tool', status='registered',
+            id=asset_id, name=profile['name'], kind='tool', status='registered',
             description=profile['description'], geometry_note=profile['geometry_note'],
-            revision=revision, sources=sources, properties={}, files=[],
+            revision=revision, sources=sources, properties=properties, files=files,
             operation_profiles=[dict(id=name, **operation) for name, operation in profile['operations'].items()],
         ))
     return entries

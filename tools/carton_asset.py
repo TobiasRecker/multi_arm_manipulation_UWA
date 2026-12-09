@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from tactile_probing import validate_tactile_probing
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_ID = "carton_avocado_v1"
@@ -22,6 +24,8 @@ def load_properties(raw):
     if (not isinstance(properties, dict) or properties.get("schema") != 1
             or properties.get("asset_id") != ASSET_ID):
         raise ValueError("Invalid Avocado carton asset properties.")
+    if "tactile_probing" in properties:
+        properties["tactile_probing"] = validate_tactile_probing(properties["tactile_probing"])
     return properties
 
 
@@ -33,7 +37,8 @@ def catalog_entry():
         description="Open cardboard carton used in the supported-grasp and Return to Home programs.",
         preview=FILE_URL + "preview.png",
         physical_dimensions=dimensions,
-        properties={key: properties[key] for key in ("mass", "placement", "relative_compliance") if key in properties},
+        properties={key: properties[key] for key in ("mass", "placement", "relative_compliance", "tactile_probing")
+                    if key in properties},
         files=[dict(label=label, url=FILE_URL + name) for name, label in [
             ("carton.glb", "3D model (GLB)"), ("carton.step", "CAD (STEP)"),
             ("properties.json", "Asset properties (JSON)"),

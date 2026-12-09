@@ -23,6 +23,19 @@ const faceNames = {
   "+x": "+X end", "-x": "−X end", "+y": "+Y side", "-y": "−Y side",
   "+z": "+Z face", "-z": "−Z face",
 };
+const probingRoles = { target: "Object being probed", probe: "Object used as a probe" };
+const probingSuitability = {
+  suitable: "Suitable", limited: "Limited suitability", unsuitable: "Unsuitable", unknown: "Suitability unknown",
+};
+const probingAssessment = {
+  measured: "Measured", operator: "Operator assessment", estimated: "Estimated", unknown: "Assessment unknown",
+};
+const probingLimits = [
+  ["approach_speed_mm_s", "Maximum approach speed", "mm/s"],
+  ["peak_force_n", "Maximum peak force", "N"],
+  ["trigger_force_n", "Maximum trigger force", "N"],
+];
+const probingNumber = new Intl.NumberFormat("en-AU", { maximumFractionDigits: 3 });
 let activeView;
 
 function el(tag, className, text) {
@@ -613,6 +626,90 @@ function dimensionsSection(view, scan) {
   return panel("Rectangular model geometry", details);
 }
 
+function probingRoleEditor(key, original) {
+  const group = el("fieldset", "scan-form");
+  group.append(el("legend", "", probingRoles[key]));
+  const suitability = options([["", "Not recorded"], ...Object.entries(probingSuitability)]);
+  suitability.value = original?.suitability ?? "";
+  const conditions = el("textarea");
+  conditions.rows = 2;
+  conditions.maxLength = 1000;
+  conditions.value = original?.conditions ?? "";
+  const limits = el("fieldset", "scan-dimensions");
+  limits.append(el("legend", "", "Optional limits"));
+  const inputs = probingLimits.map(([id, description, unit]) => {
+    const input = el("input");
+    input.type = "number";
+    input.min = "0";
+    input.step = "any";
+    input.value = original?.limits?.[id] ?? "";
+    limits.append(field(`${description} (${unit})`, input));
+    return [id, input];
+  });
+  const details = el("div", "scan-form");
+  details.append(field("Conditions (optional)", conditions), limits);
+  const update = () => {
+    details.hidden = suitability.value === "";
+    conditions.disabled = details.hidden;
+    for (const [, input] of inputs) input.disabled = details.hidden;
+  };
+  suitability.addEventListener("change", update);
+  update();
+  group.append(field("Suitability", suitability), details);
+
+  return {
+    group,
+    value() {
+      if (!suitability.value) return undefined;
+      const byLimit = Object.fromEntries(inputs.filter(([, input]) => input.value !== "")
+        .map(([id, input]) => [id, input.valueAsNumber]));
+      const note = conditions.value.trim();
+      if (original?.suitability === suitability.value && (original.conditions || "").trim() === note &&
+          inputs.every(([id]) => (original.limits?.[id] ?? null) === (byLimit[id] ?? null))) {
+        return original;
+      }
+      const values = Object.values(byLimit);
+      if (values.some(value => !Number.isFinite(value) || value <= 0)) {
+        throw new Error(`${probingRoles[key]} requires positive values for any entered limits.`);
+      }
+      if (values.length && !note) {
+        throw new Error(`Describe when the limits for “${probingRoles[key]}” apply.`);
+      }
+      if (byLimit.trigger_force_n > byLimit.peak_force_n) {
+        throw new Error(`The trigger force limit for “${probingRoles[key]}” must be at or below its peak force limit.`);
+      }
+      return {
+        suitability: suitability.value, assessment: "operator",
+        ...(note ? { conditions: note } : {}),
+        ...(values.length ? { limits: byLimit } : {}),
+      };
+    },
+  };
+}
+
+function probingSection(view, scan) {
+  const form = el("form", "scan-form");
+  const current = scan.tactile_probing || {};
+  const editors = Object.keys(probingRoles).map(key => [key, probingRoleEditor(key, current[key])]);
+  form.append(...editors.map(([, editor]) => editor.group));
+  submit(form, "Save tactile probing properties", "secondary");
+  const action = bindAction(view, form, "Saving tactile probing properties…", scanAction(view, "/tactile-probing", () => ({
+    tactile_probing: Object.fromEntries(editors.map(([key, editor]) => [key, editor.value()])
+      .filter(([, role]) => role !== undefined)),
+  })));
+  form.addEventListener("submit", event => { event.preventDefault(); action(); });
+  const edit = el("details", "scan-optional");
+  edit.append(el("summary", "", Object.keys(current).length ? "Edit probing properties" : "Add probing properties"), form);
+  const section = panel("Tactile probing");
+  const saved = probingProperties(current);
+  if (saved) section.append(saved);
+  if (scan.asset && JSON.stringify(current) !== JSON.stringify(scan.asset.properties?.tactile_probing || {})) {
+    section.append(el("p", "", "Update the asset draft to publish these properties."));
+  }
+  section.append(edit);
+  return section;
+}
+
 function showSession(view, scan) {
   clearTimeout(view.timer);
   if (view.scan?.status === scan.status && pending[scan.status] && view.scan.updated_at === scan.updated_at) {
@@ -641,7 +738,7 @@ function showSession(view, scan) {
       scanAction(view, "/texture", payload)),
   });
   if (editor) right.append(editor);
-  right.append(publishingSection(view, scan));
+  right.append(probingSection(view, scan), publishingSection(view, scan));
   columns.append(left, right);
   if (pending[scan.status]) {
     for (const control of columns.querySelectorAll("button, input, select, textarea")) control.disabled = true;
@@ -712,6 +809,54 @@ function assetProperties(asset) {
   return properties;
 }
 
+function probingQualification(record) {
+  const facts = [];
+  if (record.counterpart_asset_id) facts.push(`Contact counterpart · ${record.counterpart_asset_id}`);
+  for (const [key, label, unit] of [
+    ["command_speed_mm_s", "Commanded approach speed", "mm/s"],
+    ["measured_speed_mm_s", "Measured approach speed", "mm/s"],
+    ["measured_peak_force_n", "Measured peak force", "N"],
+    ["trigger_force_n", "Trigger force in test", "N"],
+    ["test_peak_limit_n", "Peak force limit in test", "N"],
+    ["contact_count", "Contact attempts", ""],
+    ["contacts_confirmed", "Confirmed contacts", ""],
+    ["free_strokes", "Free strokes", ""],
+    ["false_triggers", "False triggers", ""],
+  ]) {
+    const value = record[key];
+    const display = Number.isFinite(value) ? probingNumber.format(value)
+      : Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)
+        ? value.map(number => probingNumber.format(number)).join("–") : "";
+    if (display) facts.push(`${label} · ${display}${unit ? ` ${unit}` : ""}`);
+  }
+  if (record.run_id) facts.push(`Run · ${record.run_id}`);
+  if (!facts.length) return null;
+  const details = el("details");
+  details.append(el("summary", "", "Qualification run"), smallList(facts));
+  return details;
+}
+
+function probingProperties(probing, heading = false) {
+  const roles = Object.entries(probingRoles).filter(([key]) => probing?.[key]);
+  if (!roles.length) return null;
+  const section = el("section", heading ? "scan-detail" : "scan-form");
+  if (heading) section.append(el("h3", "", "Tactile probing"));
+  for (const [key, label] of roles) {
+    const role = probing[key];
+    const item = el("div", "scan-form");
+    item.append(el("strong", "", label), el("p", "",
+      [probingSuitability[role.suitability], probingAssessment[role.assessment]].filter(Boolean).join(" · ")));
+    if (role.conditions) item.append(el("p", "", role.conditions));
+    const limits = probingLimits.filter(([id]) => Number.isFinite(role.limits?.[id]))
+      .map(([id, description, unit]) => `${description} · ${probingNumber.format(role.limits[id])} ${unit}`);
+    if (limits.length) item.append(smallList(limits));
+    const qualification = role.qualification && probingQualification(role.qualification);
+    if (qualification) item.append(qualification);
+    section.append(item);
+  }
+  return section;
+}
+
 function operationRange(freedom) {
   if (freedom.range === "periodic") return "Full turn";
   if (freedom.range == null) return "Bounds needed";
@@ -770,6 +915,8 @@ function assetCard(asset, standalone = false) {
   if (asset.properties) {
     const properties = assetProperties(asset);
     if (properties.childElementCount) body.append(properties);
+    const probing = probingProperties(asset.properties.tactile_probing, true);
+    if (probing) body.append(probing);
   }
   if (asset.operation_profiles?.length) body.append(toolOperations(asset.operation_profiles, standalone));
   if (standalone && asset.geometry_note) body.append(el("p", "", asset.geometry_note));

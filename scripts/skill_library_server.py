@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from threading import Thread
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 from uuid import uuid4
 
 
@@ -38,6 +38,7 @@ from run_carton_sync_grasp import (
 )
 from run_return_home import PROGRAM as HOME_PROGRAM, catalog as home_catalog, validate_request as home_request
 from object_scan_library import Scans, catalog as scan_catalog
+from tool_operations_catalog import registered_properties_files
 from published_motion import (DRAWING_PREVIEW, PREVIEWS as MODEL_PREVIEWS, WOOD_PLAN_URL, WOOD_PREVIEW,
                               WOOD_PROGRAM, checked_wood_plan, preferred_drawing_reference)
 
@@ -89,6 +90,7 @@ STATIC = {
     "/assets/object-scan.mp4": (ROOT / "output/videos/object_scan_preview.mp4", "video/mp4"),
     "/assets/object-scan-poster.jpg": (ROOT / "output/images/object_scan_poster.jpg", "image/jpeg"),
     **{CARTON_ASSET_FILE_URL + name: entry for name, entry in CARTON_ASSET_FILES.items()},
+    **registered_properties_files(),
 }
 STAGES = [
     {"id": "snapshot", "title": "Read the robot state", "description": "Read the joints and grippers on the N100 and check readiness on ROSmini."},
@@ -515,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, self.server.runs.catalog())
         elif self.path == '/api/assets':
             self.json(200, {'assets': self.server.runs.scans.assets()})
+        elif self.path.partition('?')[0] == '/api/assets/tactile-probing':
+            self.tactile_pair()
         elif self.path == '/api/scans':
             self.json(200, {'scans': self.server.runs.scans.list()})
         elif self.path == '/api/cell':
@@ -569,6 +573,18 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_static(path, media)
         else:
             self.json(404, {"error": "Page not found."})
+
+    def tactile_pair(self):
+        query = parse_qs(self.path.partition('?')[2], keep_blank_values=True)
+        if set(query) != {'target', 'probe'} or any(len(values) != 1 or not values[0] for values in query.values()):
+            self.json(400, {'error': 'Select one target asset and one probe asset.'})
+            return
+        try:
+            pair = self.server.runs.scans.tactile_pair(query['target'][0], query['probe'][0])
+        except FileNotFoundError as error:
+            self.json(404, {'error': str(error)})
+        else:
+            self.json(200, pair)
 
     def scan_get(self):
         identifier, separator, key = self.path.removeprefix('/api/scans/').partition('/files/')

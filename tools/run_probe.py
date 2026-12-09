@@ -13,12 +13,13 @@ from run_carton_program import (
 )
 from run_return_home import observe, sha, write
 from stage_carton_drawing_continuation import capture_review_photo, write_display_manifest
+from tactile_probing import MAX_APPROACH_SPEED_MM_S, SPEED_PRESETS_MM_S
 
 
 PROGRAM = 'directional-probe-v1'
 TASK = 'directional_probe'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
-DEFAULTS = dict(max_travel_mm=30., speed_mm_s=5., force_threshold_n=4., repetitions=5,
+DEFAULTS = dict(max_travel_mm=30., speed_mm_s=SPEED_PRESETS_MM_S['normal'], force_threshold_n=4., repetitions=5,
                 precontact_advance_mm=0.)
 
 
@@ -32,6 +33,8 @@ def validate_request(options, mode='plan'):
         value = settings[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0.:
             raise ValueError(f'{key} must be a finite positive number.')
+    if settings['speed_mm_s'] > MAX_APPROACH_SPEED_MM_S:
+        raise ValueError(f'Approach speed must be at most {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
     if type(settings['repetitions']) is not int or settings['repetitions'] < 1:
         raise ValueError('Repetitions must be a positive integer.')
     advance = settings['precontact_advance_mm']
@@ -55,6 +58,7 @@ def catalog(runs, live):
                 demo_available=(REFERENCE / 'hardware_0p1/proof.json').is_file(), plan_available=bool(live),
                 live_available=not blocker, live_blocker=blocker,
                 grasp_run=reference.name if reference else None, defaults=dict(DEFAULTS),
+                program_speed=dict(presets_mm_s=SPEED_PRESETS_MM_S, max_mm_s=MAX_APPROACH_SPEED_MM_S),
                 stages=[
                     dict(id='snapshot', title='Bind the held carton', description='Use the hold reference and arm positions.'),
                     dict(id='planning', title='Check the probe and withdrawal', description='Plan the free-space and contact strokes.'),

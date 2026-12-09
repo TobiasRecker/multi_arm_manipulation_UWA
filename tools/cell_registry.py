@@ -992,6 +992,25 @@ class CellRegistry:
                                   "verified model plan"))
         return rows
 
+    def _scan_context(self, scan_id):
+        directory = self.runs_dir / "object-scans" / scan_id
+        session = read_json(directory / "session.json")
+        details = dict(session=session)
+        asset = session.get("asset") or {}
+        artifacts = session.get("artifacts") or {}
+        url_prefix = f"/api/scans/{scan_id}/files/"
+        for file in asset.get("files") or []:
+            url = file.get("url")
+            if not isinstance(url, str) or not (url.startswith(url_prefix) and url.endswith("/scan-manifest.json")):
+                continue
+            relative = artifacts.get(url.removeprefix(url_prefix))
+            if isinstance(relative, str):
+                path = (directory / relative).resolve()
+                if path.is_relative_to(directory.resolve() / "published") and path.is_file():
+                    details["scan-manifest.json"] = read_json(path)
+                    break
+        return details
+
     def build_context_bundle(self, asset_id, *, program=False):
         revision = self.revision_summary()
         if program:
@@ -1003,7 +1022,7 @@ class CellRegistry:
         extra = {}
         if asset["kind"] == "repo_asset":
             asset_dir = self._desc_dir() / "assets" / asset["asset_id"]
-            for candidate in ("asset.json", "manifest.json", "physical_dimensions.json"):
+            for candidate in ("asset.json", "manifest.json", "physical_dimensions.json", "properties.json"):
                 fp = asset_dir / candidate
                 if fp.is_file():
                     extra[candidate] = read_json(fp)
@@ -1011,8 +1030,7 @@ class CellRegistry:
                 str(p.relative_to(asset_dir)) for p in asset_dir.rglob("*") if p.is_file()
             )
         else:
-            session_path = self.runs_dir / "object-scans" / asset["scan_id"] / "session.json"
-            extra["session"] = read_json(session_path)
+            extra = self._scan_context(asset["scan_id"])
         return dict(
             generated_at=utc_now(),
             asset=asset,

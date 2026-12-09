@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "asset_id": "robotiq_2f85_v1",
+  "tactile_probing": {
+    "probe": {
+      "suitability": "suitable",
+      "assessment": "measured",
+      "conditions": "The left-rear 2F-85 probed with closed, bare fingers after the right arms acquired the carton. Approach was normal to the center of one upright wall. The measured force and repeatability describe the gripper, carton and hold together.",
+      "qualification": {
+        "counterpart_asset_id": "carton_avocado_v1",
+        "command_speed_mm_s": 25.2,
+        "measured_speed_mm_s": [22.8148, 23.6396],
+        "measured_peak_force_n": [27.80465, 28.15427],
+        "trigger_force_n": 4.0,
+        "contact_count": 5,
+        "contacts_confirmed": 5,
+        "free_strokes": 1,
+        "false_triggers": 0,
+        "test_peak_limit_n": 50.0,
+        "run_id": "e8856695e0064820bed5c26837128b09"
+      }
+    }
+  }
+}

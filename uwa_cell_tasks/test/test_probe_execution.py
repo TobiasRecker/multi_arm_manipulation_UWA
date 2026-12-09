@@ -28,6 +28,38 @@ def test_probe_options_are_shared_between_demo_and_live():
             library.validate_request(invalid)
 
 
+def test_probe_speed_presets_and_provisional_limit():
+    program = library.catalog(Path('/unused'), live=False)
+    assert program['program_speed'] == dict(presets_mm_s=dict(slow=10., normal=17.5, fast=25.), max_mm_s=25.)
+    assert program['defaults']['speed_mm_s'] == 17.5
+    for mode in ('demo', 'plan', 'live'):
+        assert library.validate_request({}, mode)['speed_mm_s'] == 17.5
+        for speed in (10., 13.25, 17.5, 25.):
+            assert library.validate_request({'speed_mm_s': speed}, mode)['speed_mm_s'] == speed
+        with pytest.raises(ValueError, match='at most 25 mm/s'):
+            library.validate_request({'speed_mm_s': 25.2}, mode)
+
+
+def test_new_carton_plan_rejects_speed_above_provisional_limit_before_creating_output(tmp_path):
+    from plan_probe import plan_carton_probe
+
+    out = tmp_path / 'too-fast'
+    with pytest.raises(ValueError, match='at most 25 mm/s'):
+        plan_carton_probe(out, speed_m_s=.0252)
+    assert not out.exists()
+
+
+def test_new_executable_single_probe_respects_provisional_limit(tmp_path):
+    from plan_probe import probe_plan
+
+    out = tmp_path / 'too-fast-single'
+    with pytest.raises(ValueError, match='at most 25 mm/s'):
+        probe_plan(None, {}, output=out, arm='left_rear', tool_profile={}, direction_xyz=[1, 0, 0],
+                   direction_frame='world', max_travel_m=.03, speed_m_s=.0252, force_threshold_n=4,
+                   clearance=None, executable=True)
+    assert not out.exists()
+
+
 def test_executor_resolves_relative_staged_plan_before_building_model(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     path = Path('staging/plan.json')
