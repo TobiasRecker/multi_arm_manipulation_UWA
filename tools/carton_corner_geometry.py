@@ -402,6 +402,23 @@ def apply_side_wall_recess(scene, recess):
                          T_world_held_corner=(center @ scene.teacher.inv_center).tolist())
 
 
+def bind_carton_observation(scene, observation):
+    """Bind a measured world carton pose to the two currently held grips."""
+    center = np.asarray(observation['T_world_carton_center'], dtype=float)
+    if (center.shape != (4, 4) or not np.isfinite(center).all()
+            or not np.array_equal(center[3], [0., 0., 0., 1.])
+            or not np.allclose(center[:3, :3].T @ center[:3, :3], np.eye(3), atol=1e-6)
+            or not np.isclose(np.linalg.det(center[:3, :3]), 1., atol=1e-6)):
+        raise ValueError('Expected a rigid carton-center transform in world coordinates')
+    correction = center @ np.linalg.inv(scene.center)
+    scene.stationary_poses = (center, *(correction @ pose for pose in scene.stationary_poses[1:]))
+    scene.center = scene.teacher.initial = center
+    for arm in drawing.HOLDERS:
+        scene.teacher.offsets[arm] = np.linalg.solve(center, scene.teacher.problem.chains[arm].forward(scene.start))
+    scene.binding.update(carton_pose_observation=observation,
+                         T_world_held_corner=(center @ scene.teacher.inv_center).tolist())
+
+
 def approach_directions(signs):
     """Use incident face normals and their diagonals, without world-frame assumptions."""
     for size in (1, 2, 3):

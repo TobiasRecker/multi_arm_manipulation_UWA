@@ -173,6 +173,37 @@ def probe_return(probe, stopped_state, phase_s, *, problem):
                                    corridor='bounded_controller_intervals'))
 
 
+def validate_wall_targets(plan):
+    """Check one straight axis and the centrally mirrored sets of wall targets."""
+    axis = vector(plan['axis_world'], 3)
+    targets = {'max': [], 'min': []}
+    for entry in plan['sequence']:
+        if entry['kind'] != 'probe':
+            continue
+        side = entry['corner_id'].split('_')[3]
+        sign = 1. if side == 'max' else -1.
+        pose = np.asarray(entry['carton_pose_world'], float)
+        target = vector(entry['corner_carton_m'], 3)
+        if (pose.shape != (4, 4) or not np.isfinite(pose).all()
+                or target[1] * sign <= 0.
+                or not np.allclose(-sign * pose[:3, 1], axis, atol=1e-6, rtol=0.)
+                or not np.allclose(entry['axis_world'], axis, atol=1e-6, rtol=0.)
+                or not np.allclose(pose[:3, :3] @ target + pose[:3, 3], entry['target_world_m'],
+                                   atol=1e-6, rtol=0.)
+                or entry['expects_contact'] is not True):
+            raise ValueError('All wall probes must point into the carton along the common axis')
+        targets[side].append(target)
+    for rows in targets.values():
+        if rows:
+            xz = {tuple(np.round(np.asarray(row)[[0, 2]], 8)) for row in rows}
+            if (len(rows) != 4 or len(xz) != 4 or len({x for x, _ in xz}) != 2
+                    or len({z for _, z in xz}) != 2 or np.ptp(np.asarray(rows)[:, 1]) > 1e-6):
+                raise ValueError('The four targets on each wall must form a rectangle')
+    if plan['scope'] == 'all' and {tuple(np.round(row, 8)) for row in targets['max']} != {
+            tuple(np.round(-row, 8)) for row in targets['min']}:
+        raise ValueError('The opposite wall rectangles must mirror about the carton center')
+
+
 def validate_probe_plan(plan, problem):
     """Recheck the command interface, per-arm envelopes and phase bindings on N100."""
     arm, holders = plan['arm'], plan['holders']
@@ -268,4 +299,6 @@ def validate_probe_plan(plan, problem):
                 or plan['sequence'][-1]['group']['phase'] != f'retreat_{corner_ids[-1]}'
                 or plan['sequence'][-1]['group']['arms'] != [arm]):
             raise ValueError('The corner route must cover its wall targets and end with the worker retreat')
+        if plan.get('shared_wall_axis') is True:
+            validate_wall_targets(plan)
     return True

@@ -223,3 +223,30 @@ def test_withdraws_before_handling_telemetry_failure(monkeypatch):
     assert events == ['retreat', 'trace', 'save']
     assert result['probes'][0]['retreat_completed'] is True
     assert result['probes'][0]['telemetry_error'] == 'telemetry read failed'
+
+
+def test_wall_series_finishes_checked_withdrawals_and_reports_a_missed_contact(monkeypatch):
+    arm = 'left_rear'
+    names = [str(i) for i in range(6)]
+    sequence = [dict(kind='probe', label=label, expects_contact=True, axis_world=[1, 0, 0],
+                     group=dict(start=dict.fromkeys(names, 0.))) for label in ('miss', 'hit')]
+    plan = dict(arm=arm, holders=[], tool0_point_m=[0, 0, 0], sequence=sequence, shared_wall_axis=True)
+    problem = SimpleNamespace(original_description='', profiles={}, names={arm: names})
+    outcomes = iter(('travel_exhausted', 'force_limit'))
+    monkeypatch.setattr(execution, 'Chain', lambda *args: SimpleNamespace(forward=lambda _: np.eye(4)))
+    monkeypatch.setattr(execution, 'capture_forces', lambda *_: nullcontext((lambda *_: {}, {})))
+    monkeypatch.setattr(execution, 'run_stroke', lambda *_: (
+        dict(outcome=next(outcomes), stopped_positions=[0.] * 6, stopped_command_phase_s=.2), 0., 1., 2.))
+    monkeypatch.setattr(execution, 'probe_return', lambda *args, **kwargs: {'phase': 'retreat'})
+    monkeypatch.setattr(execution, 'wait_for_reviewed_resume', lambda *_: None)
+    retreat = Mock()
+    monkeypatch.setattr(execution, 'follow_unloaded', retreat)
+    monkeypatch.setattr(execution, 'metrics', lambda *args: {})
+
+    result = {'probes': []}
+    with pytest.raises(RuntimeError, match='No force contact within the reviewed travel at miss'):
+        execution.run_sequence(None, plan, problem, result, [], lambda: None)
+
+    assert retreat.call_count == 2
+    assert [trial['outcome'] for trial in result['probes']] == ['travel_exhausted', 'force_limit']
+    assert all(trial['retreat_completed'] for trial in result['probes'])

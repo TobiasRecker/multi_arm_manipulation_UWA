@@ -17,15 +17,25 @@ def test_continuous_wall_targets_inset_both_adjacent_edges(monkeypatch, corner_i
     direction = np.array([0., signs[1], 0.])
     rectangle = dict(x_min=.011, x_max=.010, z_min=.010, z_max=.012)
     planner = SimpleNamespace(continuous_feed=.010,
-                              continuous_rectangles=dict(y_min=rectangle, y_max=rectangle),
+                              continuous_rectangle=rectangle,
                               teacher=SimpleNamespace(triangles=[]))
     monkeypatch.setattr(planning, 'first_surface', lambda triangles, point, outward: point)
 
     targets = planning.CornerPlanner.side_contact_surfaces(planner, corner, direction, signs)
 
     assert len(targets) == 1
-    expected = [.010, 0., .012] if corner_id == 'x_max_y_max_z_max' else [.011, 0., .010]
+    expected = [.010, 0., .012]
     np.testing.assert_allclose(targets[0], corner - signs * expected)
+
+
+def test_align_opposite_wall_preserves_one_world_probe_axis():
+    turned = np.eye(4)
+    turned[:3, 3] = [1., 2., 3.]
+    outward = np.array([-.6, .8, 0.])
+    aligned = planning.align_wall(turned, -1., outward)
+    np.testing.assert_allclose(-aligned[:3, 1], outward, atol=1e-8)
+    np.testing.assert_array_equal(aligned[:3, 3], turned[:3, 3])
+    assert np.linalg.det(aligned[:3, :3]) == pytest.approx(1.)
 
 
 def test_default_physical_search_has_27_mm_clearance_and_3_mm_depth():

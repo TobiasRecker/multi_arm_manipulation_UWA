@@ -335,6 +335,7 @@ def run_sequence(client, plan, problem, result, trace_rows, save):
     with capture_forces(problem.profiles, arms) as (samples, trace_errors):
         result['trace_errors'] = trace_errors
         completed_coupled_arms = set()
+        missing_contacts = []
         for entry in plan['sequence']:
             if entry['kind'] == 'motion':
                 group = entry['group']
@@ -393,8 +394,13 @@ def run_sequence(client, plan, problem, result, trace_rows, save):
             result['summary'] = series_summary(result['probes'])
             save()
             if stroke['outcome'] not in expected:
+                if plan.get('shared_wall_axis') and entry['expects_contact'] and stroke['outcome'] == 'travel_exhausted':
+                    missing_contacts.append(label)
+                    continue
                 raise RuntimeError(f'{label}: {stroke["outcome"]}, expected {" or ".join(sorted(expected))}. '
                                    f'{stroke["message"]}')
+        if missing_contacts:
+            raise RuntimeError('No force contact within the reviewed travel at ' + ', '.join(missing_contacts) + '.')
 
 
 def write(path, value):
@@ -448,6 +454,10 @@ def run(args):
             meta['reason'] += f'The probe starts {1000 * advance:g} mm closer to the nominal surface. '
         if 'withdrawal_speed_m_s' in settings:
             meta['reason'] += f"Withdrawal feed limit {1000 * settings['withdrawal_speed_m_s']:g} mm/s. "
+        if plan.get('shared_wall_axis'):
+            meta['reason'] += 'Every stroke uses the same wall-normal approach axis in the cell. '
+            if plan.get('scope') == 'all':
+                meta['reason'] += 'The two rectangles mirror about the carton center. '
         if image:
             meta['capture_sha256'] = image['original_sha256']
         review_timeout_s = DEFAULT_REVIEW_TIMEOUT_S

@@ -619,7 +619,7 @@ function actions(program) {
       section.append(label);
     }
     if (corners) {
-      section.append(element("p", "", "Both multi-corner reviews use the continuous Slow probe (10 mm/s) at rectangular wall targets. The eight-corner path includes a carton presentation for the opposite side."));
+      section.append(element("p", "", "The continuous probe uses Slow (10 mm/s). The eight-corner run uses two mirrored rectangles and presents each wall along the same approach axis."));
       if (program.live_available) section.append(probeWithdrawalInput("Withdrawal speed for four or eight corners (mm/s)"));
       if (program.contact_geometry === "nominal") {
         section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));

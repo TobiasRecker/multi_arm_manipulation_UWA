@@ -119,6 +119,29 @@ def test_withdrawal_feed_defaults_to_double_and_respects_override(override, tcp_
     assert probe.withdrawal_feed(.010, override, tcp_limit) == expected
 
 
+def test_wall_targets_enforce_a_shared_axis_and_central_reflection():
+    axis = np.array([0., -1., 0.])
+    plan = dict(scope='all', axis_world=axis.tolist(), sequence=[])
+    for side, sign in [('max', 1), ('min', -1)]:
+        pose = np.diag([sign, sign, 1., 1.])
+        for nx, x in [('min', -.2), ('max', .21)]:
+            for nz, z in [('min', -.08), ('max', .079)]:
+                target = np.array([x, .17, z]) * sign
+                plan['sequence'].append(dict(kind='probe', corner_id=f'x_{nx}_y_{side}_z_{nz}',
+                    axis_world=axis.tolist(), carton_pose_world=pose.tolist(), corner_carton_m=target.tolist(),
+                    target_world_m=(pose[:3, :3] @ target).tolist(), expects_contact=True))
+    probe.validate_wall_targets(plan)
+    last = plan['sequence'][-1]
+    last['axis_world'] = [-1., 0., 0.]
+    with pytest.raises(ValueError, match='common axis'):
+        probe.validate_wall_targets(plan)
+    last['axis_world'] = axis.tolist()
+    last['corner_carton_m'][0] += .001
+    last['target_world_m'][0] -= .001
+    with pytest.raises(ValueError, match='form a rectangle'):
+        probe.validate_wall_targets(plan)
+
+
 def test_reverse_missing_geometric_coverage(forward):
     problem, entry, _, names, state, curve = forward
     q = curve(.44)

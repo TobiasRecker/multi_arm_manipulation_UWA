@@ -10,10 +10,7 @@
   "side_contact_below_m": 0.010,
   "side_contact_radius_m": 0.018,
   "side_wall_recess_m": 0.010,
-  "continuous_rectangles_m": {
-    "y_max": {"x_min": 0.011, "x_max": 0.011, "z_min": 0.010, "z_max": 0.011},
-    "y_min": {"x_min": 0.010, "x_max": 0.012, "z_min": 0.010, "z_max": 0.010}
-  },
+  "continuous_rectangle_m": {"x_min": 0.012, "x_max": 0.012, "z_min": 0.010, "z_max": 0.011},
   "continuous_speed_preset": "slow",
   "probe": {
     "clearance_m": 0.022,

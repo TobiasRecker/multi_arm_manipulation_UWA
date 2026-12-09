@@ -117,7 +117,7 @@ die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-a
 **Review four facing corners** plant die vier Ziele auf der Seite `y_max`
 aus der aktuellen Stellung. Die vier nominalen Wandpunkte bilden ein
 gemeinsames Rechteck. Die zugewandte Seite verwendet 11 mm Randabstand
-oben und an den beiden Seitenkanten sowie 10 mm unten. Das hält den oberen
+oben, 12 mm an den beiden Seitenkanten sowie 10 mm unten. Das hält den oberen
 Punkt neben dem Ausschnitt auf der Wand. Die Vorschau markiert die gewählten
 Wandpunkte. Bei einer benötigten Präsentation bewegen die beiden rechten
 Arme den gehaltenen Karton gemeinsam.
@@ -132,12 +132,13 @@ Beide rechten Arme halten den Karton am Ende in der
 Antastposition. Eine Motion Review zeigt die gesamte Folge. Die Library
 meldet das Kraftergebnis je Ziel.
 
-**Review eight corners** verwendet nach der zugewandten Seite eine
-gekoppelte Präsentation über die aufrechte und geneigte Archivstellung.
-In der gedrehten Stellung tastet links hinten das zweite Rechteck auf `y_min`
-an. Der Randabstand beträgt 10 mm und an der Kante `x_max` 12 mm. Die Motion
-Review bindet die Präsentation, alle acht Tastwege und die zugehörigen
-Rückzüge zu einem Paket.
+**Review eight corners** beginnt auf der aktuell zugewandten Wand und dreht
+den gehaltenen Karton für die zweite Wand. Die beiden Rechtecke entsprechen
+einander durch Punktspiegelung am Kartonmittelpunkt. Jeder der acht Hübe
+läuft senkrecht zur präsentierten Wand in derselben Richtung in der Zelle.
+Die Motion Review bindet beide Präsentationen, alle Tastwege und Rückzüge.
+Eine ausgeschöpfte Suche wird nach dem Rückzug als fehlender Kontakt
+protokolliert. Die Folge schließt nur bei acht Kraftkontakten erfolgreich ab.
 
 Für die Vier- und Acht-Ecken-Motion-Review öffnet sich ab Einreichung ein
 Freigabefenster von 30 Minuten.
