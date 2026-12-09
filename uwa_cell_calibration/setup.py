@@ -8,5 +8,6 @@ setup(name='uwa_cell_calibration', version='0.1.0', packages=find_packages(),
  entry_points={'console_scripts':[
  'calibration_backend = uwa_cell_calibration.backend:main',
  'calibration_gui = uwa_cell_calibration.gui:main',
+ 'usb_stereo_calibration = uwa_cell_calibration.usb_stereo_calibration_gui:main',
  'calibration_cli = uwa_cell_calibration.cli:main',
  'calibration_solve = uwa_cell_calibration.solver:main']})
