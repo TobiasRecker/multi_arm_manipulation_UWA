@@ -15,13 +15,17 @@ def test_continuous_wall_targets_inset_both_adjacent_edges(monkeypatch, corner_i
     signs = planning.CORNERS[corner_id]
     corner = signs * np.array([.22, .17, .09])
     direction = np.array([0., signs[1], 0.])
-    planner = SimpleNamespace(continuous_feed=.0175, teacher=SimpleNamespace(triangles=[]))
+    rectangle = dict(x_min=.011, x_max=.010, z_min=.010, z_max=.012)
+    planner = SimpleNamespace(continuous_feed=.010,
+                              continuous_rectangles=dict(y_min=rectangle, y_max=rectangle),
+                              teacher=SimpleNamespace(triangles=[]))
     monkeypatch.setattr(planning, 'first_surface', lambda triangles, point, outward: point)
 
     targets = planning.CornerPlanner.side_contact_surfaces(planner, corner, direction, signs)
 
-    np.testing.assert_allclose(targets[0], corner - signs * [.010, 0., .010])
-    np.testing.assert_allclose(targets[1], corner - signs * [.011, 0., .011])
+    assert len(targets) == 1
+    expected = [.010, 0., .012] if corner_id == 'x_max_y_max_z_max' else [.011, 0., .010]
+    np.testing.assert_allclose(targets[0], corner - signs * expected)
 
 
 def test_default_physical_search_has_27_mm_clearance_and_3_mm_depth():

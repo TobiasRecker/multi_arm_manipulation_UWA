@@ -115,25 +115,29 @@ die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-a
 ## Vier zugewandte Ecken
 
 **Review four facing corners** plant die vier Ziele auf der Seite `y_max`
-aus der aktuellen Stellung. Die nominalen Wandpunkte liegen diagonal 10 mm
-von beiden angrenzenden Kanten entfernt. An einem Ausschnitt kann der Planer
-einen etwas weiter innen liegenden Wandpunkt prüfen. Die Vorschau markiert
-die gewählten Wandpunkte. Bei einer benötigten Präsentation bewegen die
-beiden rechten Arme den gehaltenen Karton gemeinsam.
+aus der aktuellen Stellung. Die vier nominalen Wandpunkte bilden ein
+gemeinsames Rechteck. Die zugewandte Seite verwendet 11 mm Randabstand
+oben und an den beiden Seitenkanten sowie 10 mm unten. Das hält den oberen
+Punkt neben dem Ausschnitt auf der Wand. Die Vorschau markiert die gewählten
+Wandpunkte. Bei einer benötigten Präsentation bewegen die beiden rechten
+Arme den gehaltenen Karton gemeinsam.
 
 Der [durchgehende Antast-Skill](seek_contact.md#durchgehendes-antasten-in-der-realen-zelle)
-verwendet für die vier Ziele **Normal** mit 17,5 mm/s Soll und 4 N Auslösung.
+verwendet an den Eckzielen **Slow** mit 10 mm/s Soll und 4 N Auslösung.
 Der N100 tariert an jedem Vorpunkt. Er bremst beim Krafttreffer entlang der
 geprüften Bahn. Der linke hintere Arm zieht aus dem gemessenen Stopp zum
-Vorhaltepunkt zurück. Beide rechten Arme halten den Karton am Ende in der
+Vorhaltepunkt mit 20 mm/s Soll zurück. **Withdrawal speed (mm/s)** erlaubt
+eine andere Vorgabe innerhalb der freigegebenen Bewegungsgrenzen.
+Beide rechten Arme halten den Karton am Ende in der
 Antastposition. Eine Motion Review zeigt die gesamte Folge. Die Library
 meldet das Kraftergebnis je Ziel.
 
 **Review eight corners** verwendet nach der zugewandten Seite eine
 gekoppelte Präsentation über die aufrechte und geneigte Archivstellung.
-In der gedrehten Stellung tastet links hinten die vier Ziele auf `y_min`
-an. Die Motion Review bindet die Präsentation, alle acht Tastwege und
-die zugehörigen Rückzüge zu einem Paket.
+In der gedrehten Stellung tastet links hinten das zweite Rechteck auf `y_min`
+an. Der Randabstand beträgt 10 mm und an der Kante `x_max` 12 mm. Die Motion
+Review bindet die Präsentation, alle acht Tastwege und die zugehörigen
+Rückzüge zu einem Paket.
 
 Für die Vier- und Acht-Ecken-Motion-Review öffnet sich ab Einreichung ein
 Freigabefenster von 30 Minuten.

@@ -6,6 +6,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import dataclass
 from itertools import product
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from carton_corner_geometry import (
     first_surface, hull_box_vertices,
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
 )
+from uwa_cell_tasks.directional_probe import withdrawal_feed
 
 ROOT = HERE.parents[1]
 DEFAULT_REFERENCE = ROOT / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
@@ -93,7 +95,7 @@ class HeldPath(list):
 
 class CornerPlanner:
     def __init__(self, scene, recipe, recipe_sha256=None, *, facing_shift_m=None, continuous_feed=None,
-                 both_sides=False):
+                 both_sides=False, corner_seeds=None, withdrawal_speed_m_s=None):
         self.scene = scene
         self.binding = dict(recipe_sha256=recipe_sha256, reference_sha256=scene.reference_sha256,
                             model_identity=scene.identity, speed_percent=scene.teacher.speed_percent,
@@ -110,7 +112,11 @@ class CornerPlanner:
         self.side_wall_recess = recipe.get('side_wall_recess_m')
         self.facing_shift_m = facing_shift_m
         self.continuous_feed = continuous_feed
+        self.withdrawal_feed = (withdrawal_feed(continuous_feed, withdrawal_speed_m_s, scene.limits['tcp_m_s'])
+                                if continuous_feed is not None else None)
+        self.continuous_rectangles = recipe.get('continuous_rectangles_m')
         self.both_sides = both_sides
+        self.corner_seeds = corner_seeds or {}
         self.entry_distance = .015 if self.nominal else .025
         if self.nominal:
             faces = ConvexHull(scene.tool_cloud).simplices
@@ -322,7 +328,7 @@ class CornerPlanner:
         start, end = states[0], states[-1]
         record, _ = drawing.qualify_controller_phase(
             self.teacher, name, states, start, envelope=self.scene.envelope, audit=False,
-            allow_retime=search)
+            allow_retime=search or self.continuous_feed is not None)
         # A uniform scale preserves the entire interpolant. The 5 mm/s check is
         # at the selected physical feature instead of the generic flange TCP.
         if search:
@@ -391,7 +397,8 @@ class CornerPlanner:
         elif self.side_wall_recess is not None:
             directions = [direction for direction in directions if direction[1] > .99]
         directions.sort(key=lambda direction: -direction @ toward_worker)
-        guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
+        guesses = [self.worker_positions(state) for state in (
+            *self.corner_seeds.get(corner_id, ()), current, *self.station_states)]
         checked, candidates, counts = 0, [], {}
         if self.nominal:
             counts_by_stage = self.nominal_search_diagnostics.setdefault(corner_id, Counter())
@@ -559,12 +566,17 @@ class CornerPlanner:
 
     def side_contact_surfaces(self, corner, direction, signs):
         """Sample solid wall beside the corner at the requested height."""
-        hits = []
-        insets = (.010, .011, .012, .014, .016) if self.continuous_feed is not None else (.006, .012, .020, .030, .045)
-        for inset in insets:
+        if self.continuous_feed is not None:
+            rectangle = self.continuous_rectangles['y_max' if signs[1] > 0 else 'y_min']
             point = corner.copy()
-            height = inset if self.continuous_feed is not None else self.side_contact_drop
-            point[2] -= signs[2] * height
+            point[0] -= signs[0] * rectangle['x_max' if signs[0] > 0 else 'x_min']
+            point[2] -= signs[2] * rectangle['z_max' if signs[2] > 0 else 'z_min']
+            hit = first_surface(self.teacher.triangles, point, direction)
+            return [] if hit is None else [hit]
+        hits = []
+        for inset in (.006, .012, .020, .030, .045):
+            point = corner.copy()
+            point[2] -= signs[2] * self.side_contact_drop
             tangent = int(np.argmin(np.abs(direction[:2])))
             point[tangent] -= inset * signs[tangent]
             hit = first_surface(self.teacher.triangles, point, direction)
@@ -660,6 +672,7 @@ class CornerPlanner:
         for begin, end in variants:
             progress = np.clip((s - begin) / (end - begin), 0, 1)
             routes.append((1 - progress[:, None]) * q0 + progress[:, None] * q1)
+        rejected = []
         for route in routes:
             try:
                 samples = [dict(holder_path[min(i, len(holder_path) - 1)], **dict(zip(WORKER_NAMES, q)))
@@ -671,8 +684,8 @@ class CornerPlanner:
                     for knot in samples[1:-1]:
                         self.check(knot)
                 return [self.group(name, samples)]
-            except ValueError:
-                continue
+            except ValueError as error:
+                rejected.append(str(error))
         if holder_path.reference is not None:
             # The reference standoffs split a difficult coupled transition
             # into loaded presentation and two free worker connectors.
@@ -693,7 +706,8 @@ class CornerPlanner:
             positions = drawing._plan_worker_route(
                 model, self.teacher.problem, self.object_pose(state), state, q0, q1)
             return [self.group(name, [dict(last, **dict(zip(WORKER_NAMES, q))) for q in positions])]
-        raise ValueError('No checked simultaneous connector for the held-carton transfer')
+        reasons = '; '.join(dict.fromkeys(rejected))
+        raise ValueError(f'No checked simultaneous connector for the held-carton transfer: {reasons}')
 
     def connect_cartesian(self, label, start, end):
         first, last = (self.worker_chain.forward(state) for state in (start, end))
@@ -784,15 +798,17 @@ class CornerPlanner:
                             direction_frame='world', max_travel_m=self.probe['maximum_travel_m'],
                             speed_m_s=self.continuous_feed, force_threshold_n=self.probe['threshold_n'],
                             joint_limit_rad_s=self.scene.limits['joint_rad_s'], label=corner_id,
+                            withdrawal_speed_m_s=self.withdrawal_feed,
                             clearance=_carton_clearance(check_planner, approach, first, True),
                             solve=self.worker_ik)
         reached = stroke['group']['qualification']['maximum_axial_travel_m']
         if reached < first + approach.uncertainty:
             raise ValueError(f'The continuous stroke stops at {1000 * reached:.1f} mm before the nominal wall')
         target = approach.pose[:3, :3] @ approach.corner + approach.pose[:3, 3]
-        inset = self.teacher.dimensions[2] / 2 - abs(approach.corner[2])
+        insets = self.teacher.dimensions[[0, 2]] / 2 - np.abs(approach.corner[[0, 2]])
         stroke.update(corner_id=corner_id, target_world_m=target.tolist(), contact_patch_radius_m=check_planner.tolerance,
-                      corner_carton_m=approach.corner.tolist(), wall_inset_m=float(inset), first_possible_contact_m=first,
+                      corner_carton_m=approach.corner.tolist(), wall_inset_m=float(insets[1]),
+                      edge_insets_m=insets.tolist(), first_possible_contact_m=first,
                       last_possible_contact_m=last)
         return stroke
 
@@ -854,11 +870,40 @@ class CornerPlanner:
                 continue
         raise ValueError('No checked approach from the recorded standoff')
 
-    def route(self, mode, order, budget, progress=None, *, prefix=None):
+    def connect_to_archived_upright(self, state):
+        target = self.stations['upright']
+        to_upright = self.holder_path(target, state)
+        begin = dict(to_upright[-1], **{joint: self.station_states[0][joint] for joint in WORKER_NAMES})
+        try:
+            return begin, self.connect('transfer_to_upright', state, to_upright, begin, detour=False)
+        except ValueError:
+            pass
+        anchors = (*self.corner_seeds.get('transfer_to_upright', ()), self.scene.start, *self.station_states)
+        errors = []
+        for anchor in anchors:
+            parked = dict(state, **{joint: anchor[joint] for joint in WORKER_NAMES})
+            try:
+                to_upright = self.holder_path(target, parked)
+                try:
+                    coupled = self.connect('transfer_to_upright', parked, to_upright, begin, detour=False)
+                except ValueError:
+                    idle_at_upright = to_upright[-1]
+                    couple = self.connect('transfer_to_upright', parked, to_upright, idle_at_upright, detour=False)
+                    join = self.connect('transfer_worker_at_upright', idle_at_upright, HeldPath([idle_at_upright]), begin)
+                    coupled = [*couple, *join]
+                park = self.connect('transfer_worker_before_turn', state, HeldPath([state]), parked)
+                return begin, [*park, *coupled]
+            except ValueError as error:
+                errors.append(str(error))
+                continue
+        reasons = '; '.join(dict.fromkeys(errors))
+        raise ValueError(f'No checked worker standoff connects to the archived upright presentation: {reasons}')
+
+    def route(self, mode, order, budget, progress=None, *, prefix=None, initial_state=None):
         begun = time.monotonic()
         checked_before, ik_before = self.audit_samples, self.ik_calls
         sequence, completed, presentations, rejected, transfers = [], [], [], [], []
-        state = self.scene.start
+        state = self.scene.start if initial_state is None else dict(self.scene.start, **initial_state)
         if prefix is not None:
             if (self.physical or prefix['mode'] != mode or not self.binding['recipe_sha256']
                     or prefix.get('binding') != self.binding):
@@ -883,10 +928,9 @@ class CornerPlanner:
                 visited.append(pose)
                 begin, presentation = state, []
                 try:
-                    if self.both_sides and len(completed) == 4:
-                        to_upright = self.holder_path(self.stations['upright'], state)
-                        begin = dict(to_upright[-1], **{joint: self.station_states[0][joint] for joint in WORKER_NAMES})
-                        presentation = self.connect('transfer_to_upright', state, to_upright, begin)
+                    first_opposite = '_y_min_' in cid and (not completed or '_y_max_' in completed[-1])
+                    if self.both_sides and first_opposite:
+                        begin, presentation = self.connect_to_archived_upright(state)
                     holders = self.holder_path(pose, begin)
                 except ValueError as exc:
                     rejected.append([cid, pose_index, 'holders', str(exc)])
@@ -998,6 +1042,8 @@ def main():
     parser.add_argument('--scope', choices=('all', 'first', 'facing'), default='all')
     parser.add_argument('--facing-shift-mm', type=float, default=0., help='Translate the held carton rearward once')
     parser.add_argument('--continuous', action='store_true', help='Use the normal directional probe at the four facing targets')
+    parser.add_argument('--withdrawal-speed-mm-s', type=float,
+                        help='Override the continuous withdrawal feed. Defaults to twice the approach speed.')
     parser.add_argument('--mode', choices=('both', 'archived_turn', 'pose_search'), default='both')
     parser.add_argument('--bind-held-run', type=Path)
     parser.add_argument('--snapshot-file', type=Path)
@@ -1014,7 +1060,11 @@ def main():
     parser.add_argument('--qualified-route-sha256')
     parser.add_argument('--speed-percent', type=float, default=drawing.START_PERCENT)
     parser.add_argument('--ik-attempts-per-pose', type=int, default=112)
+    parser.add_argument('--corner-seed-plan', type=Path, action='append', default=[],
+                        help='Reuse static arm positions from a previous plan as IK seeds')
     args = parser.parse_args()
+    if args.withdrawal_speed_mm_s is not None and not args.continuous:
+        parser.error('--withdrawal-speed-mm-s requires --continuous.')
     if args.repeat_from and (not args.bind_held_run or not args.snapshot_file):
         parser.error('--repeat-from requires the original lift and a motion snapshot')
     if args.ik_attempts_per_pose < 1:
@@ -1057,12 +1107,32 @@ def main():
         from plan_probe import _distance_floor
         from tactile_probing import SPEED_PRESETS_MM_S
 
-        continuous_feed = SPEED_PRESETS_MM_S['normal'] / 1000
+        rectangles = recipe.get('continuous_rectangles_m')
+        preset = recipe.get('continuous_speed_preset', 'slow')
+        if (not isinstance(rectangles, dict) or set(rectangles) != {'y_max', 'y_min'}
+                or any(not isinstance(rectangle, dict) or set(rectangle) != {'x_min', 'x_max', 'z_min', 'z_max'}
+                       or any(type(value) not in (int, float) or not 0. < value < .03 for value in rectangle.values())
+                       for rectangle in rectangles.values())
+                or not isinstance(preset, str) or preset not in SPEED_PRESETS_MM_S):
+            parser.error('Continuous corner probing requires a valid wall inset and feed preset.')
+        continuous_feed = SPEED_PRESETS_MM_S[preset] / 1000
         _distance_floor(scene.teacher.collision)
         _distance_floor(scene.teacher.held_model)
+    corner_seeds = {}
+    for path in args.corner_seed_plan:
+        reference = json.loads(path.read_text())
+        if reference.get('model_identity') != scene.identity or not reference.get('qualified'):
+            raise ValueError('The corner IK seed plan must be qualified on the same cell model.')
+        for entry in reference['sequence']:
+            if entry['kind'] == 'motion':
+                phase = entry['group']['phase']
+                if phase.startswith('approach_') or phase == 'transfer_to_upright':
+                    corner = phase.removeprefix('approach_')
+                    corner_seeds.setdefault(corner, []).append(entry['group']['start'])
     planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe), continuous_feed=continuous_feed,
                             facing_shift_m=args.facing_shift_mm / 1000 if args.scope == 'facing' or args.continuous else None,
-                            both_sides=args.continuous and args.scope == 'all')
+                            both_sides=args.continuous and args.scope == 'all', corner_seeds=corner_seeds,
+                            withdrawal_speed_m_s=None if args.withdrawal_speed_mm_s is None else args.withdrawal_speed_mm_s / 1000)
     order = recipe['corner_order'] if args.scope == 'all' else recipe['corner_order'][:4 if args.scope == 'facing' else 1]
     if args.scope == 'facing' or args.continuous:
         order = [order[index] for index in (1, 3, 2, 0)] + order[4:]
@@ -1217,6 +1287,8 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
         plan.update(schema=SCHEMA, task='directional_probe', arm=drawing.WORKER, holders=list(drawing.HOLDERS),
                     axis_world=first['axis_world'], tool0_point_m=tool['tool0_point_m'],
                     settings=dict(max_travel_m=recipe['probe']['maximum_travel_m'], speed_m_s=planner.continuous_feed,
+                                  withdrawal_speed_m_s=planner.withdrawal_feed,
+                                  speed_preset=recipe.get('continuous_speed_preset', 'slow'),
                                   force_threshold_n=recipe['probe']['threshold_n'], repetitions=len(winner['corner_ids'])))
         plan['preview']['groups'] = groups
         validate_probe_plan(plan, scene.teacher.problem)

@@ -619,7 +619,8 @@ function actions(program) {
       section.append(label);
     }
     if (corners) {
-      section.append(element("p", "", "Both multi-corner reviews use the continuous Normal probe (17.5 mm/s). The eight-corner path includes a carton presentation for the opposite side."));
+      section.append(element("p", "", "Both multi-corner reviews use the continuous Slow probe (10 mm/s) at rectangular wall targets. The eight-corner path includes a carton presentation for the opposite side."));
+      if (program.live_available) section.append(probeWithdrawalInput("Withdrawal speed for four or eight corners (mm/s)"));
       if (program.contact_geometry === "nominal") {
         section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));
       }
@@ -737,6 +738,7 @@ function actions(program) {
       }
       fields.append(label);
     }
+    fields.append(probeWithdrawalInput());
     section.append(fields);
   } else if (home) {
     if (program.plan_available) section.append(homeForm(program));
@@ -1565,6 +1567,16 @@ async function poll() {
   if (state.run?.state === "running" || state.syncRun?.state === "running") state.timer = setTimeout(poll, 1250);
 }
 
+function probeWithdrawalInput(caption = "Withdrawal speed (mm/s)") {
+  const label = homeInput("withdrawal_speed_mm_s", caption);
+  const input = label.querySelector("input");
+  input.type = "number";
+  input.step = "any";
+  input.min = "0";
+  input.placeholder = "Twice approach speed";
+  return label;
+}
+
 async function start(program, mode, cornerOptions) {
   const heldStart = confirmedCartonStart(program, mode);
   const cornerStart = program.kind === "carton_corner_contact" && mode !== "demo";
@@ -1583,7 +1595,8 @@ async function start(program, mode, cornerOptions) {
     const payload = { program: program.execution_program || program.id, mode };
     if (program.kind === "return_to_home" && mode !== "demo") payload.options = homeOptions();
     if (program.kind === "directional_probe") {
-      const fields = [...document.querySelectorAll("#probe-options input")];
+      const fields = [...document.querySelectorAll("#probe-options input")]
+        .filter(input => input.name !== "withdrawal_speed_mm_s" || input.value !== "" || input.validity.badInput);
       const speed = fields.find(input => input.name === "speed_mm_s");
       if (speed?.validity.rangeOverflow) throw new Error(`Choose an approach speed at or below ${speed.max} mm/s.`);
       if (fields.some(input => !input.checkValidity() || input.valueAsNumber <= 0)) {
@@ -1609,6 +1622,13 @@ async function start(program, mode, cornerOptions) {
           }
           payload.options.worker_gripper_closed = true;
           Object.assign(payload.options, cornerOptions);
+          const withdrawal = document.querySelector('input[name="withdrawal_speed_mm_s"]');
+          if (cornerOptions?.facing_shift_mm !== undefined && withdrawal && (withdrawal.value !== "" || withdrawal.validity.badInput)) {
+            if (!withdrawal.checkValidity() || !(withdrawal.valueAsNumber > 0)) {
+              throw new Error("Enter a positive withdrawal speed in mm/s.");
+            }
+            payload.options.withdrawal_speed_mm_s = withdrawal.valueAsNumber;
+          }
         }
       } else {
         payload.options = {};

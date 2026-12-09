@@ -20,14 +20,14 @@ PROGRAM = 'directional-probe-v1'
 TASK = 'directional_probe'
 REFERENCE = WORKSPACE / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
 DEFAULTS = dict(max_travel_mm=30., speed_mm_s=SPEED_PRESETS_MM_S['normal'], force_threshold_n=4., repetitions=5,
-                precontact_advance_mm=0.)
+                precontact_advance_mm=0., withdrawal_speed_mm_s=None)
 
 
 def validate_request(options, mode='plan'):
     if options is None:
         return dict(DEFAULTS)
     if not isinstance(options, dict) or options.keys() - DEFAULTS.keys():
-        raise ValueError('Choose probe travel, speed, force threshold, repetitions and precontact advance.')
+        raise ValueError('Choose probe travel, approach and withdrawal speed, force threshold, repetitions and precontact advance.')
     settings = dict(DEFAULTS, **options)
     for key in ('max_travel_mm', 'speed_mm_s', 'force_threshold_n'):
         value = settings[key]
@@ -35,6 +35,9 @@ def validate_request(options, mode='plan'):
             raise ValueError(f'{key} must be a finite positive number.')
     if settings['speed_mm_s'] > MAX_APPROACH_SPEED_MM_S:
         raise ValueError(f'Approach speed must be at most {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
+    withdrawal = settings['withdrawal_speed_mm_s']
+    if withdrawal is not None and (type(withdrawal) not in (int, float) or not math.isfinite(withdrawal) or withdrawal <= 0.):
+        raise ValueError('Withdrawal speed must be a finite positive number.')
     if type(settings['repetitions']) is not int or settings['repetitions'] < 1:
         raise ValueError('Repetitions must be a positive integer.')
     advance = settings['precontact_advance_mm']
@@ -67,13 +70,16 @@ def catalog(runs, live):
                 ])
 
 
-def stage_and_run(progress, result, source, plan_path, review_speed):
+def stage_and_run(progress, result, source, plan_path, review_speed, *, pre_captured=None):
     output = progress.output
     stage = output / 'execution'
     stage.mkdir()
     remote = f'setup/tasks/directional-probe/{output.name}'
-    progress.update('motion_review', 'Capturing the held carton for Motion Review.', result=result)
-    capture = capture_review_photo(output, source, display_dir=stage)
+    if pre_captured is None:
+        progress.update('motion_review', 'Capturing the held carton for Motion Review.', result=result)
+        capture = capture_review_photo(output, source, display_dir=stage)
+    else:
+        capture = pre_captured
     photo, metadata = capture['photo'], capture['metadata']
     files = []
     if capture.get('display') is not None:
@@ -137,7 +143,8 @@ def run(args, progress, result):
     package = output / 'probe'
     plan_args = ['--reference', REFERENCE, '--output', package]
     for key, value in options.items():
-        plan_args.extend(('--' + key.replace('_', '-'), str(value)))
+        if value is not None:
+            plan_args.extend(('--' + key.replace('_', '-'), str(value)))
     source = None
     if args.mode != 'demo':
         if selected_runtime() is None:

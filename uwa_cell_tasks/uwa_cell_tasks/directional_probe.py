@@ -3,10 +3,13 @@
 import math
 
 import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.optimize import brentq
 
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
 from uwa_cell_motion.motion_envelope import MotionEnvelope
 from uwa_cell_tasks.reviewed_carton import TRACKING_TOLERANCE, bernstein_controls, check_boundaries
+from uwa_cell_tasks.timing import interpolation_peak
 
 
 SCHEMA = 'directional-probe-v1'
@@ -15,6 +18,7 @@ MARGIN_M = .040
 JOINT_LIMIT_RAD_S = .1
 ACCELERATION_RAD_S2 = .2
 JERK_RAD_S3 = 2.
+WITHDRAWAL_SPEED_FACTOR = 2.
 
 
 def vector(value, size):
@@ -44,6 +48,11 @@ def envelope(problem, arm, tool_point, joint_limit, tcp_limit):
     }, joint_limit, tcp_limit)
 
 
+def withdrawal_feed(approach, override, tcp_limit):
+    requested = WITHDRAWAL_SPEED_FACTOR * approach if override is None else override
+    return min(positive(requested, 'Withdrawal speed'), positive(tcp_limit, 'TCP limit'))
+
+
 def return_boxes(trajectory):
     """Enclose each forward quintic and every chord from a stop back to its lower knot."""
     controls = bernstein_controls(trajectory['points'])
@@ -53,6 +62,49 @@ def return_boxes(trajectory):
 
 def _point(positions, time_s):
     return dict(time=time_s, positions=list(positions), velocities=[0.] * 6, accelerations=[0.] * 6)
+
+
+def _continuous_return(positions, boxes, arm, tcp):
+    """Join the checked reverse chords with one rest-to-rest time law."""
+    distance = np.r_[0., np.cumsum(np.linalg.norm(np.diff(positions, axis=0), axis=1))]
+    progress = distance / distance[-1]
+    times = np.array([0., *(brentq(lambda t: t**3 * (10. + t * (-15. + 6. * t)) - s, 0., 1.)
+                            for s in progress[1:-1]), 1.])
+    spline = CubicSpline(times, positions, bc_type='clamped')
+    velocities = spline(times, 1)
+    accelerations = spline(times, 2)
+    velocities[[0, -1]] = accelerations[[0, -1]] = 0.
+
+    def points(scale=1., *, round_times=False):
+        return [dict(time=round(float(t * scale) * 1e9) / 1e9 if round_times else float(t * scale),
+                     positions=q.tolist(), velocities=(v / scale).tolist(),
+                     accelerations=(a / scale**2).tolist())
+                for t, q, v, a in zip(times, positions, velocities, accelerations, strict=True)]
+
+    def outside_boxes(commands):
+        controls = bernstein_controls(commands)
+        return ((controls < boxes[:, 0, None, :] - 1e-12)
+                | (controls > boxes[:, 1, None, :] + 1e-12)).any(axis=(1, 2))
+
+    # The stop can sit off the nominal spline. Quench tangents at knots whose
+    # controls leave the certified joint box, while keeping unaffected spans continuous.
+    while True:
+        bad = np.flatnonzero(outside_boxes(points()))
+        if not len(bad):
+            break
+        knots = np.unique(np.r_[bad, bad + 1])
+        if not (velocities[knots].any() or accelerations[knots].any()):
+            raise ValueError('The continuous return leaves the checked probe corridor')
+        velocities[knots] = accelerations[knots] = 0.
+
+    trajectory = dict(points=points())
+    scale = max(math.sqrt(interpolation_peak(trajectory, 2) / ACCELERATION_RAD_S2),
+                (interpolation_peak(trajectory, 3) / JERK_RAD_S3) ** (1. / 3.))
+    scale *= tcp.time_scale(arm, points(scale))
+    controller_points = points(scale * 1.000001, round_times=True)
+    if outside_boxes(controller_points).any():
+        raise ValueError('Controller time rounding leaves the checked probe return corridor')
+    return controller_points
 
 
 def probe_return(probe, stopped_state, phase_s, *, problem):
@@ -82,9 +134,9 @@ def probe_return(probe, stopped_state, phase_s, *, problem):
     positions = np.asarray([p['positions'] for p in points[:interval + 1]][::-1], dtype=float)
     start = {name: float(stopped_state[name]) for name in JOINTS}
     destination = dict(start, **dict(zip(names, points[0]['positions'], strict=True)))
-    trajectory = [_point(stop.tolist(), 0.)]
-    clock_ns = 0
     tcp = envelope(problem, arm, limits['tool0_point_m'], limits['joint_limit_rad_s'], limits['tcp_limit_m_s'])
+    vertices = [stop]
+    boxes = []
     for box, target in zip(joint_boxes[interval::-1], positions, strict=True):
         # Every rest-to-rest quintic is a monotonic interpolation of its two
         # endpoints. The qualified joint interval covers the entire chord.
@@ -92,17 +144,25 @@ def probe_return(probe, stopped_state, phase_s, *, problem):
             raise ValueError('The measured stop cannot connect inside the checked probe return corridor')
         step = float(np.max(np.abs(stop - target)))
         if step > 1e-12:
+            vertices.append(target)
+            boxes.append(box)
+        stop = target
+    if not boxes:
+        return None
+    if limits.get('continuous'):
+        trajectory = _continuous_return(np.asarray(vertices), np.asarray(boxes), arm, tcp)
+    else:
+        trajectory = [_point(vertices[0], 0.)]
+        clock_ns = 0
+        for first_q, last_q in zip(vertices, vertices[1:]):
+            step = float(np.max(np.abs(last_q - first_q)))
             seconds = max(1.875 * step / limits['joint_limit_rad_s'],
                           math.sqrt((10. * math.sqrt(3.) / 3.) * step / ACCELERATION_RAD_S2),
                           (60. * step / JERK_RAD_S3) ** (1. / 3.))
-            first = _point(stop.tolist(), 0.)
-            last = _point(target.tolist(), max(seconds, 1e-8))
-            step_ns = math.ceil(seconds * tcp.time_scale(arm, [first, last]) * 1e9)
-            clock_ns += step_ns
-            trajectory.append(_point(target.tolist(), clock_ns / 1e9))
-        stop = target
-    if len(trajectory) == 1:
-        return None
+            first = _point(first_q, 0.)
+            last = _point(last_q, max(seconds, 1e-8))
+            clock_ns += math.ceil(seconds * tcp.time_scale(arm, [first, last]) * 1e9)
+            trajectory.append(_point(last_q, clock_ns / 1e9))
     tcp.check_trajectory(arm, trajectory)
     duration = trajectory[-1]['time']
     return dict(phase='return_' + probe['label'], arms=[arm], start=start, end=destination,
@@ -130,8 +190,14 @@ def validate_probe_plan(plan, problem):
         raise ValueError('The qualified direction must be normalized')
     probe_envelope = envelope(problem, arm, plan['tool0_point_m'], joint_limit, speed)
     transport_envelope = envelope(problem, arm, plan['tool0_point_m'], joint_limit, plan['limits']['tcp_m_s'])
+    continuous_return = 'withdrawal_speed_m_s' in plan['settings']
+    return_speed = plan['settings'].get('withdrawal_speed_m_s', speed)
+    if continuous_return and withdrawal_feed(speed, return_speed, plan['limits']['tcp_m_s']) != return_speed:
+        raise ValueError('Withdrawal exceeds the approved TCP limit')
+    return_envelope = envelope(problem, arm, plan['tool0_point_m'], joint_limit, return_speed)
     current = plan['start']
-    corners = plan.get('scope') in ('facing', 'all')
+    wall_sides = {'facing': ('max',), 'opposite': ('min',), 'all': ('max', 'min')}.get(plan.get('scope'))
+    corners = wall_sides is not None
     holder_envelopes = {rid: envelope(problem, rid, (0., 0., 0.), joint_limit, plan['limits']['tcp_m_s'])
                         for rid in holders} if corners else {}
     vector([current[name] for name in JOINTS], len(JOINTS))
@@ -179,13 +245,14 @@ def validate_probe_plan(plan, problem):
             record = entry['checked_return']
             proof = group['qualification']
             if (record['tool0_point_m'] != plan['tool0_point_m'] or record['joint_limit_rad_s'] != joint_limit
-                    or record['tcp_limit_m_s'] != speed
+                    or record['tcp_limit_m_s'] != return_speed
+                    or record.get('continuous', False) is not continuous_return
                     or record['minimum_neighbor_gap_m'] != proof['minimum_neighbor_gap_m']
                     or not 0. < proof['tracking_upper_axial_travel_m'] <= entry['travel_m']
                     or record['checked_intervals'] != len(group['trajectories'][arm]['points']) - 1):
                 raise ValueError('The return evidence differs from the checked stroke')
             check_group(group, current, probe_envelope)
-            check_group(entry['nominal_return'], group['end'], probe_envelope)
+            check_group(entry['nominal_return'], group['end'], return_envelope)
             if entry['nominal_return']['end'] != current:
                 raise ValueError('The checked return must lead back to the stroke origin')
             contact_strokes += entry['expects_contact'] is not False
@@ -196,8 +263,7 @@ def validate_probe_plan(plan, problem):
     if current != plan['end'] or contact_strokes != plan['settings']['repetitions']:
         raise ValueError('The reviewed sequence is incomplete')
     if corners:
-        sides = ('max', 'min') if plan['scope'] == 'all' else ('max',)
-        targets = {f'x_{x}_y_{y}_z_{z}' for x in ('min', 'max') for y in sides for z in ('min', 'max')}
+        targets = {f'x_{x}_y_{y}_z_{z}' for x in ('min', 'max') for y in wall_sides for z in ('min', 'max')}
         if (len(corner_ids) != len(targets) or set(corner_ids) != targets or corner_ids != plan['corner_ids']
                 or plan['sequence'][-1]['group']['phase'] != f'retreat_{corner_ids[-1]}'
                 or plan['sequence'][-1]['group']['arms'] != [arm]):

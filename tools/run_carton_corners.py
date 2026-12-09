@@ -2,6 +2,7 @@
 """Plan eight held-carton corners or review real contact on the facing side."""
 
 import argparse
+import math
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -35,7 +36,12 @@ def validate_request(options, mode='plan'):
     if isinstance(options, dict) and 'all_sides' in options:
         if mode != 'live' or type(options['all_sides']) is not bool or 'facing_shift_mm' not in options:
             raise ValueError('Choose a live facing presentation for the continuous eight-corner route.')
-    held = ({key: value for key, value in options.items() if key not in (closed, 'facing_shift_mm', 'all_sides')}
+    if isinstance(options, dict) and 'withdrawal_speed_mm_s' in options:
+        speed = options['withdrawal_speed_mm_s']
+        if 'facing_shift_mm' not in options or type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0.:
+            raise ValueError('Choose a finite positive withdrawal speed for continuous corner probing.')
+    held = ({key: value for key, value in options.items()
+             if key not in (closed, 'facing_shift_mm', 'all_sides', 'withdrawal_speed_mm_s')}
             if isinstance(options, dict) else options)
     validate_held_request(held, mode=mode)
 
@@ -71,6 +77,22 @@ def task_status(out, task=TASK):
     raw = logged_command(n100('exec bash "$PWD/review.sh" status --task "$1" --json', task),
                          out / 'corner-settings.log', 15, separate_stdout=True)
     return json.loads(raw)
+
+
+def recent_corner_seed(runs, model_identity):
+    results = sorted(runs.glob('*/execution/result.json'), key=lambda path: path.stat().st_mtime, reverse=True)
+    for result in results:
+        plan = result.parents[1] / 'corners/plan.json'
+        if not plan.is_file():
+            continue
+        try:
+            candidate = load_json(plan)
+            if (candidate.get('qualified') is True and candidate.get('model_identity') == model_identity
+                    and load_json(result).get('success') is True):
+                return plan
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
 
 
 def stage_and_run(progress, result, source, status, plan_path):
@@ -198,6 +220,10 @@ def run(args, progress, result):
         else:
             scope = 'all' if all_sides else 'facing'
             plan_args += ['--scope', scope, '--continuous', '--facing-shift-mm', str(facing_shift_mm)]
+            if 'withdrawal_speed_mm_s' in options:
+                plan_args += ['--withdrawal-speed-mm-s', str(options['withdrawal_speed_mm_s'])]
+            if seed := recent_corner_seed(args.runs, snapshot.get('model_identity')):
+                plan_args += ['--corner-seed-plan', seed]
 
     progress.update('planning', 'Checking eight corners and the carton presentation.' if all_sides else
                     'Checking four facing corners.' if facing_shift_mm is not None else

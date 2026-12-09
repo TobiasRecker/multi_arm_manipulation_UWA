@@ -15,6 +15,15 @@ neue Läufe. Eine Erhöhung kann nach weiteren Tests bewertet werden. Die
 passenden Grenzwerte beider Kontaktflächen stehen in der
 [Asset Library](object_scan_library.md#taktile-lokalisierung).
 
+Für den Weg vom gemessenen Stopp zurück zum Vorhaltepunkt ist der
+Sollvorschub standardmäßig doppelt so hoch wie beim Antasten. Die Program
+Library bietet einen optionalen Wert unter **Withdrawal speed (mm/s)**.
+Im CLI gilt `--withdrawal-speed-mm-s`, im Python-Aufruf `withdrawal_speed_m_s`.
+Die Bahn verbindet die geprüften Rückzugsintervalle von Stillstand zu
+Stillstand und hält die freigegebenen TCP-, Gelenk-, Beschleunigungs- und
+Ruckgrenzen ein. Diese Grenzen und kurze Wege können den erreichbaren
+Vorschub begrenzen.
+
 Der N100-Controller tariert an jedem freien Vorpunkt. Er prüft die axiale
 Kraftänderung mit dem Gerätezeitstempel aus demselben RTDE-Paket. Bei einem
 Treffer bremst er auf der geprüften Bahn. Die Kraftschwelle ist der Auslösewert.

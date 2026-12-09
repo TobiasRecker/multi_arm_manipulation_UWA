@@ -334,16 +334,31 @@ def run_sequence(client, plan, problem, result, trace_rows, save):
 
     with capture_forces(problem.profiles, arms) as (samples, trace_errors):
         result['trace_errors'] = trace_errors
+        completed_coupled_arms = set()
         for entry in plan['sequence']:
             if entry['kind'] == 'motion':
                 group = entry['group']
                 result['dispatch_started'] = True
                 print(f'PROBE_PHASE {group["phase"]}', flush=True)
                 if len(group['arms']) > 1:
+                    shared_arms = completed_coupled_arms.intersection(group['arms'])
+                    if shared_arms:
+                        # The action result and the protection status arrive on separate channels.
+                        def previous_actions_cleared():
+                            channels = (client.protection_status or {}).get('arms', {})
+                            return all(channels.get(rid, {}).get('action_active') is False for rid in shared_arms)
+
+                        try:
+                            client.wait(previous_actions_cleared, timeout=.5)
+                        except TimeoutError:
+                            pass  # follow_loaded reports any still-active controller before dispatch.
                     follow_loaded(client, group, {})
+                    completed_coupled_arms = set(group['arms'])
                 else:
                     follow_unloaded(client, group, {})
+                    completed_coupled_arms.clear()
                 continue
+            completed_coupled_arms.clear()
             axis = np.asarray(entry['axis_world'], float)
             label = entry['label']
             print(f'PROBE_PHASE {label}', flush=True)
@@ -431,15 +446,21 @@ def run(args):
         advance = settings.get('precontact_advance_m', 0.)
         if advance:
             meta['reason'] += f'The probe starts {1000 * advance:g} mm closer to the nominal surface. '
+        if 'withdrawal_speed_m_s' in settings:
+            meta['reason'] += f"Withdrawal feed limit {1000 * settings['withdrawal_speed_m_s']:g} mm/s. "
         if image:
             meta['capture_sha256'] = image['original_sha256']
         review_timeout_s = DEFAULT_REVIEW_TIMEOUT_S
-        if plan.get('scope') in ('facing', 'all'):
-            facing = plan['scope'] == 'facing'
+        titles = {'facing': 'Four facing carton contacts',
+                  'opposite': 'Four opposite carton contacts', 'all': 'Eight carton contacts'}
+        if plan.get('scope') in titles:
             review_timeout_s = CORNER_REVIEW_TIMEOUT_S
-            meta.update(summary='Four facing carton contacts · Normal' if facing else 'Eight carton contacts · Normal',
+            title = titles[plan['scope']]
+            preset = settings.get('speed_preset', 'normal').capitalize()
+            meta.update(summary=f'{title} · {preset}',
                         corner_count=len(plan['corner_ids']), approval_timeout_s=review_timeout_s)
-            insets = sorted({round(1000 * p['wall_inset_m'], 1) for p in plan['sequence'] if p['kind'] == 'probe'})
+            insets = sorted({round(1000 * inset, 1) for p in plan['sequence'] if p['kind'] == 'probe'
+                             for inset in (p['edge_insets_m'] if 'edge_insets_m' in p else [p['wall_inset_m']])})
             distance = '–'.join(f'{value:g}' for value in (insets[0], insets[-1])) if len(insets) > 1 else f'{insets[0]:g}'
             meta['reason'] += (f'Wall targets sit {distance} mm in from each adjoining edge. '
                                'Left rear retracts and the right arms keep holding at the final position. '

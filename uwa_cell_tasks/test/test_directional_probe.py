@@ -59,8 +59,10 @@ def forward():
 
 
 @pytest.mark.parametrize('phase', [.02, .2, .3, .44, .77, .9])
-def test_reverse_prefix_starts_at_measured_joints(forward, phase):
+@pytest.mark.parametrize('continuous', [False, True])
+def test_reverse_prefix_starts_at_measured_joints(forward, phase, continuous):
     problem, entry, arm, names, state, curve = forward
+    entry['checked_return']['continuous'] = continuous
     actual = curve(phase)
     actual[1] += .0002
     state.update(zip(names, actual, strict=True))
@@ -84,6 +86,37 @@ def test_reverse_uses_adjacent_certified_interval(forward):
     state.update(zip(names, q, strict=True))
     withdrawal = probe.probe_return(entry, state, .299, problem=problem)
     assert withdrawal['trajectories'][arm]['points'][1]['positions'][0] == .001
+
+
+def test_continuous_reverse_reuses_certified_intervals_and_skips_knot_stops(forward):
+    problem, entry, arm, names, state, curve = forward
+    phase = .8
+    measured = curve(phase)
+    measured[1] += .0002
+    state.update(zip(names, measured, strict=True))
+    legacy = probe.probe_return(entry, state, phase, problem=problem)
+    entry['checked_return'].update(continuous=True, tcp_limit_m_s=.010)
+    withdrawal = probe.probe_return(entry, state, phase, problem=problem)
+    trajectory = withdrawal['trajectories'][arm]
+    points = trajectory['points']
+    assert withdrawal['start'] == state
+    assert withdrawal['end'] == legacy['end']
+    assert withdrawal['duration_s'] < legacy['duration_s']
+    assert any(any(point['velocities']) for point in points[1:-1])
+    assert not any(points[0]['velocities']) and not any(points[-1]['velocities'])
+    boxes = probe.return_boxes(entry['group']['trajectories'][arm])[::-1]
+    controls = probe.bernstein_controls(points)
+    assert np.all(controls >= boxes[:, 0, None, :])
+    assert np.all(controls <= boxes[:, 1, None, :])
+    assert interpolation_peak(trajectory, 2) <= probe.ACCELERATION_RAD_S2
+    assert interpolation_peak(trajectory, 3) <= probe.JERK_RAD_S3
+
+
+@pytest.mark.parametrize(('override', 'tcp_limit', 'expected'), [
+    (None, .083, .020), (.012, .083, .012), (.080, .050, .050),
+])
+def test_withdrawal_feed_defaults_to_double_and_respects_override(override, tcp_limit, expected):
+    assert probe.withdrawal_feed(.010, override, tcp_limit) == expected
 
 
 def test_reverse_missing_geometric_coverage(forward):

@@ -21,9 +21,11 @@ def test_probe_options_are_shared_between_demo_and_live():
     assert library.validate_request({'force_threshold_n': 6, 'speed_mm_s': 10}, 'live') == dict(
         library.DEFAULTS, force_threshold_n=6, speed_mm_s=10)
     assert library.validate_request({'precontact_advance_mm': 3.5}, 'live')['precontact_advance_mm'] == 3.5
+    assert library.validate_request({'withdrawal_speed_mm_s': 12})['withdrawal_speed_mm_s'] == 12
     for invalid in ({'speed_mm_s': float('nan')}, {'force_threshold_n': False},
                     {'repetitions': 1.5}, {'max_travel_mm': -1.}, {'precontact_advance_mm': -1.},
-                    {'precontact_advance_mm': float('inf')}, {'precontact_advance_mm': True}, {'arm': 'left_rear'}):
+                    {'precontact_advance_mm': float('inf')}, {'precontact_advance_mm': True}, {'arm': 'left_rear'},
+                    {'withdrawal_speed_mm_s': 0}, {'withdrawal_speed_mm_s': float('inf')}):
         with pytest.raises(ValueError):
             library.validate_request(invalid)
 
@@ -77,7 +79,9 @@ def test_executor_resolves_relative_staged_plan_before_building_model(monkeypatc
     assert json.loads(path.with_name('execution.json').read_text())['error'] == 'model test finished'
 
 
-@pytest.mark.parametrize(('scope', 'review_timeout_s'), [('carton_center', 900), ('facing', 1800), ('all', 1800)])
+@pytest.mark.parametrize(('scope', 'review_timeout_s'), [
+    ('carton_center', 900), ('facing', 1800), ('opposite', 1800), ('all', 1800),
+])
 def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch, tmp_path, scope, review_timeout_s):
     arm = 'left_rear'
     holders = ['right_front', 'right_rear']
@@ -119,6 +123,36 @@ def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch,
     client.spin_once.assert_called_once()
     store.begin_component.assert_called_once()
     dispatch.assert_called_once()
+
+
+def test_next_coupled_transfer_processes_lagging_completion_status(monkeypatch):
+    arms = ['left_rear', 'right_front', 'right_rear']
+    plan = dict(arm=arms[0], holders=arms[1:], tool0_point_m=[0, 0, 0],
+                sequence=[dict(kind='motion', group=dict(arms=arms, phase=phase))
+                          for phase in ('upright', 'opposite')])
+    channels = {arm: {'action_active': False} for arm in arms}
+    client = SimpleNamespace(protection_status={'arms': channels})
+    events = []
+
+    def follow(_client, group, _segment):
+        assert all(not channel['action_active'] for channel in channels.values())
+        events.append(group['phase'])
+        channels['right_front']['action_active'] = True
+
+    def wait(predicate, *, timeout):
+        assert timeout > 0 and not predicate()
+        channels['right_front']['action_active'] = False
+        events.append('acknowledged')
+        assert predicate()
+
+    client.wait = wait
+    monkeypatch.setattr(execution, 'Chain', lambda *args: SimpleNamespace(forward=lambda _: np.eye(4)))
+    monkeypatch.setattr(execution, 'capture_forces', lambda *_: nullcontext((None, {})))
+    monkeypatch.setattr(execution, 'follow_loaded', follow)
+
+    execution.run_sequence(client, plan, SimpleNamespace(original_description='', profiles={}), {}, [], lambda: None)
+
+    assert events == ['upright', 'acknowledged', 'opposite']
 
 
 def test_worker_pose_and_independent_signed_holder_sum():

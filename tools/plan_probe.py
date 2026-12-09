@@ -25,7 +25,7 @@ from uwa_cell_motion.carton_paths import solve_near
 from uwa_cell_motion.smooth_paths import curve_bounds, plan_segment, sample_segment
 from uwa_cell_tasks.directional_probe import (
     ACCELERATION_RAD_S2, JOINT_LIMIT_RAD_S, JOINTS, JERK_RAD_S3, MARGIN_M, SCHEMA,
-    direction, envelope, positive, probe_return, return_boxes, validate_probe_plan, vector,
+    direction, envelope, positive, probe_return, return_boxes, validate_probe_plan, vector, withdrawal_feed,
 )
 from uwa_cell_tasks.reviewed_carton import TRACKING_TOLERANCE, preview_model as portable_preview_model
 from uwa_cell_tasks.timing import interpolation_peak
@@ -105,7 +105,7 @@ def _controller_points(rows, distance, speed, joint_limit, tcp, arm):
 
 def plan_probe(problem, start, *, arm, tool0_point_m, direction_xyz, direction_frame,
                max_travel_m, speed_m_s, force_threshold_n, joint_limit_rad_s,
-               label, clearance, solve=None, expects_contact=None):
+               label, clearance, solve=None, expects_contact=None, withdrawal_speed_m_s=None):
     """Qualify a single-axis stroke for an explicitly bound tool and collision scene."""
     tool = vector(tool0_point_m, 3)
     travel = positive(max_travel_m, 'Probe travel')
@@ -190,8 +190,9 @@ def plan_probe(problem, start, *, arm, tool0_point_m, direction_xyz, direction_f
     if deviation > AXIAL_TOLERANCE_M or gap < MARGIN_M or geometric_clearance <= 0.:
         raise ValueError('The continuous probe or its withdrawal leaves the checked corridor')
     planned_end = dict(start, **dict(zip(names, points[-1]['positions'], strict=True)))
-    checked_return = dict(tool0_point_m=tool.tolist(), joint_limit_rad_s=joint_limit, tcp_limit_m_s=speed,
-                          minimum_neighbor_gap_m=gap, checked_intervals=len(points) - 1)
+    return_speed = withdrawal_feed(speed, withdrawal_speed_m_s, .25)
+    checked_return = dict(tool0_point_m=tool.tolist(), joint_limit_rad_s=joint_limit, tcp_limit_m_s=return_speed,
+                          continuous=True, minimum_neighbor_gap_m=gap, checked_intervals=len(points) - 1)
     duration = trajectory['duration_s']
     group = dict(phase=label, arms=[arm], start=start, end=planned_end, duration_s=duration,
                  trajectories={arm: trajectory}, qualification=dict(
@@ -227,7 +228,7 @@ def _distance(model, worker, positions):
 
 def probe_plan(problem, start, *, output, arm, tool_profile, direction_xyz, direction_frame,
                max_travel_m, speed_m_s, force_threshold_n, clearance, speed_percent=100 / 3,
-               holders=(), grasp_binding=None, executable=False):
+               holders=(), grasp_binding=None, executable=False, withdrawal_speed_m_s=None):
     """Build a one-stroke recipe from a cell scene with the loaded tool attached.
 
     The scene-specific clearance callback proves each returned joint box and
@@ -240,10 +241,12 @@ def probe_plan(problem, start, *, output, arm, tool_profile, direction_xyz, dire
     out.mkdir(parents=True, exist_ok=False)
     tool_profile = dict(tool_profile, tool0_point_m=vector(tool_profile['tool0_point_m'], 3).tolist())
     limits = drawing.drawing_limits(speed_percent)
+    return_speed = withdrawal_feed(speed_m_s, withdrawal_speed_m_s, limits['tcp_m_s'])
     entry = plan_probe(problem, start, arm=arm, tool0_point_m=tool_profile['tool0_point_m'],
                        direction_xyz=direction_xyz, direction_frame=direction_frame,
                        max_travel_m=max_travel_m, speed_m_s=speed_m_s, force_threshold_n=force_threshold_n,
-                       joint_limit_rad_s=limits['joint_rad_s'], clearance=clearance, label='probe')
+                       joint_limit_rad_s=limits['joint_rad_s'], clearance=clearance, label='probe',
+                       withdrawal_speed_m_s=return_speed)
     group, withdrawal = entry['group'], entry['nominal_return']
     duration = group['duration_s'] + withdrawal['duration_s']
     qualified_start = group['start']
@@ -252,6 +255,7 @@ def probe_plan(problem, start, *, output, arm, tool_profile, direction_xyz, dire
                 tool_profile=tool_profile, executable=executable, qualified=True, success=True,
                 robot_commands_sent=False, start=qualified_start, end=qualified_start,
                 sequence=[entry], settings=dict(max_travel_m=max_travel_m, speed_m_s=speed_m_s,
+                                                withdrawal_speed_m_s=return_speed,
                                                 force_threshold_n=force_threshold_n, repetitions=1),
                 speed_percent=speed_percent, limits=limits, grasp_binding=grasp_binding or {},
                 proof=dict(minimum_neighbor_gap_m=group['qualification']['minimum_neighbor_gap_m'],
@@ -426,6 +430,7 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
     rejections = Counter() if rejections is None else rejections
     defaults = dict(arm=worker, tool0_point_m=planner.tool_point, direction_frame='world',
                     joint_limit_rad_s=scene.limits['joint_rad_s'], speed_m_s=settings['speed_m_s'],
+                    withdrawal_speed_m_s=settings['withdrawal_speed_m_s'],
                     force_threshold_n=settings['force_threshold_n'])
     travel = settings['max_travel_m']
     names = drawing.joint_names(worker)
@@ -508,7 +513,7 @@ def _plan_carton_sequence(planner, settings, *, use_preposition=False, connector
 def plan_carton_probe(output, reference=DEFAULT_REFERENCE, *, bind_held_run=None, snapshot_file=None,
                       repeat_from=None, layout=None, speed_percent=100 / 3, max_travel_m=.03,
                       speed_m_s=SPEED_PRESETS_MM_S['normal'] / 1000, force_threshold_n=4., repetitions=5,
-                      precontact_advance_m=0.):
+                      precontact_advance_m=0., withdrawal_speed_m_s=None):
     if (type(precontact_advance_m) not in (int, float) or not math.isfinite(precontact_advance_m)
             or precontact_advance_m < 0.):
         raise ValueError('Precontact advance must be a finite nonnegative number')
@@ -529,6 +534,8 @@ def plan_carton_probe(output, reference=DEFAULT_REFERENCE, *, bind_held_run=None
                 contact_links=list(PHYSICAL_LINKS))
     scene = build_scene(out, Path(reference), tool, speed_percent, lift=bind_held_run,
                         snapshot=snapshot_file, repeat=repeat_from, layout_path=layout)
+    settings['withdrawal_speed_m_s'] = withdrawal_feed(settings['speed_m_s'], withdrawal_speed_m_s,
+                                                       scene.limits['tcp_m_s'])
     if not scene.stationary_poses:
         problem, original = scene.teacher.problem, scene.teacher.offsets
         estimates = [problem.chains[arm].forward(scene.start) @ np.linalg.inv(original[arm])
@@ -587,6 +594,8 @@ def main():
     parser.add_argument('--max-travel-mm', type=float, default=30.)
     parser.add_argument('--speed-mm-s', type=float, default=SPEED_PRESETS_MM_S['normal'],
                         help=f'Approach speed for the carton, up to {MAX_APPROACH_SPEED_MM_S:g} mm/s.')
+    parser.add_argument('--withdrawal-speed-mm-s', type=float,
+                        help='Override the withdrawal feed. Defaults to twice the approach speed.')
     parser.add_argument('--force-threshold-n', type=float, default=4.)
     parser.add_argument('--repetitions', type=int, default=5)
     parser.add_argument('--precontact-advance-mm', type=float, default=0.,
@@ -596,6 +605,7 @@ def main():
                              snapshot_file=args.snapshot_file, repeat_from=args.repeat_from, layout=args.layout,
                              speed_percent=args.speed_percent, max_travel_m=args.max_travel_mm / 1000,
                              speed_m_s=args.speed_mm_s / 1000, force_threshold_n=args.force_threshold_n,
+                             withdrawal_speed_m_s=None if args.withdrawal_speed_mm_s is None else args.withdrawal_speed_mm_s / 1000,
                              repetitions=args.repetitions, precontact_advance_m=args.precontact_advance_mm / 1000)
     print(f"Checked {len(plan['sequence'])} phases, "
           f"minimum neighbor gap {1000 * plan['proof']['minimum_neighbor_gap_m']:.2f} mm, "
