@@ -77,11 +77,13 @@ def test_executor_resolves_relative_staged_plan_before_building_model(monkeypatc
     assert json.loads(path.with_name('execution.json').read_text())['error'] == 'model test finished'
 
 
-def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch, tmp_path):
+@pytest.mark.parametrize(('scope', 'review_timeout_s'), [('carton_center', 900), ('facing', 1800), ('all', 1800)])
+def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch, tmp_path, scope, review_timeout_s):
     arm = 'left_rear'
     holders = ['right_front', 'right_rear']
     arms = [arm, *holders]
-    plan = dict(executable=True, model_identity='model', arm=arm, holders=holders, start={},
+    plan = dict(executable=True, model_identity='model', arm=arm, holders=holders, start={}, scope=scope,
+                corner_ids=['corner'], sequence=[dict(kind='probe', wall_inset_m=.010)],
                 preview={'duration_s': 10.}, limits={'joint_rad_s': .1},
                 settings=dict(max_travel_m=.03, speed_m_s=.005, force_threshold_n=4., repetitions=5))
     path = tmp_path / 'plan.json'
@@ -108,10 +110,12 @@ def test_executor_waits_for_resume_acknowledgements_before_dispatch(monkeypatch,
     monkeypatch.setattr(execution, 'ReviewStore', lambda: store)
     monkeypatch.setattr(execution, 'motion_context', nullcontext)
     monkeypatch.setattr(execution, 'MinimalHardwareClient', lambda *args: client)
-    monkeypatch.setattr(execution, 'approval', lambda *args: nullcontext('review'))
+    approval = Mock(return_value=nullcontext('review'))
+    monkeypatch.setattr(execution, 'approval', approval)
     monkeypatch.setattr(execution, 'run_sequence', dispatch)
 
     assert execution.run(SimpleNamespace(plan=path, photo=None, review_speed_percent=100 / 3)) == 0
+    assert approval.call_args.kwargs['timeout_s'] == review_timeout_s
     client.spin_once.assert_called_once()
     store.begin_component.assert_called_once()
     dispatch.assert_called_once()

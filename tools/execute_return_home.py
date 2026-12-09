@@ -37,6 +37,7 @@ from uwa_cell_tasks.reviewed_carton import START_TOLERANCE, check_boundaries, sp
 
 TASK = "return_to_home"
 ARGS = Path("src/multi_arm_manipulation_UWA")
+DEFAULT_REVIEW_TIMEOUT_S = 15 * 60
 _DEFAULT_HARDWARE_PROBLEM = HardwareProblem
 
 
@@ -49,10 +50,10 @@ def sha(path):
 
 
 @contextmanager
-def approval(store, operation, meta, preview):
+def approval(store, operation, meta, preview, *, timeout_s=DEFAULT_REVIEW_TIMEOUT_S):
     identifier = store.submit(operation, meta, preview)
     claimed = False
-    deadline = time.monotonic() + 900.
+    deadline = time.monotonic() + timeout_s
     try:
         print(f"WAITING_FOR_{meta['stage'].upper()}_REVIEW {identifier}", flush=True)
         while not store.claim(identifier):

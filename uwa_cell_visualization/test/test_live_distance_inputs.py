@@ -35,6 +35,24 @@ def test_receive_uses_frame_intrinsics_and_depth_to_rgb_transform():
         camera._read(io.BytesIO(json.dumps(header).encode() + b'\n'))
 
 
+@pytest.mark.parametrize(('window', 'expected'), [(1, 1030), (3, 1000)])
+def test_receive_filters_unique_frames_and_preserves_ir_status(window, expected):
+    camera = CameraInput('test', [], 'oak', np.eye(4), temporal_frames=window)
+    wire = io.BytesIO()
+    wire.write(b'{"type":"ir","intensity":0.35,"detail":""}\n')
+    for sequence, values in enumerate([[1000, 1000], [1000, 1000], [1030, 0]]):
+        depth = np.asarray([values], dtype='<u2')
+        header = dict(type='depth', device_id='oak', width=2, height=1, sequence=sequence,
+                      device_time_s=sequence / 10.0, k=np.eye(3).tolist(),
+                      rgb_from_depth=np.eye(4).tolist(), bytes=depth.nbytes)
+        wire.write(json.dumps(header).encode() + b'\n' + depth.tobytes())
+    wire.seek(0)
+    camera._read(wire)
+    snapshot = camera.snapshot()
+    assert snapshot.ir_intensity == 0.35 and not snapshot.ir_detail
+    np.testing.assert_array_equal(snapshot.frame.depth_mm, [[expected, 0]])
+
+
 def test_arm_state_publishes_only_measured_fresh_joint_groups():
     live, old, invalid, missing = ROBOT_IDS
     records = {live: {'age_s': 0.1, 'q': [0.2] * 6}, old: {'age_s': 0.95, 'q': [0.1] * 6},

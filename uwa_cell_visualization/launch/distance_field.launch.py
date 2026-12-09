@@ -60,6 +60,9 @@ def setup(context):
                       'ssh_config': LaunchConfiguration('ssh_config'),
                       'layout_path': layout_path,
                       'slice_z': ParameterValue(LaunchConfiguration('slice_z'), value_type=float),
+                      'ir_oak4': ParameterValue(LaunchConfiguration('ir_oak4'), value_type=float),
+                      'ir_usb': ParameterValue(LaunchConfiguration('ir_usb'), value_type=float),
+                      'temporal_frames': ParameterValue(LaunchConfiguration('temporal_frames'), value_type=int),
                   }])
     arm_state = Node(package='uwa_cell_visualization', executable='live_arm_state',
                      namespace=NAMESPACE, output='screen',
@@ -88,6 +91,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('layout', default_value=str(default_layout_path())),
         DeclareLaunchArgument('slice_z', default_value='1.06', description='Slice height in world metres'),
+        DeclareLaunchArgument('ir_oak4', default_value='0.35', description='Ethernet dot projector (0 to 1)'),
+        DeclareLaunchArgument('ir_usb', default_value='0.35', description='USB dot projector (0 to 1)'),
+        DeclareLaunchArgument('temporal_frames', default_value='3', choices=['1', '3'],
+                              description='Temporal median window in frames (1 disables filtering)'),
         DeclareLaunchArgument('local_python', default_value=str(workspace / '.venvs/oak4/bin/python')),
         DeclareLaunchArgument('ssh_config', default_value=str(workspace / 'setup/n100/ssh_config')),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),

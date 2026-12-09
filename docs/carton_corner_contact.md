@@ -134,3 +134,6 @@ gekoppelte Präsentation über die aufrechte und geneigte Archivstellung.
 In der gedrehten Stellung tastet links hinten die vier Ziele auf `y_min`
 an. Die Motion Review bindet die Präsentation, alle acht Tastwege und
 die zugehörigen Rückzüge zu einem Paket.
+
+Für die Vier- und Acht-Ecken-Motion-Review öffnet sich ab Einreichung ein
+Freigabefenster von 30 Minuten.

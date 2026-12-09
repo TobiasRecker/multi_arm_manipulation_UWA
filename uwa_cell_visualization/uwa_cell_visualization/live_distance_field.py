@@ -9,7 +9,7 @@ import time
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Point
-from rcl_interfaces.msg import SetParametersResult
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
@@ -104,11 +104,17 @@ class LiveDistanceField(Node):
         local_python = self.declare_parameter('local_python', '').value
         ssh_config = self.declare_parameter('ssh_config', '').value
         layout_path = self.declare_parameter('layout_path', '').value
+        startup = ParameterDescriptor(read_only=True)
+        ir_oak4 = self.declare_parameter('ir_oak4', 0.35, startup).value
+        ir_usb = self.declare_parameter('ir_usb', 0.35, startup).value
+        self.temporal_frames = self.declare_parameter('temporal_frames', 3, startup).value
         initial_slice = self.get_parameter('slice_z').value
         if not self.valid_slice(initial_slice):
             raise ValueError(self.slice_error())
         self.add_on_set_parameters_callback(self.check_parameters)
-        self.cameras = make_camera_inputs(worker_path, local_python, ssh_config, layout_path)
+        self.cameras = make_camera_inputs(worker_path, local_python, ssh_config, layout_path,
+                                          ir_oak4=ir_oak4, ir_usb=ir_usb,
+                                          temporal_frames=self.temporal_frames)
 
         cloud_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.clouds = {
@@ -183,6 +189,8 @@ class LiveDistanceField(Node):
                 'age_s': age,
                 'sequence': None if frame is None else frame.sequence,
                 'valid_fraction': valid_fraction,
+                'ir_intensity': snapshot.ir_intensity,
+                'ir_detail': snapshot.ir_detail,
                 'detail': detail,
             }
         return active, camera_metrics
@@ -210,6 +218,10 @@ class LiveDistanceField(Node):
             if row['state'] == 'LIVE':
                 caption += (f'\n{row["fps"]:.1f}fps/{row["age_s"] * 1000:.0f}ms'
                             f'/{row["valid_fraction"]:.0%}-valid')
+                if row['ir_detail']:
+                    caption += '\nIR:unavailable'
+                elif row['ir_intensity'] is not None:
+                    caption += f'\nIR:{row["ir_intensity"]:.0%}'
             color = bright if row['state'] == 'LIVE' else (1.0, 0.72, 0.40)
             markers.append(text_marker(header, 'Inputs', index, caption,
                                        (-1.35, 0.0, 2.32 - 0.23 * (index - 1)), 0.073, color))
@@ -258,6 +270,7 @@ class LiveDistanceField(Node):
             'mode': mode,
             'iterations': self.iterations,
             'field_hz': field_hz,
+            'temporal_frames': self.temporal_frames,
             'cameras': camera_metrics,
             'slice_z_m': section.height_m,
             'slice_observed_cells': int(np.count_nonzero(section.state != UNKNOWN)),

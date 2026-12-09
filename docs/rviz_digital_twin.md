@@ -10,7 +10,7 @@ ros2 launch uwa_cell_visualization distance_field.launch.py
 ```
 
 The view uses the active calibrated `world` frame, the four measured arm poses,
-and passive stereo depth from Ethernet OAK4 and the N100 USB OAK-D Pro. The arm
+and stereo depth from Ethernet OAK4 and the N100 USB OAK-D Pro. The arm
 display shows the available measured joints. The gripper bodies are drawn with
 fixed geometry. The point clouds include the observed fingers and other surfaces
 where stereo returns are available.
@@ -22,6 +22,19 @@ no distance** means a valid ray traversed the voxel but the grid has no surface
 return. Toggle either camera cloud in RViz to compare their coverage and
 alignment. The two cameras acquire independently. The displayed frame age is
 measured since receipt on ROSmini.
+
+The IR dot projectors default to 35% on both cameras. The viewer displays the
+level accepted by each camera. The projector switches off when the camera
+session closes. A three-frame median reduces small depth fluctuations in each
+camera stream before generating the point clouds and field. Invalid pixels in
+the current frame stay unknown, and depth changes greater than 80 mm pass
+through immediately. Both the filter and projector levels are chosen at launch.
+For a passive reference without temporal filtering, use the following command.
+
+```bash
+ros2 launch uwa_cell_visualization distance_field.launch.py \
+  ir_oak4:=0.0 ir_usb:=0.0 temporal_frames:=1
+```
 
 Use `slice_z:=1.14` at launch for a different height, or adjust the running view
 with the following command. The display snaps to the closest grid layer.

@@ -246,6 +246,31 @@ def test_inactive_gripper_prevents_opening_the_whole_group(monkeypatch):
     assert not result["gripper_readiness"][ARMS[1]]["ready"]
 
 
+@pytest.mark.parametrize(('approve_after', 'expected_wait'), [(1000., 1000.), (None, 1800.)])
+def test_review_waits_for_the_configured_approval_window(monkeypatch, approve_after, expected_wait):
+    clock = SimpleNamespace(elapsed_s=0.)
+    withdrawn = []
+
+    def advance_clock(_delay):
+        clock.elapsed_s = min(clock.elapsed_s + 1000., 1800.)
+
+    monkeypatch.setattr(executor, 'time', SimpleNamespace(monotonic=lambda: clock.elapsed_s, sleep=advance_clock))
+    store = SimpleNamespace(submit=lambda *args: 'review',
+                            claim=lambda _: approve_after is not None and clock.elapsed_s >= approve_after,
+                            finish=lambda *args: 'done', withdraw=withdrawn.append)
+    review = executor.approval(store, 'corners', {'stage': 'motion'}, {}, timeout_s=1800.)
+
+    if approve_after is None:
+        with pytest.raises(TimeoutError, match='expired before approval'), review:
+            pytest.fail('An unapproved review must not dispatch')
+        assert withdrawn == ['review']
+    else:
+        with review as identifier:
+            assert identifier == 'review'
+        assert not withdrawn
+    assert clock.elapsed_s == expected_wait
+
+
 def test_home_trust_is_task_specific_and_never_auto_approves_high(tmp_path):
     store = ReviewStore(tmp_path)
     store.area("new", True)

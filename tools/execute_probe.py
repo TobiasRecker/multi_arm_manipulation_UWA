@@ -20,7 +20,10 @@ from geometry_msgs.msg import Vector3
 from unique_identifier_msgs.msg import UUID
 from xacro import XacroException
 
-from execute_return_home import approval, cancel_submitted_goals, check_start, follow_loaded, follow_unloaded, wait_for_reviewed_resume
+from execute_return_home import (
+    DEFAULT_REVIEW_TIMEOUT_S, approval, cancel_submitted_goals, check_start, follow_loaded, follow_unloaded,
+    wait_for_reviewed_resume,
+)
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 from uwa_cell_control.capture_rtde import OutputReader
@@ -45,6 +48,7 @@ INVENTORY = ROOT / 'config/hardware_inventory.yaml'
 MODEL_CONFIG = ROOT / 'uwa_cell_motion/config/hardware_carton_supported_trend.yaml'
 SUCCESS_OUTCOMES = {'force_limit', 'travel_exhausted'}
 TERMINAL_OUTCOMES = SUCCESS_OUTCOMES | {'canceled', 'measurement_unavailable', 'controller_error'}
+CORNER_REVIEW_TIMEOUT_S = 30 * 60
 
 
 class WrenchStream(OutputReader):
@@ -429,14 +433,17 @@ def run(args):
             meta['reason'] += f'The probe starts {1000 * advance:g} mm closer to the nominal surface. '
         if image:
             meta['capture_sha256'] = image['original_sha256']
+        review_timeout_s = DEFAULT_REVIEW_TIMEOUT_S
         if plan.get('scope') in ('facing', 'all'):
             facing = plan['scope'] == 'facing'
+            review_timeout_s = CORNER_REVIEW_TIMEOUT_S
             meta.update(summary='Four facing carton contacts · Normal' if facing else 'Eight carton contacts · Normal',
-                        corner_count=len(plan['corner_ids']))
+                        corner_count=len(plan['corner_ids']), approval_timeout_s=review_timeout_s)
             insets = sorted({round(1000 * p['wall_inset_m'], 1) for p in plan['sequence'] if p['kind'] == 'probe'})
             distance = '–'.join(f'{value:g}' for value in (insets[0], insets[-1])) if len(insets) > 1 else f'{insets[0]:g}'
             meta['reason'] += (f'Wall targets sit {distance} mm in from each adjoining edge. '
-                               'Left rear retracts and the right arms keep holding at the final position.')
+                               'Left rear retracts and the right arms keep holding at the final position. '
+                               f'The approval window is {review_timeout_s // 60} minutes.')
         elif holders:
             meta['reason'] += (f"One free stroke and {settings['repetitions']} centre contacts. "
                                'Both right arms hold and Left rear uses the closed, empty gripper.')
@@ -454,7 +461,7 @@ def run(args):
                 finally:
                     client.destroy_client(service)
                 with approval(store, 'directional-probe/' + output.parent.name + '/' + component,
-                              meta, preview) as ticket:
+                              meta, preview, timeout_s=review_timeout_s) as ticket:
                     client.connect()
                     wait_for_reviewed_resume(client, arms)
                     check_start(client, plan['start'], arms)
