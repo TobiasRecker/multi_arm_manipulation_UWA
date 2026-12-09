@@ -166,7 +166,7 @@ def _closed_scene(teacher, tool, directory):
         tool['tool0_point_m'] = ((front.min(axis=0) + front.max(axis=0)) / 2).tolist()
         tool['corners'] = {
             corner: dict(centered_carton_m=(signs * teacher.dimensions / 2).tolist())
-            for corner, signs in CORNERS.items() if signs[1] > 0
+            for corner, signs in CORNERS.items()
         }
     if not nominal and np.linalg.norm(tool_cloud - tool['tool0_point_m'], axis=1).min() > .015:
         raise ValueError('Measured contact point is not near the selected closed finger geometry')

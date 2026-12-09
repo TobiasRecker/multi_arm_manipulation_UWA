@@ -20,7 +20,7 @@ from geometry_msgs.msg import Vector3
 from unique_identifier_msgs.msg import UUID
 from xacro import XacroException
 
-from execute_return_home import approval, cancel_submitted_goals, check_start, follow_unloaded, wait_for_reviewed_resume
+from execute_return_home import approval, cancel_submitted_goals, check_start, follow_loaded, follow_unloaded, wait_for_reviewed_resume
 from lightweight_hardware_model import lightweight_hardware_problem
 from return_home_model import model_identity
 from uwa_cell_control.capture_rtde import OutputReader
@@ -335,7 +335,10 @@ def run_sequence(client, plan, problem, result, trace_rows, save):
                 group = entry['group']
                 result['dispatch_started'] = True
                 print(f'PROBE_PHASE {group["phase"]}', flush=True)
-                follow_unloaded(client, group, {})
+                if len(group['arms']) > 1:
+                    follow_loaded(client, group, {})
+                else:
+                    follow_unloaded(client, group, {})
                 continue
             axis = np.asarray(entry['axis_world'], float)
             label = entry['label']
@@ -426,7 +429,15 @@ def run(args):
             meta['reason'] += f'The probe starts {1000 * advance:g} mm closer to the nominal surface. '
         if image:
             meta['capture_sha256'] = image['original_sha256']
-        if holders:
+        if plan.get('scope') in ('facing', 'all'):
+            facing = plan['scope'] == 'facing'
+            meta.update(summary='Four facing carton contacts · Normal' if facing else 'Eight carton contacts · Normal',
+                        corner_count=len(plan['corner_ids']))
+            insets = sorted({round(1000 * p['wall_inset_m'], 1) for p in plan['sequence'] if p['kind'] == 'probe'})
+            distance = '–'.join(f'{value:g}' for value in (insets[0], insets[-1])) if len(insets) > 1 else f'{insets[0]:g}'
+            meta['reason'] += (f'Wall targets sit {distance} mm in from each adjoining edge. '
+                               'Left rear retracts and the right arms keep holding at the final position.')
+        elif holders:
             meta['reason'] += (f"One free stroke and {settings['repetitions']} centre contacts. "
                                'Both right arms hold and Left rear uses the closed, empty gripper.')
         result['settings'] = settings

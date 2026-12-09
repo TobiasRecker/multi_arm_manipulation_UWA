@@ -114,7 +114,7 @@ def offline_command(*args, checker_prefix=None):
     return [
         "/bin/bash", "-c",
         'source "$1" || exit $?; if [[ -n $2 ]]; then export AMENT_PREFIX_PATH="$2:$AMENT_PREFIX_PATH"; fi; '
-        'export PYTHONPATH="$3/uwa_cell_motion:${PYTHONPATH:-}"; '
+        'export PYTHONPATH="$3/uwa_cell_motion:$3/uwa_cell_tasks:${PYTHONPATH:-}"; '
         'shift 3; export ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST '
         'OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1; exec "$@"',
         "uwa-carton-program", environment, checker_prefix or "", REPO, *args,

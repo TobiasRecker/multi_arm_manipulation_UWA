@@ -20,6 +20,9 @@ def preview_groups(sequence):
     for item in sequence:
         if item['kind'] == 'motion':
             yield item['group']
+        elif 'nominal_return' in item:
+            yield item['group']
+            yield item['nominal_return']
         else:
             yield from (step['forward'] for step in item['steps'])
             yield from (step['reverse'] for step in reversed(item['steps']))

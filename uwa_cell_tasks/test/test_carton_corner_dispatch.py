@@ -126,9 +126,12 @@ def test_facing_shift_is_accepted_by_the_live_library_request():
     options = dict(held_carton_confirmed=True, left_grippers_empty=True, worker_gripper_closed=True,
                    facing_shift_mm=50)
     library.validate_request(options, mode='live')
+    library.validate_request(dict(options, all_sides=True), mode='live')
     library.validate_request(None, mode='plan')
     with pytest.raises(ValueError, match='rearward carton shift'):
         library.validate_request(dict(options, facing_shift_mm=-50), mode='live')
+    with pytest.raises(ValueError, match='continuous eight-corner route'):
+        library.validate_request(dict(options, all_sides='yes'), mode='live')
 
 
 @pytest.mark.parametrize(('target', 'object_status', 'busy', 'closed'), [

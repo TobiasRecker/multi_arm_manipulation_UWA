@@ -10,6 +10,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import plan_carton_corners as planning
 
 
+@pytest.mark.parametrize('corner_id', ['x_max_y_max_z_max', 'x_min_y_min_z_min'])
+def test_continuous_wall_targets_inset_both_adjacent_edges(monkeypatch, corner_id):
+    signs = planning.CORNERS[corner_id]
+    corner = signs * np.array([.22, .17, .09])
+    direction = np.array([0., signs[1], 0.])
+    planner = SimpleNamespace(continuous_feed=.0175, teacher=SimpleNamespace(triangles=[]))
+    monkeypatch.setattr(planning, 'first_surface', lambda triangles, point, outward: point)
+
+    targets = planning.CornerPlanner.side_contact_surfaces(planner, corner, direction, signs)
+
+    np.testing.assert_allclose(targets[0], corner - signs * [.010, 0., .010])
+    np.testing.assert_allclose(targets[1], corner - signs * [.011, 0., .011])
+
+
 def test_default_physical_search_has_27_mm_clearance_and_3_mm_depth():
     physical = planning.read_recipe(planning.DEFAULT_PHYSICAL_RECIPE, physical=True)
     virtual = planning.read_recipe(planning.DEFAULT_RECIPE)

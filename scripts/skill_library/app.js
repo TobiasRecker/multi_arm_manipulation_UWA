@@ -619,7 +619,7 @@ function actions(program) {
       section.append(label);
     }
     if (corners) {
-      section.append(element("p", "", "Review four facing corners includes a 50 mm rearward carton shift. The two right arms hold the carton there after the last retreat."));
+      section.append(element("p", "", "Both multi-corner reviews use the continuous Normal probe (17.5 mm/s). The eight-corner path includes a carton presentation for the opposite side."));
       if (program.contact_geometry === "nominal") {
         section.append(element("p", "", "The first contact uses the nominal closed gripper and carton geometry. The search follows the gripper approach axis for up to 30 mm."));
       }
@@ -776,7 +776,8 @@ function actions(program) {
   } else if (corners) {
     buttons.append(startButton(program, "plan", "Plan corners", "secondary"),
       startButton(program, "live", "Review first corner", "secondary"),
-      startButton(program, "live", "Review four facing corners", "primary", { facing_shift_mm: 50 }));
+      startButton(program, "live", "Review four facing corners", "primary", { facing_shift_mm: 0 }),
+      startButton(program, "live", "Review eight corners", "secondary", { facing_shift_mm: 0, all_sides: true }));
     if (program.demo_available) buttons.append(startButton(program, "demo", "Plan from archived grasp", "secondary"));
   } else if (probe) {
     buttons.append(startButton(program, "plan", "Plan probe series", "secondary"),
@@ -897,9 +898,10 @@ function summarizeResult(result, mode) {
   }
   if (Array.isArray(result.corner_ids)) {
     const facing = mode === "live" && result.corner_ids.length === 4;
-    if (mode !== "live" || facing) rows.push(["Corner order", result.corner_ids.join(" → ")]);
-    if (!facing) rows.push(["First corner", result.first_corner]);
-    rows.push([facing ? "Facing-side path" : mode === "live" ? "First-corner path" : "Eight-corner path",
+    const single = mode === "live" && result.corner_ids.length === 1;
+    if (single) rows.push(["First corner", result.first_corner]);
+    else rows.push(["Corner order", result.corner_ids.join(" → ")]);
+    rows.push([facing ? "Facing-side path" : single ? "First-corner path" : "Eight-corner path",
       result.qualified === true ? "OFFLINE QUALIFIED" : "INCOMPLETE"]);
     rows.push(["Blocker", result.blocked_reason]);
     if (Number.isFinite(result.duration_s)) rows.push(["Nominal motion", `${result.duration_s.toFixed(1)} s`]);

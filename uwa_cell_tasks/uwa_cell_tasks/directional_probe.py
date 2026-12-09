@@ -6,7 +6,7 @@ import numpy as np
 
 from uwa_cell_motion.common import ROBOT_IDS, joint_names
 from uwa_cell_motion.motion_envelope import MotionEnvelope
-from uwa_cell_tasks.reviewed_carton import TRACKING_TOLERANCE, bernstein_controls
+from uwa_cell_tasks.reviewed_carton import TRACKING_TOLERANCE, bernstein_controls, check_boundaries
 
 
 SCHEMA = 'directional-probe-v1'
@@ -131,35 +131,48 @@ def validate_probe_plan(plan, problem):
     probe_envelope = envelope(problem, arm, plan['tool0_point_m'], joint_limit, speed)
     transport_envelope = envelope(problem, arm, plan['tool0_point_m'], joint_limit, plan['limits']['tcp_m_s'])
     current = plan['start']
+    corners = plan.get('scope') in ('facing', 'all')
+    holder_envelopes = {rid: envelope(problem, rid, (0., 0., 0.), joint_limit, plan['limits']['tcp_m_s'])
+                        for rid in holders} if corners else {}
     vector([current[name] for name in JOINTS], len(JOINTS))
 
     def check_group(group, before, bounds):
-        if group['arms'] != [arm] or set(group['trajectories']) != {arm} or group['start'] != before:
+        if group['arms'] != [arm] or set(group['trajectories']) != {arm}:
             raise ValueError('The probe moved an unexpected arm or lost phase continuity')
+        check_boundaries(dict(start=before, groups=[group]), before, group['end'], [arm])
         q = group['qualification']
         if q['checked_samples'] < 2 or not math.isfinite(q['minimum_neighbor_gap_m']) or q['minimum_neighbor_gap_m'] < MARGIN_M:
             raise ValueError('The phase has insufficient geometry evidence')
         trajectory = group['trajectories'][arm]
         points = trajectory['points']
-        names = joint_names(arm)
-        if (trajectory['joint_names'] != names or points[0]['time'] != 0.
-                or points[-1]['time'] != group['duration_s'] or trajectory['duration_s'] != group['duration_s']
-                or points[0]['positions'] != [before[name] for name in names]
-                or points[-1]['positions'] != [group['end'][name] for name in names]
-                or any(group['end'][name] != before[name] for name in JOINTS if name not in names)
+        if (points[0]['time'] != 0. or points[-1]['time'] != group['duration_s']
                 or any(float(v) != 0. for point in (points[0], points[-1])
                        for key in ('velocities', 'accelerations') for v in point[key])):
             raise ValueError('The qualified group must preserve its ordered, at-rest boundaries')
         bounds.check_trajectory(arm, points)
 
     contact_strokes = 0
+    corner_ids = []
     for entry in plan['sequence']:
         group = entry['group']
         if entry['kind'] == 'motion':
-            check_group(group, current, transport_envelope)
+            if corners and any(rid != arm for rid in group['arms']):
+                if not set(group['arms']) <= {arm, *holders}:
+                    raise ValueError('An unexpected arm moves during carton presentation')
+                check_boundaries(dict(start=current, groups=[group]), current, group['end'], group['arms'])
+                proof = group['qualification']
+                if proof['checked_samples'] < 2 or not math.isfinite(proof['minimum_neighbor_gap_m']) or proof['minimum_neighbor_gap_m'] < MARGIN_M:
+                    raise ValueError('The carton presentation has insufficient geometry evidence')
+                for rid, trajectory in group['trajectories'].items():
+                    bounds = transport_envelope if rid == arm else holder_envelopes[rid]
+                    bounds.check_trajectory(rid, trajectory['points'])
+            else:
+                check_group(group, current, transport_envelope)
             current = group['end']
         elif entry['kind'] == 'probe':
-            if (entry['axis_world'] != plan['axis_world'] or entry['force_threshold_n'] != threshold
+            axis_valid = (np.isclose(np.linalg.norm(vector(entry['axis_world'], 3)), 1.) if corners
+                          else entry['axis_world'] == plan['axis_world'])
+            if (not axis_valid or entry['force_threshold_n'] != threshold
                     or positive(entry['travel_m'], 'Qualified stroke') > travel
                     or (entry['expects_contact'] is not None and type(entry['expects_contact']) is not bool)):
                 raise ValueError('The stroke differs from its qualified recipe')
@@ -176,8 +189,17 @@ def validate_probe_plan(plan, problem):
             if entry['nominal_return']['end'] != current:
                 raise ValueError('The checked return must lead back to the stroke origin')
             contact_strokes += entry['expects_contact'] is not False
+            if corners:
+                corner_ids.append(entry['corner_id'])
         else:
             raise ValueError('Unknown directional probe phase')
     if current != plan['end'] or contact_strokes != plan['settings']['repetitions']:
         raise ValueError('The reviewed sequence is incomplete')
+    if corners:
+        sides = ('max', 'min') if plan['scope'] == 'all' else ('max',)
+        targets = {f'x_{x}_y_{y}_z_{z}' for x in ('min', 'max') for y in sides for z in ('min', 'max')}
+        if (len(corner_ids) != len(targets) or set(corner_ids) != targets or corner_ids != plan['corner_ids']
+                or plan['sequence'][-1]['group']['phase'] != f'retreat_{corner_ids[-1]}'
+                or plan['sequence'][-1]['group']['arms'] != [arm]):
+            raise ValueError('The corner route must cover its wall targets and end with the worker retreat')
     return True

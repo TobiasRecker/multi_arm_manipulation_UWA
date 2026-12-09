@@ -13,6 +13,10 @@ def _preview_phases(sequence):
     for entry in sequence:
         if entry['kind'] == 'probe':
             corner = entry['corner_id']
+            if 'nominal_return' in entry:
+                yield 'search', corner, entry['group']
+                yield 'withdrawal', corner, entry['nominal_return']
+                continue
             for step in entry['steps']:
                 yield 'search', corner, step['forward']
             for step in reversed(entry['steps']):
@@ -64,7 +68,7 @@ def preview_payload(plan, scene):
             model_position = measurement['centered_carton_m']
         corners.append(dict(id=name, position_carton_m=_round(model_position),
                             checked=name in plan['corner_ids'], in_scope=name in plan['corner_order'],
-                            corner_bounds_mm=probe['corner_bounds_mm'] if probe else []))
+                            corner_bounds_mm=probe.get('corner_bounds_mm', []) if probe else []))
 
     paths = []
     elapsed = 0.

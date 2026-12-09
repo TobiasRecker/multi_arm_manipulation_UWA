@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass
 from itertools import product
 import math
@@ -91,7 +92,8 @@ class HeldPath(list):
 
 
 class CornerPlanner:
-    def __init__(self, scene, recipe, recipe_sha256=None, *, facing_shift_m=None):
+    def __init__(self, scene, recipe, recipe_sha256=None, *, facing_shift_m=None, continuous_feed=None,
+                 both_sides=False):
         self.scene = scene
         self.binding = dict(recipe_sha256=recipe_sha256, reference_sha256=scene.reference_sha256,
                             model_identity=scene.identity, speed_percent=scene.teacher.speed_percent,
@@ -100,12 +102,15 @@ class CornerPlanner:
         self.probe = recipe['probe']
         self.tolerance = (recipe.get('side_contact_radius_m', recipe['corner_tolerance_m'])
                           if scene.tool.get('contact_links') else recipe['corner_tolerance_m'])
+        self.target_tolerance = recipe['corner_tolerance_m']
         self.tool_point = np.asarray(scene.tool['tool0_point_m'])
         self.physical = scene.tool['kind'] == 'closed_gripper'
         self.nominal = scene.tool.get('geometry_source') == 'nominal'
         self.side_contact_drop = recipe.get('side_contact_below_m')
         self.side_wall_recess = recipe.get('side_wall_recess_m')
         self.facing_shift_m = facing_shift_m
+        self.continuous_feed = continuous_feed
+        self.both_sides = both_sides
         self.entry_distance = .015 if self.nominal else .025
         if self.nominal:
             faces = ConvexHull(scene.tool_cloud).simplices
@@ -381,7 +386,9 @@ class CornerPlanner:
                     directions.append(np.cos(angle) * axes[index] + np.sin(angle) * axes[other])
         if side_contact:
             directions = [direction for direction in directions if abs(direction[2]) < 1e-12]
-        if self.side_wall_recess is not None:
+        if self.continuous_feed is not None:
+            directions = [direction for direction in directions if signs[1] * direction[1] > .99]
+        elif self.side_wall_recess is not None:
             directions = [direction for direction in directions if direction[1] > .99]
         directions.sort(key=lambda direction: -direction @ toward_worker)
         guesses = [self.worker_positions(state) for state in (current, *self.station_states)]
@@ -454,10 +461,11 @@ class CornerPlanner:
                     for surface in hits_for(direction)[1:]:
                         yield direction, local, surface
 
+        max_candidates = 8 if self.continuous_feed is not None else (3 if pen_operation is None else 5)
         for direction, (relative_rotation, roll_value), surface in targets():
             direction_key = tuple(direction)
             target_point = surface if side_contact else corner
-            if counts.get(direction_key, 0) >= (3 if pen_operation is None else 5):
+            if counts.get(direction_key, 0) >= max_candidates:
                 continue
             if self.physical and not self.nominal and np.linalg.norm(surface - corner) > .006:
                 continue
@@ -552,9 +560,11 @@ class CornerPlanner:
     def side_contact_surfaces(self, corner, direction, signs):
         """Sample solid wall beside the corner at the requested height."""
         hits = []
-        for inset in (.006, .012, .020, .030, .045):
+        insets = (.010, .011, .012, .014, .016) if self.continuous_feed is not None else (.006, .012, .020, .030, .045)
+        for inset in insets:
             point = corner.copy()
-            point[2] -= signs[2] * self.side_contact_drop
+            height = inset if self.continuous_feed is not None else self.side_contact_drop
+            point[2] -= signs[2] * height
             tangent = int(np.argmin(np.abs(direction[:2])))
             point[tangent] -= inset * signs[tangent]
             hit = first_surface(self.teacher.triangles, point, direction)
@@ -714,6 +724,9 @@ class CornerPlanner:
         approach_states.append(near)
         approach_group = self.group('approach_' + corner_id, approach_states, approach=approach)
         retreat_group = self.group('retreat_' + corner_id, approach_states[::-1], approach=approach)
+        if self.continuous_feed is not None:
+            probe = self.make_continuous_probe(corner_id, approach)
+            return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
         clearance = self.probe['clearance_m']
         travel = approach.travel_m if approach.travel_m is not None else self.search_travel()
         segments = max(1, math.ceil(travel / self.probe['maximum_step_m'] - 1e-10))
@@ -751,6 +764,38 @@ class CornerPlanner:
             probe['tool_roll_rad'] = approach.roll_rad
         return [dict(kind='motion', group=approach_group), probe, dict(kind='motion', group=retreat_group)]
 
+    def make_continuous_probe(self, corner_id, approach):
+        from plan_probe import _carton_clearance, plan_probe
+
+        # The stationary hold hypotheses move with the presentation.
+        check_planner = copy(self)
+        check_planner.scene = copy(self.scene)
+        tip_offsets = self.scene.tool_cloud[:, :2] - self.tool_point[:2]
+        check_planner.tolerance = float(np.linalg.norm(tip_offsets, axis=1).max()) + self.target_tolerance
+        check_planner.scene.center = approach.pose
+        transform = approach.pose @ np.linalg.inv(self.scene.center)
+        check_planner.scene.stationary_poses = tuple(transform @ pose for pose in self.scene.stationary_poses)
+        if not check_planner.scene.stationary_poses:
+            check_planner.scene.stationary_poses = (approach.pose,)
+        first = self.probe['clearance_m']
+        last = first + 2 * approach.uncertainty
+        stroke = plan_probe(self.teacher.problem, approach.near, arm=drawing.WORKER,
+                            tool0_point_m=self.tool_point, direction_xyz=-approach.outward,
+                            direction_frame='world', max_travel_m=self.probe['maximum_travel_m'],
+                            speed_m_s=self.continuous_feed, force_threshold_n=self.probe['threshold_n'],
+                            joint_limit_rad_s=self.scene.limits['joint_rad_s'], label=corner_id,
+                            clearance=_carton_clearance(check_planner, approach, first, True),
+                            solve=self.worker_ik)
+        reached = stroke['group']['qualification']['maximum_axial_travel_m']
+        if reached < first + approach.uncertainty:
+            raise ValueError(f'The continuous stroke stops at {1000 * reached:.1f} mm before the nominal wall')
+        target = approach.pose[:3, :3] @ approach.corner + approach.pose[:3, 3]
+        inset = self.teacher.dimensions[2] / 2 - abs(approach.corner[2])
+        stroke.update(corner_id=corner_id, target_world_m=target.tolist(), contact_patch_radius_m=check_planner.tolerance,
+                      corner_carton_m=approach.corner.tolist(), wall_inset_m=float(inset), first_possible_contact_m=first,
+                      last_possible_contact_m=last)
+        return stroke
+
     def reverse_transfer(self, group):
         duration_ns = round(group['duration_s'] * 1e9)
         duration = duration_ns / 1e9
@@ -769,6 +814,8 @@ class CornerPlanner:
 
     def poses(self, mode, corner_id, state):
         pose = self.object_pose(state)
+        if self.both_sides and '_y_min_' in corner_id:
+            return [self.stations['turned']]
         if self.facing_shift_m is not None:
             return [_offset_pose(self.scene.center, np.array([0., self.facing_shift_m, 0.]))]
         if self.scene.stationary_poses:
@@ -834,26 +881,40 @@ class CornerPlanner:
                 if any(np.max(np.abs(pose - p)) < 1e-8 for p in visited):
                     continue
                 visited.append(pose)
+                begin, presentation = state, []
                 try:
-                    holders = self.holder_path(pose, state)
+                    if self.both_sides and len(completed) == 4:
+                        to_upright = self.holder_path(self.stations['upright'], state)
+                        begin = dict(to_upright[-1], **{joint: self.station_states[0][joint] for joint in WORKER_NAMES})
+                        presentation = self.connect('transfer_to_upright', state, to_upright, begin)
+                    holders = self.holder_path(pose, begin)
                 except ValueError as exc:
                     rejected.append([cid, pose_index, 'holders', str(exc)])
                     continue
-                candidates = self.approach_candidates(cid, pose, holders[-1], state, budget=budget)
+                candidates = self.approach_candidates(cid, pose, holders[-1], begin, budget=budget)
                 if not candidates:
                     rejected.append([cid, pose_index, 'approach', 'No reachable collision-free approach in budget'])
+                checked_probes = {}
+                if self.continuous_feed is not None:
+                    for candidate in candidates:
+                        try:
+                            checked_probes[id(candidate)] = self.make_probe(cid, candidate)
+                        except ValueError as exc:
+                            rejected.append([cid, pose_index, 'probe', str(exc)])
+                    candidates = [candidate for candidate in candidates if id(candidate) in checked_probes]
+                detour_limit = 2 if self.continuous_feed is not None else 1
                 for allow_detour in (False, True):
-                    for approach in candidates if not allow_detour else candidates[:1]:
+                    for approach in candidates if not allow_detour else candidates[:detour_limit]:
                         if allow_detour and len(holders) > 1 and holders.reference is None:
                             break
                         try:
-                            transfer = self.connect('transfer_' + cid, state, holders, approach.clear,
+                            transfer = self.connect('transfer_' + cid, begin, holders, approach.clear,
                                                     detour=allow_detour)
-                            probe = self.make_probe(cid, approach)
+                            probe = checked_probes.get(id(approach)) or self.make_probe(cid, approach)
                         except ValueError as exc:
                             rejected.append([cid, pose_index, 'controller', str(exc)])
                             continue
-                        chosen = (approach, transfer, probe)
+                        chosen = (approach, [*presentation, *transfer], probe)
                         break
                     if chosen:
                         break
@@ -936,6 +997,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--scope', choices=('all', 'first', 'facing'), default='all')
     parser.add_argument('--facing-shift-mm', type=float, default=0., help='Translate the held carton rearward once')
+    parser.add_argument('--continuous', action='store_true', help='Use the normal directional probe at the four facing targets')
     parser.add_argument('--mode', choices=('both', 'archived_turn', 'pose_search'), default='both')
     parser.add_argument('--bind-held-run', type=Path)
     parser.add_argument('--snapshot-file', type=Path)
@@ -961,12 +1023,14 @@ def main():
         parser.error('Supply the qualified route and its SHA-256 together')
     if args.qualified_route and (args.scope != 'all' or args.bind_held_run or args.snapshot_file or args.tool_profile):
         parser.error('A qualified route replay requires the archived virtual eight-corner case')
-    if args.nominal_gripper and args.scope == 'all':
+    if args.nominal_gripper and args.scope == 'all' and not args.continuous:
         parser.error('The nominal-gripper pilot requires --scope first or facing.')
     if args.scope == 'facing' and not args.nominal_gripper:
         parser.error('The facing side uses the nominal closed-gripper geometry.')
-    if args.facing_shift_mm and (args.scope != 'facing' or not 0 < args.facing_shift_mm <= 100):
+    if args.facing_shift_mm and (args.scope != 'facing' and not args.continuous or not 0 < args.facing_shift_mm <= 100):
         parser.error('A facing shift must be a rearward translation of at most 100 mm.')
+    if args.continuous and (args.scope == 'first' or not args.nominal_gripper):
+        parser.error('Continuous corner probing requires the nominal gripper and a wall scope.')
     if args.supported_preview and not (args.nominal_gripper and args.bind_held_run and args.repeat_from):
         parser.error('The supported preview requires a nominal first-corner plan with a measured repeated grip.')
     physical = args.nominal_gripper or args.tool_profile is not None
@@ -988,15 +1052,26 @@ def main():
                         layout_path=args.layout, supported_preview=args.supported_preview)
     if recess := recipe.get('side_wall_recess_m'):
         apply_side_wall_recess(scene, recess)
-    planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe),
-                            facing_shift_m=args.facing_shift_mm / 1000 if args.scope == 'facing' else None)
+    continuous_feed = None
+    if args.continuous:
+        from plan_probe import _distance_floor
+        from tactile_probing import SPEED_PRESETS_MM_S
+
+        continuous_feed = SPEED_PRESETS_MM_S['normal'] / 1000
+        _distance_floor(scene.teacher.collision)
+        _distance_floor(scene.teacher.held_model)
+    planner = CornerPlanner(scene, recipe, drawing.sha256_file(args.recipe), continuous_feed=continuous_feed,
+                            facing_shift_m=args.facing_shift_mm / 1000 if args.scope == 'facing' or args.continuous else None,
+                            both_sides=args.continuous and args.scope == 'all')
     order = recipe['corner_order'] if args.scope == 'all' else recipe['corner_order'][:4 if args.scope == 'facing' else 1]
-    if args.scope == 'facing':
-        order = [order[index] for index in (1, 3, 2, 0)]
+    if args.scope == 'facing' or args.continuous:
+        order = [order[index] for index in (1, 3, 2, 0)] + order[4:]
     modes = ('archived_turn', 'pose_search') if args.mode == 'both' else (args.mode,)
-    if args.scope != 'all' and args.mode == 'both':
+    if (args.scope != 'all' or args.continuous) and args.mode == 'both':
         modes = ('pose_search',)
     orders = [order]
+    if args.continuous:
+        orders.append([order[index] for index in (0, 1, 3, 2)] + order[4:])
     if args.scope == 'first' and tool['kind'] == 'closed_gripper':
         orders = [[corner] for corner in recipe['corner_order'][:4] if corner in tool['corners']]
         if args.supported_preview or recipe.get('side_contact_below_m') is not None:
@@ -1053,7 +1128,7 @@ def main():
                 results.append(qualify_operation(*original))
                 if args.scope == 'all':
                     write_results(out, planner, args, recipe, tool, scene, results, render=True)
-            if args.scope == 'first' and any(proof['complete'] for proof, _ in results):
+            if (args.scope == 'first' or args.continuous) and any(proof['complete'] for proof, _ in results):
                 break
     if args.scope != 'all':
         write_results(out, planner, args, recipe, tool, scene, results, render=True)
@@ -1070,7 +1145,7 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
     qualified = [(proof, seq) for proof, seq in results if proof['complete']]
     winner, sequence = min(qualified, key=lambda result: result[0]['nominal_duration_s']) if qualified else max(
         results, key=lambda result: len(result[0]['corner_ids']))
-    executable = bool(qualified and not args.supported_preview and args.scope in ('first', 'facing') and args.bind_held_run
+    executable = bool(qualified and not args.supported_preview and (args.scope in ('first', 'facing') or args.continuous) and args.bind_held_run
                       and args.snapshot_file and tool['kind'] == 'closed_gripper')
     groups = list(preview_groups(sequence))
     object_preview = [dict(phase=g['phase'], start=planner.object_pose(g['start']).tolist(),
@@ -1100,6 +1175,16 @@ def write_results(out, planner, args, recipe, tool, scene, results, *, render):
         plan['operation_planning'] = winner['operation_planning']
     if planner.tolerance != recipe['corner_tolerance_m']:
         plan['side_contact_radius_m'] = planner.tolerance
+    if args.continuous and qualified:
+        from uwa_cell_tasks.directional_probe import SCHEMA, validate_probe_plan
+
+        first = next(entry for entry in sequence if entry['kind'] == 'probe')
+        plan.update(schema=SCHEMA, task='directional_probe', arm=drawing.WORKER, holders=list(drawing.HOLDERS),
+                    axis_world=first['axis_world'], tool0_point_m=tool['tool0_point_m'],
+                    settings=dict(max_travel_m=recipe['probe']['maximum_travel_m'], speed_m_s=planner.continuous_feed,
+                                  force_threshold_n=recipe['probe']['threshold_n'], repetitions=len(winner['corner_ids'])))
+        plan['preview']['groups'] = groups
+        validate_probe_plan(plan, scene.teacher.problem)
     write_artifact(out / 'benchmark.json', dict(
         schema_version=1, recipe_sha256=plan['recipe_sha256'], reference_sha256=scene.reference_sha256,
         bounds=scene.limits, corner_order=winner['requested_order'], selected=winner['mode'],

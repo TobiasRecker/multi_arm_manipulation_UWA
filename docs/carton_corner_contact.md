@@ -115,10 +115,22 @@ die Ausführung zur Bedienerdiagnose. [Kraftadapter](seek_contact.md#eine-ecke-a
 ## Vier zugewandte Ecken
 
 **Review four facing corners** plant die vier Ziele auf der Seite `y_max`
-aus der aktuellen Stellung. Die beiden rechten Arme versetzen den gehaltenen
-Karton gemeinsam um 50 mm nach hinten. Links hinten tastet die Seitenwand
-10 mm unter der oberen beziehungsweise über der unteren Kante an. Für
-jeden Kontakt tariert der N100 die Kräfte erneut. Links hinten zieht nach
-jedem Kontakt zum geprüften Vorhaltepunkt zurück. Beide rechten Arme
-halten den Karton am Ende in der Antastposition. Eine Motion Review zeigt die gesamte Folge.
-Die Library meldet das Kraftergebnis je Ziel.
+aus der aktuellen Stellung. Die nominalen Wandpunkte liegen diagonal 10 mm
+von beiden angrenzenden Kanten entfernt. An einem Ausschnitt kann der Planer
+einen etwas weiter innen liegenden Wandpunkt prüfen. Die Vorschau markiert
+die gewählten Wandpunkte. Bei einer benötigten Präsentation bewegen die
+beiden rechten Arme den gehaltenen Karton gemeinsam.
+
+Der [durchgehende Antast-Skill](seek_contact.md#durchgehendes-antasten-in-der-realen-zelle)
+verwendet für die vier Ziele **Normal** mit 17,5 mm/s Soll und 4 N Auslösung.
+Der N100 tariert an jedem Vorpunkt. Er bremst beim Krafttreffer entlang der
+geprüften Bahn. Der linke hintere Arm zieht aus dem gemessenen Stopp zum
+Vorhaltepunkt zurück. Beide rechten Arme halten den Karton am Ende in der
+Antastposition. Eine Motion Review zeigt die gesamte Folge. Die Library
+meldet das Kraftergebnis je Ziel.
+
+**Review eight corners** verwendet nach der zugewandten Seite eine
+gekoppelte Präsentation über die aufrechte und geneigte Archivstellung.
+In der gedrehten Stellung tastet links hinten die vier Ziele auf `y_min`
+an. Die Motion Review bindet die Präsentation, alle acht Tastwege und
+die zugehörigen Rückzüge zu einem Paket.
