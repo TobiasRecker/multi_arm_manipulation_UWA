@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from uwa_cell_visualization.distance_field_core import FREE, OCCUPIED, UNKNOWN, VoxelGrid
+from uwa_cell_visualization.distance_field_core import FREE, OCCUPIED, UNKNOWN, VoxelGrid, supported_clusters
 
 
 def axial_grid():
@@ -103,3 +103,58 @@ def test_rejects_invalid_projection_and_mismatched_frame():
         grid.compute([(camera, np.array([[0.5]]))])
     with pytest.raises(ValueError, match='different voxel grid'):
         axial_grid().compute([(camera, depth(1000))])
+
+
+@pytest.mark.parametrize('range_m', [1.0, 1.7, 2.4])
+def test_cluster_filter_keeps_5_cm_sphere_and_invalidates_isolated_returns(range_m):
+    grid = VoxelGrid()
+    k = np.array([[400., 0., 40.], [0., 400., 30.], [0., 0., 1.]])
+    camera = grid.camera(k, np.eye(4), (60, 80))
+    v, u = np.indices(camera.image_shape)
+    rays = np.stack(((u - 40) / 400, (v - 30) / 400, np.ones_like(u)), axis=-1)
+    center = np.array([0.003, -0.007, range_m])
+    squared_norm = (rays ** 2).sum(axis=-1)
+    projected_center = rays @ center
+    discriminant = projected_center ** 2 - squared_norm * (center @ center - .025 ** 2)
+    sphere = discriminant >= 0
+    image = np.zeros(camera.image_shape, dtype=np.uint16)
+    image[sphere] = np.rint((projected_center[sphere] - np.sqrt(discriminant[sphere]))
+                            / squared_norm[sphere] * 1000).astype(np.uint16)
+    image[:2, :2] = 1500
+    image[55, 76] = 2000
+
+    filtered = camera.filter_outliers(image)
+
+    assert np.count_nonzero(filtered) == np.count_nonzero(sphere)
+    np.testing.assert_array_equal(filtered[sphere], image[sphere])
+    assert np.count_nonzero(image) == np.count_nonzero(sphere) + 5
+
+
+def test_rejected_cluster_contributes_neither_obstacle_nor_free_space():
+    grid = axial_grid()
+    camera = grid.camera(np.eye(3), np.eye(4), (1, 1))
+    filtered = camera.filter_outliers(depth(3500))
+    assert filtered[0, 0] == 0
+    assert np.all(grid.compute([(camera, filtered)]).state == UNKNOWN)
+
+
+def test_line_filter_rejects_diagonal_streak_but_keeps_an_elongated_surface():
+    axis = np.array([1., 1., .5])
+    axis /= np.linalg.norm(axis)
+    across = np.array([1., -1., 0.]) / np.sqrt(2.)
+    length = np.linspace(0., .30, 91)[:, None] * axis
+    line = (length[:, None, :] + np.linspace(-.004, .004, 5)[None, :, None] * across).reshape(-1, 3)
+    surface = (length[:, None, :] + np.linspace(-.025, .025, 11)[None, :, None] * across).reshape(-1, 3)
+    points = np.concatenate((line, surface + [0., 0., .30]))
+
+    assert supported_clusters(points).all()
+    kept = supported_clusters(points, reject_lines=True)
+    assert not kept[:len(line)].any()
+    assert kept[len(line):].all()
+
+
+def test_line_filter_keeps_the_visible_surface_of_a_5_cm_round_arm():
+    angle = np.linspace(-np.pi / 2., np.pi / 2., 25)
+    length, theta = np.meshgrid(np.linspace(0., .30, 81), angle)
+    cylinder = np.stack((length, .025 * np.sin(theta), .025 * np.cos(theta)), axis=-1).reshape(-1, 3)
+    assert supported_clusters(cylinder, reject_lines=True).all()

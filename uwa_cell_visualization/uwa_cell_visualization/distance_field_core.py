@@ -4,12 +4,85 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 
 UNKNOWN = 0
 FREE = 1
 OCCUPIED = 2
 CELL_BOUNDS = ((-1.24, 1.24), (-1.20, 1.20), (0.72, 2.32))
+CLUSTER_CELL_M = 0.02
+MIN_CLUSTER_SPAN_M = 0.025
+MIN_CLUSTER_RETURNS = 8
+MIN_LINE_LENGTH_M = 0.12
+MAX_LINE_WIDTH_M = 0.024
+
+
+def thin_clusters(points, point_labels, occupied_xyz, labels, candidates):
+    """Find long components narrow in both directions perpendicular to their main axis."""
+    thin = np.zeros(len(candidates), dtype=bool)
+    for index in np.flatnonzero(candidates):
+        cells = occupied_xyz[labels == index]
+        centered_cells = cells - cells.mean(axis=0)
+        variances = np.linalg.eigvalsh(centered_cells.T @ centered_cells)
+        # Most candidates are broad surfaces. Check the exact measured points only
+        # for components whose occupied cells could plausibly form a single line.
+        if variances[1] > variances[2] / 9:
+            continue
+        cluster = points[point_labels == index]
+        centered = cluster - cluster.mean(axis=0)
+        _, axes = np.linalg.eigh(centered.T @ centered)
+        widths = np.ptp(centered @ axes, axis=0)
+        thin[index] = widths[2] >= MIN_LINE_LENGTH_M and np.max(widths[:2]) <= MAX_LINE_WIDTH_M
+    return thin
+
+
+def supported_clusters(points, *, reject_lines=False):
+    """Keep spatially connected returns with enough samples and physical extent."""
+    if len(points) < MIN_CLUSTER_RETURNS:
+        return np.zeros(len(points), dtype=bool)
+
+    cells = np.floor(points / CLUSTER_CELL_M).astype(np.intp)
+    cells -= cells.min(axis=0)
+    shape = tuple(cells.max(axis=0) + 1)
+    packed = np.ravel_multi_index(cells.T, shape)
+    occupied, cell_for_point, cell_returns = np.unique(packed, return_inverse=True, return_counts=True)
+    occupied_xyz = np.column_stack(np.unravel_index(occupied, shape))
+    neighbours = cKDTree(occupied_xyz).query_pairs(1, p=np.inf, output_type='ndarray')
+    first, second = neighbours.T
+    support = (cell_returns + np.bincount(first, weights=cell_returns[second], minlength=len(occupied))
+               + np.bincount(second, weights=cell_returns[first], minlength=len(occupied)))
+    dense = support >= MIN_CLUSTER_RETURNS
+    links = neighbours[dense[first] & dense[second]].T
+    graph = coo_matrix((np.ones(links.shape[1], dtype=bool), links),
+                       shape=(len(occupied), len(occupied))).tocsr()
+    count, labels = connected_components(graph, directed=False)
+
+    lo_cell = np.full((count, 3), np.max(shape), dtype=np.intp)
+    hi_cell = np.zeros((count, 3), dtype=np.intp)
+    np.minimum.at(lo_cell, labels, occupied_xyz)
+    np.maximum.at(hi_cell, labels, occupied_xyz)
+    cell_span = (hi_cell - lo_cell).max(axis=1)
+    has_extent = (cell_span - 1) * CLUSTER_CELL_M >= MIN_CLUSTER_SPAN_M
+    enough_returns = np.bincount(labels, weights=cell_returns, minlength=count) >= MIN_CLUSTER_RETURNS
+
+    # Most returns belong to clearly large surfaces. Only measure exact endpoints
+    # when the occupied cells alone leave the physical extent ambiguous.
+    borderline = enough_returns & ~has_extent & ((cell_span + 1) * CLUSTER_CELL_M >= MIN_CLUSTER_SPAN_M)
+    point_labels = labels[cell_for_point]
+    ambiguous = borderline[point_labels]
+    lower = np.full((count, 3), np.inf)
+    upper = np.full((count, 3), -np.inf)
+    np.minimum.at(lower, point_labels[ambiguous], points[ambiguous])
+    np.maximum.at(upper, point_labels[ambiguous], points[ambiguous])
+    has_extent[borderline] = (upper[borderline] - lower[borderline]).max(axis=1) >= MIN_CLUSTER_SPAN_M
+    supported = has_extent & enough_returns
+    if reject_lines:
+        possible_lines = supported & ((cell_span + 1) * CLUSTER_CELL_M * np.sqrt(3) >= MIN_LINE_LENGTH_M)
+        supported &= ~thin_clusters(points, point_labels, occupied_xyz, labels, possible_lines)
+    return dense[cell_for_point] & supported[point_labels]
 
 
 @dataclass(frozen=True)
@@ -141,18 +214,33 @@ class CameraProjection:
             raise ValueError('Point cloud stride must be a positive integer')
         return self._points(self._validate_depth(depth_mm), stride).astype(np.float32)
 
+    def filter_outliers(self, depth_mm, *, reject_lines=False):
+        """Invalidate unsupported rays before displaying points or marking free space."""
+        depth_mm = self._validate_depth(depth_mm)
+        points = self._points(depth_mm, 1)
+        unsupported = ~supported_clusters(points, reject_lines=reject_lines)
+        if not unsupported.any():
+            return depth_mm
+        filtered = depth_mm.copy()
+        filtered.flat[np.flatnonzero(depth_mm)[unsupported]] = 0
+        return filtered
+
+    def grid_returns(self, depth_mm):
+        """Map each valid return in the field to its image index and field voxel."""
+        depth_mm = self._validate_depth(depth_mm)
+        points = self._points(depth_mm, 1)
+        inside = ((points >= self.grid._lower) & (points < self.grid._upper)).all(axis=1)
+        cells = np.floor((points[inside] - self.grid._lower) / self.grid.voxel_size).astype(np.intp)
+        # An endpoint infinitesimally below the upper bound can round up during division.
+        cells = np.minimum(cells, np.asarray(self.grid.shape) - 1)
+        return np.flatnonzero(depth_mm)[inside], np.ravel_multi_index(cells.T, self.grid.shape)
+
     def _observe(self, depth_mm, flat_state):
         depth_mm = self._validate_depth(depth_mm)
         returns_mm = depth_mm.reshape(-1)[self._observing_pixels]
         # Zero is invalid. All geometric thresholds for cells in front are positive.
         free = self._visible_cells[returns_mm >= self._free_threshold_mm]
         flat_state[free] = np.maximum(flat_state[free], FREE)
-
         # Use every return for occupancy, independent of the RViz cloud stride.
-        points = self._points(depth_mm, 1)
-        inside = ((points >= self.grid._lower) & (points < self.grid._upper)).all(axis=1)
-        cells = np.floor((points[inside] - self.grid._lower) / self.grid.voxel_size).astype(np.intp)
-        # An endpoint infinitesimally below the upper bound can round up during division.
-        cells = np.minimum(cells, np.asarray(self.grid.shape) - 1)
-        indices = np.ravel_multi_index(cells.T, self.grid.shape)
+        _, indices = self.grid_returns(depth_mm)
         flat_state[indices] = OCCUPIED

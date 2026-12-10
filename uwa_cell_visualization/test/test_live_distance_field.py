@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from geometry_msgs.msg import Point
 from rclpy.serialization import serialize_message
 from std_msgs.msg import Header
@@ -13,6 +14,7 @@ from uwa_cell_visualization.live_distance_field import (
     UNKNOWN_STYLE,
     camera_timing,
     make_slice_markers,
+    sweep_height,
 )
 
 
@@ -43,3 +45,10 @@ def test_stream_expires_on_local_receipt_age_and_busy_frames_remain_excluded():
     assert camera_timing(snapshot, 10.25) == ('BUSY', 0.25)
     snapshot.frame = None
     assert camera_timing(snapshot, 10.25) == ('BUSY', None)
+
+
+def test_slice_sweep_gently_reverses_at_both_ends_every_eight_seconds():
+    heights = [sweep_height(.9, 2.1, t, 8.) for t in (0, 2, 4, 6, 8, 10)]
+    assert heights == pytest.approx([.9, 1.5, 2.1, 1.5, .9, 1.5])
+    assert sweep_height(.9, 2.1, .05, 8.) - .9 < .002
+    assert 2.1 - sweep_height(.9, 2.1, 3.95, 8.) < .002

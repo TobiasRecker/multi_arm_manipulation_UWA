@@ -60,7 +60,7 @@ Visualization Manager:
       Selectable: false
     - Class: rviz_default_plugins/PointCloud2
       Name: USB OAK-D Pro
-      Enabled: false
+      Enabled: true
       Topic:
         Value: /uwa_cell/live_distance_field/oak_usb_points
         Reliability Policy: Best Effort

@@ -35,6 +35,31 @@ def test_receive_uses_frame_intrinsics_and_depth_to_rgb_transform():
         camera._read(io.BytesIO(json.dumps(header).encode() + b'\n'))
 
 
+def test_opencv_stream_returns_right_aligned_depth_with_scaled_intrinsics():
+    k = np.array([[800., 0., 639.], [0., 800., 399.], [0., 0., 1.]])
+    projection = np.column_stack((k, np.zeros(3)))
+    right_projection = projection.copy()
+    right_projection[0, 3] = -60.
+    stereo = dict(type='stereo', device_id='usb', baseline_m=.075, mono_k=[k.tolist()] * 2,
+                  mono_d=[[0.] * 5] * 2, rotations=[np.eye(3).tolist()] * 2,
+                  projections=[projection.tolist(), right_projection.tolist()], rgb_from_depth=np.eye(4).tolist())
+    rng = np.random.default_rng(123)
+    left = rng.integers(0, 256, (800, 1280), dtype=np.uint8)
+    shift = 40
+    right = np.zeros_like(left)
+    right[:, :-shift] = left[:, shift:]
+    payload = left.tobytes() + right.tobytes()
+    frame = dict(type='mono', device_id='usb', sequence=10, device_time_s=1., bytes=len(payload))
+    wire = (json.dumps(stereo) + '\n' + json.dumps(frame) + '\n').encode() + payload
+    camera = CameraInput('test', [], 'usb', np.eye(4), temporal_frames=1, backend='opencv')
+    camera._read(io.BytesIO(wire))
+    result = camera.snapshot().frame
+    assert result.sequence == 10
+    assert result.depth_mm.shape == (400, 640)
+    np.testing.assert_allclose(result.k, np.diag([.5, .5, 1.]) @ k)
+    np.testing.assert_allclose(result.depth_mm[120:280, 150:400], 1500, atol=3)
+
+
 @pytest.mark.parametrize(('window', 'expected'), [(1, 1030), (3, 1000)])
 def test_receive_filters_unique_frames_and_preserves_ir_status(window, expected):
     camera = CameraInput('test', [], 'oak', np.eye(4), temporal_frames=window)

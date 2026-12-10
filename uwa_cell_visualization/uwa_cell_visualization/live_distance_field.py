@@ -2,31 +2,41 @@
 
 from collections import deque
 from contextlib import ExitStack
+from dataclasses import replace
 import json
-from math import isfinite
+from math import cos, isfinite, tau
 import time
 
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Point
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import ColorRGBA, Header, String
+from std_srvs.srv import SetBool, Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from .artifact_mask import ArtifactMask
 from .distance_field_core import FREE, OCCUPIED, UNKNOWN, VoxelGrid
+from .known_cell_geometry import KnownCellGeometry
 from .live_distance_inputs import FRAME_LIFETIME_S, make_camera_inputs
 
 
 CAMERA_LABELS = {'oak4': 'OAK4 Ethernet', 'oak_usb': 'OAK-D Pro USB'}
+CLOUD_STRIDES = {'oak4': 2, 'oak_usb': 3}
 FIELD_PERIOD_S = 0.2
+SLICE_DISPLAY_PERIOD_S = 0.05
 INITIAL_SLICE_Z_M = 1.06
+SLICE_SWEEP_HEIGHT_M = 1.2
 MARKER_LIFETIME = Duration(seconds=1.0).to_msg()
 UNAVAILABLE = {'BUSY', 'DISCONNECTED', 'ERROR', 'OFFLINE'}
 DISTANCE_EDGES_M = np.array([0.10, 0.20, 0.30, 0.40, 0.50])
@@ -95,26 +105,60 @@ def camera_timing(snapshot, now):
     return state, age
 
 
+def sweep_height(lower, upper, seconds, period):
+    """Start at the lower end and ease through one round trip per period."""
+    phase = (seconds % period) / period
+    return lower + (upper - lower) * (1.0 - cos(tau * phase)) * .5
+
+
 class LiveDistanceField(Node):
     def __init__(self):
         super().__init__('field')
         self.grid = VoxelGrid()
         self.declare_parameter('slice_z', INITIAL_SLICE_Z_M)
+        period = self.declare_parameter('slice_period_s', 0.0).value
+        self.declare_parameter('outlier_filter', True)
+        self.declare_parameter('line_filter', True)
+        self.declare_parameter('mask_enabled', False)
         worker_path = self.declare_parameter('worker_path', '').value
         local_python = self.declare_parameter('local_python', '').value
         ssh_config = self.declare_parameter('ssh_config', '').value
         layout_path = self.declare_parameter('layout_path', '').value
         startup = ParameterDescriptor(read_only=True)
+        table_z = self.declare_parameter('slice_table_z', 0.9, startup).value
+        grid_lower, grid_upper = self.grid.bounds[2]
+        self.sweep_lower = float(np.clip(table_z, grid_lower, grid_upper))
+        self.sweep_upper = float(np.clip(table_z + SLICE_SWEEP_HEIGHT_M, grid_lower, grid_upper))
+        self.sweep_started = time.monotonic()
         ir_oak4 = self.declare_parameter('ir_oak4', 0.35, startup).value
         ir_usb = self.declare_parameter('ir_usb', 0.35, startup).value
+        self.usb_backend = self.declare_parameter('usb_backend', 'device').value
+        usb_profile = self.declare_parameter('usb_profile', '', startup).value
+        mask_dir = self.declare_parameter('mask_dir', '', startup).value
+        cell_description = self.declare_parameter('mask_robot_description', '', startup).value
         self.temporal_frames = self.declare_parameter('temporal_frames', 3, startup).value
         initial_slice = self.get_parameter('slice_z').value
         if not self.valid_slice(initial_slice):
             raise ValueError(self.slice_error())
+        if not isfinite(period) or period < 0:
+            raise ValueError('slice_period_s must be finite and non-negative')
+        self.camera_arguments = (worker_path, local_python, ssh_config, layout_path)
+        self.camera_options = dict(ir_oak4=ir_oak4, ir_usb=ir_usb, temporal_frames=self.temporal_frames,
+                                   usb_profile=usb_profile)
+        self.cameras = self.make_cameras(self.usb_backend)
+        self.artifact_mask = ArtifactMask(self.grid, mask_dir, layout_path)
+        self.artifact_mask.select_backend(self.usb_backend)
+        self.known_geometry = None
+        if cell_description:
+            try:
+                self.known_geometry = KnownCellGeometry(cell_description, self.grid.voxel_size)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.get_logger().error(f'Cannot prepare known objects for mask capture: {error}')
+        self.mask_tf = Buffer()
+        self.mask_tf_listener = TransformListener(self.mask_tf, self)
+        self.record_service = self.create_service(SetBool, '~/record_artifact_mask', self.start_recording)
+        self.cancel_service = self.create_service(Trigger, '~/cancel_artifact_mask', self.cancel_recording)
         self.add_on_set_parameters_callback(self.check_parameters)
-        self.cameras = make_camera_inputs(worker_path, local_python, ssh_config, layout_path,
-                                          ir_oak4=ir_oak4, ir_usb=ir_usb,
-                                          temporal_frames=self.temporal_frames)
 
         cloud_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.clouds = {
@@ -132,12 +176,20 @@ class LiveDistanceField(Node):
         self.drawn_frames = {}
         self.input_signature = None
         self.field = self.grid.compute([])
-        self.slice_height = None
-        self.slice_points = []
+        self.drawn_field = None
+        self.drawn_layer = None
+        self.slice_markers = None
+        self.slice_drawn_at = 0.0
+        first_layer = self.grid.slice(self.field, INITIAL_SLICE_Z_M)
+        # Publish the plane height as a marker translation, not as discrete point elevations.
+        self.slice_points = [Point(x=float(x), y=float(y)) for x, y, _ in first_layer.centers.reshape(-1, 3)]
         self.field_times = deque()
         self.iterations = 0
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.timer = self.create_timer(FIELD_PERIOD_S, self.update, clock=self.steady_clock)
+        self.slice_callbacks = MutuallyExclusiveCallbackGroup()
+        self.slice_timer = self.create_timer(SLICE_DISPLAY_PERIOD_S, self.draw_slice, clock=self.steady_clock,
+                                             callback_group=self.slice_callbacks)
 
     def valid_slice(self, value):
         lo, hi = self.grid.bounds[2]
@@ -151,7 +203,117 @@ class LiveDistanceField(Node):
         for parameter in parameters:
             if parameter.name == 'slice_z' and not self.valid_slice(parameter.value):
                 return SetParametersResult(successful=False, reason=self.slice_error())
+            if parameter.name == 'slice_period_s' and not (isfinite(parameter.value) and parameter.value >= 0):
+                return SetParametersResult(successful=False, reason='slice_period_s must be finite and non-negative')
+            if parameter.name == 'usb_backend' and parameter.value not in ('opencv', 'mesh', 'device'):
+                return SetParametersResult(successful=False, reason='Unknown USB depth mode')
+            if parameter.name == 'usb_backend' and self.artifact_mask.recording:
+                return SetParametersResult(successful=False, reason='Finish or cancel the mask recording first')
+            if parameter.name == 'mask_enabled' and parameter.value and self.artifact_mask.saved is None:
+                return SetParametersResult(successful=False, reason='Record a mask for this depth mode first')
         return SetParametersResult(successful=True)
+
+    def make_cameras(self, backend):
+        return make_camera_inputs(*self.camera_arguments, usb_backend=backend, **self.camera_options)
+
+    def update_usb_backend(self):
+        requested = self.get_parameter('usb_backend').value
+        if requested == self.usb_backend:
+            return
+        try:
+            usb = self.make_cameras(requested)['oak_usb']
+        except (OSError, ValueError, KeyError) as error:
+            self.artifact_mask.message = f'Could not open depth mode: {error}'
+            self.set_parameters([Parameter('usb_backend', value=self.usb_backend)])
+            return
+        self.cameras['oak_usb'].close()
+        self.cameras['oak_usb'] = usb
+        self.usb_backend = requested
+        self.artifact_mask.select_backend(requested)
+        self.set_parameters([Parameter('mask_enabled', value=False)])
+        usb.start()
+
+    def start_recording(self, request, response):
+        if self.artifact_mask.recording:
+            response.message = 'A mask capture is already running'
+        elif self.known_geometry is None:
+            response.message = 'No cell geometry is available'
+        elif self.get_parameter('usb_backend').value != self.usb_backend:
+            response.message = 'USB depth mode is switching'
+        else:
+            self.artifact_mask.start(time.monotonic(), use_oak4=request.data)
+            response.success = True
+            response.message = 'Recording empty cell'
+        return response
+
+    def cancel_recording(self, request, response):
+        self.artifact_mask.cancel()
+        response.success = True
+        response.message = self.artifact_mask.message
+        return response
+
+    def record_artifacts(self, snapshots, now):
+        mask = self.artifact_mask
+        if not mask.recording:
+            return
+        if now >= mask.deadline:
+            if mask.finish():
+                self.set_parameters([Parameter('mask_enabled', value=False)])
+            return
+        if mask.use_oak4 and camera_timing(snapshots['oak4'], now)[0] == 'LIVE':
+            frame = snapshots['oak4'].frame
+            if frame.sequence != mask.last_oak4 and frame.received_monotonic_s >= mask.started_at:
+                projection = self.camera_projection('oak4', frame)
+                _, voxels = projection.grid_returns(frame.depth_mm)
+                mask.observe_reference(voxels, frame.sequence)
+
+        usb = snapshots['oak_usb']
+        if camera_timing(usb, now)[0] != 'LIVE':
+            mask.message = 'Waiting for live USB depth'
+            return
+        if now - self.arm_status_time > 1.0 or not self.arm_status.startswith('Arm state: 4/4 live'):
+            mask.message = 'Waiting for measured poses of all four arms'
+            return
+        frame = usb.frame
+        if frame.sequence == mask.last_usb or frame.received_monotonic_s < mask.started_at:
+            return
+        projection = self.camera_projection('oak_usb', frame)
+        _, voxels = projection.grid_returns(frame.depth_mm)
+        voxels = np.unique(voxels)
+        centers = self.grid._centers.reshape(-1, 3)[voxels]
+        unknown = np.ones(len(voxels), dtype=bool)
+        try:
+            for indices in self.known_geometry.known_indices(centers, self.mask_tf):
+                unknown[indices] = False
+        except TransformException:
+            mask.message = 'Waiting for cell geometry transforms'
+            return
+        mask.observe_usb(voxels[unknown], frame.sequence)
+
+    def slice_position(self, now):
+        period = self.get_parameter('slice_period_s').value
+        if period > 0:
+            return sweep_height(self.sweep_lower, self.sweep_upper, now - self.sweep_started, period), period
+        return self.get_parameter('slice_z').value, period
+
+    def draw_slice(self):
+        now = time.monotonic()
+        height, period = self.slice_position(now)
+        field = self.field
+        layer = self.grid.slice(field, height)
+        changed = field is not self.drawn_field or layer.height_m != self.drawn_layer
+        if not period and not changed and now - self.slice_drawn_at < FIELD_PERIOD_S:
+            return
+        header = Header(frame_id='world', stamp=self.get_clock().now().to_msg())
+        if changed:
+            self.slice_markers = make_slice_markers(header, layer, self.slice_points, self.grid.voxel_size)
+            self.drawn_field, self.drawn_layer = field, layer.height_m
+        display_z = height if period else layer.height_m
+        for msg in self.slice_markers.markers:
+            msg.header = header
+            msg.pose.position.z = display_z
+        self.slice_pub.publish(self.slice_markers)
+        self.slice_drawn_at = now
 
     def receive_arm_status(self, msg):
         self.arm_status = msg.data
@@ -167,19 +329,31 @@ class LiveDistanceField(Node):
             self.projections[name] = cached
         return cached[1]
 
-    def camera_observations(self):
+    def camera_observations(self, snapshots, outlier_filter, line_filter, mask_enabled):
         active = {}
         camera_metrics = {}
-        for name, capture in self.cameras.items():
-            snapshot = capture.snapshot()
+        for name, snapshot in snapshots.items():
             frame = snapshot.frame
             state, age = camera_timing(snapshot, time.monotonic())
             detail = snapshot.detail
             valid_fraction = None
+            rejected_points = None
+            filter_ms = None
             if state == 'LIVE':
                 try:
-                    active[name] = (self.camera_projection(name, frame), frame)
-                    valid_fraction = np.count_nonzero(frame.depth_mm) / frame.depth_mm.size
+                    projection = self.camera_projection(name, frame)
+                    raw_returns = int(np.count_nonzero(frame.depth_mm))
+                    if outlier_filter:
+                        begin = time.perf_counter()
+                        depth = projection.filter_outliers(frame.depth_mm, reject_lines=line_filter and name == 'oak_usb')
+                        filter_ms = (time.perf_counter() - begin) * 1000.
+                        frame = replace(frame, depth_mm=depth)
+                    if mask_enabled and name == 'oak_usb':
+                        frame = replace(frame, depth_mm=self.artifact_mask.apply(projection, frame.depth_mm))
+                    retained = int(np.count_nonzero(frame.depth_mm))
+                    rejected_points = raw_returns - retained
+                    valid_fraction = retained / frame.depth_mm.size
+                    active[name] = (projection, frame)
                 except ValueError as error:
                     state = 'ERROR'
                     detail = str(error)
@@ -189,13 +363,15 @@ class LiveDistanceField(Node):
                 'age_s': age,
                 'sequence': None if frame is None else frame.sequence,
                 'valid_fraction': valid_fraction,
+                'rejected_points': rejected_points,
+                'filter_ms': filter_ms,
                 'ir_intensity': snapshot.ir_intensity,
                 'ir_detail': snapshot.ir_detail,
                 'detail': detail,
             }
         return active, camera_metrics
 
-    def publish_clouds(self, header, active):
+    def publish_clouds(self, header, active, filters):
         for name, publisher in self.clouds.items():
             if name not in active:
                 if name in self.drawn_frames:
@@ -203,17 +379,23 @@ class LiveDistanceField(Node):
                     publisher.publish(create_cloud_xyz32(header, np.empty((0, 3), dtype=np.float32)))
                 continue
             projection, frame = active[name]
-            key = (frame.sequence, frame.received_monotonic_s)
+            key = (frame.sequence, frame.received_monotonic_s, filters)
             if self.drawn_frames.get(name) != key:
-                publisher.publish(create_cloud_xyz32(header, projection.points(frame.depth_mm, stride=2)))
+                # The field still uses all depth pixels. Smaller display messages
+                # keep the denser USB stream within the local DDS transport budget.
+                publisher.publish(create_cloud_xyz32(header, projection.points(frame.depth_mm, stride=CLOUD_STRIDES[name])))
                 self.drawn_frames[name] = key
 
-    def publish_status(self, header, section, camera_count, camera_metrics, field_hz, now):
+    def publish_status(self, header, display_z, camera_count, camera_metrics, field_hz, now, outlier_filter):
         bright = (0.91, 0.94, 1.0)
-        markers = [text_marker(header, 'Inputs', 0, f'Cameras:{camera_count}/2\nField:{field_hz:.1f}Hz',
+        filter_state = 'on' if outlier_filter else 'off'
+        status = f'Cameras:{camera_count}/2\nField:{field_hz:.1f}Hz  Filter:{filter_state}'
+        markers = [text_marker(header, 'Inputs', 0, status,
                                (-1.35, 0.0, 2.55), 0.090, bright)]
         for index, (name, label) in enumerate(CAMERA_LABELS.items(), start=1):
             row = camera_metrics[name]
+            if name == 'oak_usb':
+                label = {'opencv': 'OAK-D Pro OpenCV', 'mesh': 'OAK-D Pro mesh', 'device': label}[self.usb_backend]
             caption = f'{label.replace(" ", "-")}:{row["state"]}'
             if row['state'] == 'LIVE':
                 caption += (f'\n{row["fps"]:.1f}fps/{row["age_s"] * 1000:.0f}ms'
@@ -230,7 +412,7 @@ class LiveDistanceField(Node):
             arm_text = self.arm_status.splitlines()[0].replace('Arm state: ', 'Arms:').replace(' ', '-')
         markers.append(text_marker(header, 'Inputs', 3, arm_text, (-1.35, 0.0, 1.86), 0.073, bright))
 
-        markers.append(text_marker(header, 'Distance legend', 0, f'Distance[m]\nZ={section.height_m:.2f}m',
+        markers.append(text_marker(header, 'Distance legend', 0, f'Distance[m]\nZ={display_z:.2f}m',
                                    (1.34, 0.0, 2.58), 0.083, bright))
         for index, (label, color) in enumerate(DISTANCE_STYLES, start=1):
             markers.append(text_marker(header, 'Distance legend', index, label,
@@ -240,9 +422,16 @@ class LiveDistanceField(Node):
     def update(self):
         now = time.monotonic()
         header = Header(frame_id='world', stamp=self.get_clock().now().to_msg())
-        active, camera_metrics = self.camera_observations()
-        signature = tuple((name, frame.sequence, frame.received_monotonic_s)
-                          for name, (_, frame) in active.items())
+        self.update_usb_backend()
+        snapshots = {name: camera.snapshot() for name, camera in self.cameras.items()}
+        self.record_artifacts(snapshots, time.monotonic())
+        outlier_filter = self.get_parameter('outlier_filter').value
+        line_filter = outlier_filter and self.get_parameter('line_filter').value
+        mask_status = self.artifact_mask.status(time.monotonic(), self.get_parameter('mask_enabled').value)
+        filters = (outlier_filter, line_filter, mask_status['enabled'])
+        active, camera_metrics = self.camera_observations(snapshots, *filters)
+        signature = (filters, tuple((name, frame.sequence, frame.received_monotonic_s)
+                                    for name, (_, frame) in active.items()))
         if signature != self.input_signature:
             self.field = self.grid.compute([(projection, frame.depth_mm)
                                            for projection, frame in active.values()])
@@ -258,26 +447,28 @@ class LiveDistanceField(Node):
         if len(self.field_times) > 1:
             field_hz = (len(self.field_times) - 1) / (self.field_times[-1] - self.field_times[0])
 
-        section = self.grid.slice(self.field, self.get_parameter('slice_z').value)
-        if section.height_m != self.slice_height:
-            self.slice_points = [Point(x=float(x), y=float(y), z=float(z))
-                                 for x, y, z in section.centers.reshape(-1, 3)]
-            self.slice_height = section.height_m
-        self.slice_pub.publish(make_slice_markers(header, section, self.slice_points, self.grid.voxel_size))
-        self.publish_clouds(header, active)
+        height, period = self.slice_position(time.monotonic())
+        section = self.grid.slice(self.field, height)
+        display_z = height if period else section.height_m
+        self.publish_clouds(header, active, filters)
         mode = ('No depth', 'Single camera', 'Two cameras')[len(active)]
         metrics = {
             'mode': mode,
             'iterations': self.iterations,
             'field_hz': field_hz,
             'temporal_frames': self.temporal_frames,
+            'usb_backend': self.usb_backend,
+            'outlier_filter': outlier_filter,
+            'line_filter': line_filter,
+            'artifact_mask': mask_status,
             'cameras': camera_metrics,
-            'slice_z_m': section.height_m,
+            'slice_z_m': display_z,
+            'slice_period_s': period,
             'slice_observed_cells': int(np.count_nonzero(section.state != UNKNOWN)),
             'slice_occupied_cells': int(np.count_nonzero(section.state == OCCUPIED)),
         }
         self.metrics_pub.publish(String(data=json.dumps(metrics, allow_nan=False)))
-        self.publish_status(header, section, len(active), camera_metrics, field_hz, now)
+        self.publish_status(header, display_z, len(active), camera_metrics, field_hz, now, outlier_filter)
 
 
 def main(args=None):
@@ -286,10 +477,15 @@ def main(args=None):
         cleanup.callback(rclpy.try_shutdown)
         node = LiveDistanceField()
         cleanup.callback(node.destroy_node)
+        executor = MultiThreadedExecutor(num_threads=2)
+        executor.add_node(node)
         try:
             for camera in node.cameras.values():
-                cleanup.callback(camera.close)
                 camera.start()
-            rclpy.spin(node)
+            executor.spin()
         except (KeyboardInterrupt, ExternalShutdownException):
             pass
+        finally:
+            executor.shutdown()
+            for camera in node.cameras.values():
+                camera.close()

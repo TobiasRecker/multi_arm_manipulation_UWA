@@ -15,6 +15,13 @@ display shows the available measured joints. The gripper bodies are drawn with
 fixed geometry. The point clouds include the observed fingers and other surfaces
 where stereo returns are available.
 
+By default, the USB OAK-D Pro sends synchronized
+1280 × 800 mono pairs to ROSmini. OpenCV rectifies the images and computes
+right-aligned depth using the USB stereo profile. The viewer samples that depth
+at 640 × 400. Use `usb_backend:=mesh` to load the same rectification as a mesh
+into the camera pipeline and compute depth on the device. `usb_backend:=device`
+selects the original device settings. The RViz status shows the active backend.
+
 **Distance field** shows a horizontal slice of a 4 cm voxel grid. Its colours
 give unsigned distances to the nearest measured surface within the grid. Grey
 means **Unknown**, including occlusions and holes in stereo depth. **Observed,
@@ -36,10 +43,31 @@ ros2 launch uwa_cell_visualization distance_field.launch.py \
   ir_oak4:=0.0 ir_usb:=0.0 temporal_frames:=1
 ```
 
-Use `slice_z:=1.14` at launch for a different height, or adjust the running view
-with the following command. The display snaps to the closest grid layer.
+The preview also rejects small, isolated 3D clusters independently in each
+camera stream. It groups nearby returns on a 2 cm lattice and keeps clusters
+with at least eight nearby depth returns and at least 2.5 cm of measured span
+along one axis. This leaves room for partial observations of objects around 5 cm across.
+On the USB stream, an additional shape test rejects isolated components at
+least 12 cm long when both crosswise dimensions measure at most 2.4 cm. Use
+`line_filter:=false` to compare with clustering alone.
+Rejected rays become unknown in the distance field. For a comparison, set
+`outlier_filter:=false` at launch or switch the running preview with:
 
 ```bash
+ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  ros2 param set /uwa_cell/live_distance_field/field outlier_filter false
+```
+
+The slice sweeps from the calibrated tabletop height to 1.20 m above it and
+back in eight seconds. Its position moves smoothly as the displayed field values
+change between 4 cm voxel layers. Use `slice_period_s:=12.0` for a slower sweep
+or `slice_z:=1.14` at launch for a fixed slice. For a fixed height during a
+running session, stop the sweep and then set the height. A fixed slice snaps
+to the closest grid layer.
+
+```bash
+ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+  ros2 param set /uwa_cell/live_distance_field/field slice_period_s 0.0
 ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
   ros2 param set /uwa_cell/live_distance_field/field slice_z 1.14
 ```
@@ -50,7 +78,25 @@ both leases or reopen it to retry. For logging without a GUI, use `rviz:=false`
 and stop the session with Ctrl+C. The read-only `metrics` topic in
 `/uwa_cell/live_distance_field` reports update rates, camera state and valid depth
 coverage. Visualization runs in the local camera domain 65. The N100 provides
-USB depth and an SSH subscription to its existing arm state in domain 66.
+the USB camera stream and an SSH subscription to its existing arm state in domain 66.
+The USB display cloud samples every third pixel of the 640 × 400 image to keep
+its messages smaller. The distance field still uses all retained depth samples.
+
+### Empty-cell artifact mask
+
+The **UWA Distance Field Controls** window opens with RViz. Select **Record
+mask · 30 s** and confirm the cell is clear of people and temporary objects.
+The capture excludes the modeled tables, fixed fixtures and robot geometry at
+the measured arm poses. **Keep surfaces confirmed by OAK4** removes voxels
+corroborated by the Ethernet camera from the USB mask. The result is saved per
+USB depth mode in `setup/calibration/live-distance-field/masks/`.
+
+Use **Apply mask** to hide subsequent USB returns in those voxels. Those USB
+rays become unknown, and the OAK4 stream can still contribute measurements in
+the same space. **Remove mask from preview** disables the mask and preserves
+the recorded file. Capture and application apply to the visualization. The
+depth-mode buttons switch only the USB camera and show its live state.
+Use `controls:=false` to launch RViz by itself.
 
 For a fresh build in the configured workspace, install the three packages below
 and then source `setup/lyrical_env.bash` again. The capture workers use the existing

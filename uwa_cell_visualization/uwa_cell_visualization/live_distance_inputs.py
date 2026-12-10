@@ -10,10 +10,12 @@ import threading
 import time
 
 import numpy as np
+import cv2
 
 from uwa_cell_description.calibration_profile import rigid
 from uwa_cell_description.configuration import load_layout
 from .temporal_depth import TemporalDepthFilter
+from .usb_stereo_depth import PAIR_BYTES, UsbStereoDepth
 
 
 FRAME_LIFETIME_S = 0.5
@@ -58,7 +60,7 @@ class StreamProcess:
     def _read(self):
         try:
             self.read(self._process.stdout)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, cv2.error) as exc:
             if not self._closing.is_set():
                 self.on_error(str(exc))
                 self._process.stdin.close()
@@ -108,8 +110,10 @@ class CameraSnapshot:
 
 
 class CameraInput:
-    def __init__(self, name, command, expected_device_id, world_from_rgb, temporal_frames=3):
+    def __init__(self, name, command, expected_device_id, world_from_rgb, temporal_frames=3, *, backend='device'):
         self.name = name
+        self.backend = backend
+        self._stereo = None
         self._expected_device_id = expected_device_id
         self._world_from_rgb = world_from_rgb
         self._process = StreamProcess(command, self._read, self._on_exit)
@@ -163,15 +167,24 @@ class CameraInput:
                 with self._lock:
                     self._state, self._detail = state, str(message['detail'])
                 continue
-            if message['type'] != 'depth':
-                raise ValueError('Unknown camera message')
             device_id = message['device_id']
             if device_id != self._expected_device_id:
-                raise ValueError(f'Depth frame from unexpected camera {device_id}')
-            width, height = message['width'], message['height']
-            size = width * height * 2
-            if not (width > 0 and height > 0 and size <= MAX_DEPTH_BYTES and size == message['bytes']):
-                raise ValueError('Invalid depth payload dimensions')
+                raise ValueError(f'Frame from unexpected camera {device_id}')
+            kind = message['type']
+            if kind == 'stereo' and self.backend == 'opencv':
+                self._stereo = UsbStereoDepth(message)
+                continue
+            if kind == 'mono' and self._stereo is not None:
+                size = PAIR_BYTES
+                if message['bytes'] != size:
+                    raise ValueError('Invalid USB mono pair payload size')
+            elif kind == 'depth' and self.backend != 'opencv':
+                width, height = message['width'], message['height']
+                size = width * height * 2
+                if not (width > 0 and height > 0 and size <= MAX_DEPTH_BYTES and size == message['bytes']):
+                    raise ValueError('Invalid depth payload dimensions')
+            else:
+                raise ValueError(f'Unexpected camera message {kind} for {self.backend}')
             data = stream.read(size)
             received = time.monotonic()
             if len(data) != size:
@@ -179,11 +192,15 @@ class CameraInput:
             sequence = int(message['sequence'])
             if self._frame is not None and sequence <= self._frame.sequence:
                 continue
-            k = np.asarray(message['k'], dtype=float)
-            if k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0:
-                raise ValueError('Invalid rectified depth intrinsics')
-            extrinsic = rigid(message['rgb_from_depth'])
-            raw = np.frombuffer(data, dtype='<u2').reshape(height, width)
+            if kind == 'mono':
+                k, extrinsic = self._stereo.k, self._stereo.rgb_from_depth
+                raw = self._stereo.depth(data)
+            else:
+                k = np.asarray(message['k'], dtype=float)
+                if k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0:
+                    raise ValueError('Invalid rectified depth intrinsics')
+                extrinsic = rigid(message['rgb_from_depth'])
+                raw = np.frombuffer(data, dtype='<u2').reshape(height, width)
             depth = self._temporal.apply(raw, sequence, received)
             frame = DepthFrame(depth, k, self._world_from_rgb @ extrinsic, sequence,
                                float(message['device_time_s']), received)
@@ -202,7 +219,7 @@ def camera_calibration(layout):
 
 
 def make_camera_inputs(worker_path, local_python, ssh_config, layout_path, *,
-                       ir_oak4=0.35, ir_usb=0.35, temporal_frames=3):
+                       ir_oak4=0.35, ir_usb=0.35, temporal_frames=3, usb_backend='device', usb_profile=''):
     worker = Path(worker_path)
     source = worker.read_text()
     workspace = Path(os.environ.get('UWA_WS', Path.home() / 'UWA_ws'))
@@ -216,6 +233,13 @@ def make_camera_inputs(worker_path, local_python, ssh_config, layout_path, *,
             '--ir-intensity', str(ir_oak4)]
     usb_args = ['-u', '-c', source, '--device-id', usb_id, '--lock', '~/uwa-camera/.camera.lock',
                 '--ir-intensity', str(ir_usb)]
+    if usb_backend not in ('opencv', 'mesh', 'device'):
+        raise ValueError('Unknown USB depth backend')
+    if usb_backend != 'device':
+        profile = json.loads(Path(usb_profile).read_text())
+        if profile['device_id'] != usb_id:
+            raise ValueError('USB stereo profile does not match the cell layout camera')
+        usb_args.extend(['--usb-backend', usb_backend, '--usb-profile', json.dumps(profile)])
     usb = n100_command(ssh_config, 'exec "$HOME/uwa-camera/.venv/bin/python" ' + shlex.join(usb_args))
     return {'oak4': CameraInput('oak4', oak4, oak4_id, world_from_oak4, temporal_frames),
-            'oak_usb': CameraInput('oak_usb', usb, usb_id, world_from_usb, temporal_frames)}
+            'oak_usb': CameraInput('oak_usb', usb, usb_id, world_from_usb, temporal_frames, backend=usb_backend)}
