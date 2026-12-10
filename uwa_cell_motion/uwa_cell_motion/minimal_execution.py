@@ -5,6 +5,8 @@ Controller results remain ordinary execution results; data gaps only warn in
 the shared protection status.  Planning still uses the checked start/model.
 """
 import json
+import re
+import subprocess
 import time
 
 import numpy as np
@@ -25,6 +27,32 @@ from .node import MotionNode
 
 
 ROOT = '/uwa_cell/protection'
+
+
+def _endpoint(value):
+    host, _, port = value.rpartition(':')
+    host = host.strip('[]').removeprefix('::ffff:')
+    return host, int(port) if port.isdecimal() else None
+
+
+def reverse_interface_connected(ip, reverse_port):
+    """Return True when ros2_control_node holds an ESTAB reverse socket to ip."""
+    try:
+        ss = subprocess.run(['ss', '-Hntap'], capture_output=True, text=True,
+                            timeout=3, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f'Could not verify ROS reverse connection: {error}') from error
+    for line in ss.splitlines():
+        cols = line.split(None, 5)
+        if len(cols) < 5 or cols[0] != 'ESTAB':
+            continue
+        if len(cols) == 6 and 'users:(' in cols[5] and not re.search(r'\("(?:ros2_control_no(?:de)?)",pid=', cols[5]):
+            continue
+        _, local_port = _endpoint(cols[3])
+        peer_host, _ = _endpoint(cols[4])
+        if local_port == reverse_port and peer_host == ip:
+            return True
+    return False
 
 
 def protection_call(operation, mode='hardware'):
@@ -178,6 +206,17 @@ class MinimalHardwareClient(MotionClient):
         while self.paused:
             self.spin_once(timeout_sec=.05)
 
+    def require_reverse_connected(self, arm):
+        if self.mode != 'hardware':
+            return
+        profile = self.problem.profiles[arm]
+        ip = profile.get('ip')
+        reverse_port = (profile.get('ports') or {}).get('reverse_port')
+        if ip and reverse_port and not reverse_interface_connected(ip, reverse_port):
+            raise RuntimeError(
+                f'{arm}: ROS reverse interface is not connected (TCP {reverse_port} to {ip}). '
+                'Run Start + ROS in UWA Robot Power to reconnect ros.urp.')
+
     def activate(self, arms, *, recovery=False):
         if not recovery:
             self.wait_unpaused()
@@ -185,6 +224,8 @@ class MinimalHardwareClient(MotionClient):
             raise ValueError('Trajectory arm was not selected')
         name = 'joint_trajectory_controller' if self.mode == 'mock' else 'scaled_joint_trajectory_controller'
         for arm in arms:
+            self.require_reverse_connected(arm)
+            arm_joints = tuple(self.names[arm][:6])
             namespace = self.problem.profiles[arm]['namespace']+'/controller_manager/'
             # A one-shot command transition, not a periodic manager/hold gate.
             controllers = self.service(ListControllers, namespace+'list_controllers',
@@ -199,7 +240,8 @@ class MinimalHardwareClient(MotionClient):
                 request.timeout.sec = 1
                 request.activate_controllers = [name]
                 request.deactivate_controllers = [c.name for c in controllers
-                    if c.state == 'active' and c.name != name and c.claimed_interfaces]
+                    if c.state == 'active' and c.name != name and
+                    any(iface.startswith(joint + '/') for iface in c.claimed_interfaces for joint in arm_joints)]
                 if not self.service(SwitchController, namespace+'switch_controller', request).ok:
                     raise RuntimeError(arm+': controller activation rejected')
             self.owned.add(arm)
@@ -287,7 +329,7 @@ def execute(plan, output, mode):
             client.wait_unpaused()
             if any(abs(client.positions[j]-q) > .002 for j, q in request['start'].items()):
                 raise ValueError('Actual start differs from the checked plan; replan')
-            problem.time_parameterize(request, plan['trajectory']['waypoints'])
+            trajectory = problem.time_parameterize(request, plan['trajectory']['waypoints'])
             trajectories = split_trajectory(trajectory, request['selected'])
             if len(trajectories) > 1:
                 from uwa_cell_tasks.reviewed_carton import prove_group

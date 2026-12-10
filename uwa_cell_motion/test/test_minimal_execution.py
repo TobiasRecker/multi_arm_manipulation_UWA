@@ -214,3 +214,86 @@ def test_split_reordered_joint_samples_preserves_timing_and_derivatives():
             indexes = [names.index(joint) for joint in joint_names(arm)]
             for key in ('positions', 'velocities', 'accelerations'):
                 assert list(getattr(target, key)) == [source[key][i] for i in indexes]
+
+
+def test_activation_keeps_io_controller_active_and_only_deactivates_joint_controllers(client):
+    value, wire = client
+    wire.controller_active = False
+
+    def list_with_io_and_hold(kind, name):
+        if name.endswith('list_controllers'):
+            return Box(
+                service_is_ready=lambda: True,
+                call_async=lambda request: (
+                    wire.calls.append((name, request)),
+                    completed(Box(controller=[
+                        Box(name='joint_trajectory_controller', type=wire.controller_type,
+                            state='inactive', claimed_interfaces=[]),
+                        Box(name='io_and_status_controller', type='ur_controllers/GPIOController',
+                            state='active', claimed_interfaces=['right_front_gpio/standard_digital_output_cmd']),
+                        Box(name='collision_hold_controller', type='uwa_cell_motion/CollisionHold',
+                            state='active', claimed_interfaces=['right_front_shoulder_pan_joint/position']),
+                    ])),
+                )[-1],
+            )
+        return wire.rpc(kind, name)
+
+    value.create_client = list_with_io_and_hold
+    value.activate(['right_front'])
+    switch = [(name, req) for name, req in wire.calls if name.endswith('switch_controller')]
+    assert len(switch) == 1
+    assert switch[0][1].activate_controllers == ['joint_trajectory_controller']
+    assert switch[0][1].deactivate_controllers == ['collision_hold_controller']
+
+
+def test_hardware_activation_requires_reverse_connection(monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', '66')
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    wire = LocalTransport()
+    monkeypatch.setattr(execution.MotionNode, '__init__', lambda *a, **k: None)
+    monkeypatch.setattr(execution, 'SingleThreadedExecutor', lambda: Box(add_node=lambda _: None))
+    monkeypatch.setattr(execution, 'ActionClient', wire.action)
+
+    class Client(execution.MinimalHardwareClient):
+        def create_subscription(self, kind, topic, callback, qos):
+            return Box()
+
+        def create_client(self, kind, name):
+            if name.endswith('list_controllers'):
+                return Box(
+                    service_is_ready=lambda: True,
+                    call_async=lambda request: (
+                        wire.calls.append((name, request)),
+                        completed(Box(controller=[Box(
+                            name='scaled_joint_trajectory_controller',
+                            type=wire.controller_type, state='active', claimed_interfaces=[],
+                        )])),
+                    )[-1],
+                )
+            return wire.rpc(kind, name)
+
+        def spin_once(self, timeout_sec=0.):
+            pass
+
+    problem = Box(
+        cfg={},
+        names={arm: joint_names(arm) for arm in ROBOT_IDS},
+        signature='model',
+        profiles={
+            arm: dict(namespace='/uwa_hardware/' + arm, ip='192.168.8.103', ports={'reverse_port': 53001})
+            for arm in ROBOT_IDS
+        },
+    )
+    value = Client(problem, 'hardware', ['right_front'])
+    value.protection_status = dict(paused=False)
+
+    rows = ['ESTAB 0 0 192.168.8.5:53001 192.168.8.103:44270 users:(("python",pid=1,fd=4))']
+    monkeypatch.setattr(execution.subprocess, 'run',
+                        lambda *a, **kw: Box(stdout='\n'.join(rows)))
+    with pytest.raises(RuntimeError, match='reverse interface is not connected'):
+        value.activate(['right_front'])
+    assert wire.calls == []
+
+    rows.append('ESTAB 0 0 [::ffff:192.168.8.5]:53001 [::ffff:192.168.8.103]:44270 users:(("ros2_control_no",pid=1,fd=4))')
+    value.activate(['right_front'])
+    assert 'right_front' in value.owned

@@ -72,6 +72,9 @@ class Robot:
         if cmd == 'play':
             self.playback = 'PLAYING'
             return 'Starting program'
+        if cmd == 'stop':
+            self.playback = 'STOPPED'
+            return 'Stopped'
         return 'Unknown command: ' + cmd
 
     def transport(self, arm):
@@ -154,13 +157,36 @@ def test_revoked_review_prevents_a_ready_play_command():
     assert robot.commands == []
 
 
-def test_play_without_reverse_connection_is_not_ready_and_never_restarts():
+def test_play_without_reverse_connection_fails_without_retrying_in_same_call():
     r = Robot(5, mode='RUNNING', program=TARGET, disable_link=True)
     report = run(r)
     assert report['code'] == 'ros_not_connected'
     assert report['state']['playback'] == 'PLAYING'
-    assert run(r)['code'] == 'ros_not_connected'
     assert r.commands == ['play']
+
+
+def test_playing_without_reverse_connection_reconnects_via_stop_and_play():
+    class ReconnectingRobot(Robot):
+        def reply(self, cmd):
+            out = super().reply(cmd)
+            if cmd == 'play':
+                self.disable_link = False
+            return out
+
+    r = ReconnectingRobot(5, mode='RUNNING', program=TARGET, playback='PLAYING', disable_link=True)
+    assert run(r, apply=False)['code'] == 'ros_not_connected'
+    report = run(r)
+    assert report['code'] == 'ready'
+    assert r.commands == ['stop', 'play']
+
+    broken = Robot(5, mode='RUNNING', program=TARGET, playback='PLAYING', disable_link=True)
+    report = run(broken)
+    assert report['code'] == 'ros_not_connected'
+    assert broken.commands == ['stop', 'play']
+
+    local = Robot(5, mode='RUNNING', program=TARGET, playback='PLAYING', disable_link=True, remote=False)
+    assert run(local)['code'] == 'local_control'
+    assert local.commands == []
 
 
 def test_load_rejection_never_powers_arm():
@@ -268,3 +294,25 @@ def test_failed_driver_launch_does_not_energize_arm():
                                  transition_timeout=0, start_driver=failed)
     assert report['code'] == 'ros_driver_start_failed' and report['manual_action']
     assert not robot.commands
+
+
+def test_launch_driver_uses_persistent_systemd_unit_when_installed(monkeypatch):
+    arm = bringup.Arm('left_front', '127.0.0.1', SERIAL, 3, 29999, TARGET, 51001, 51002)
+    calls = []
+    listening = {'on': False}
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ['systemctl', '--user', 'cat']:
+            return type('R', (), {'returncode': 0, 'stdout': '# /home/u/.config/systemd/user/uwa-ur-driver-left-front.service\n', 'stderr': ''})()
+        if cmd[:3] == ['systemctl', '--user', 'start']:
+            listening['on'] = True
+            return type('R', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+        raise AssertionError(f'Unexpected command: {cmd}')
+
+    monkeypatch.setattr(bringup.subprocess, 'run', fake_run)
+    bringup.launch_driver(arm, lambda _: (listening['on'], False))
+    assert calls == [
+        ['systemctl', '--user', 'cat', 'uwa-ur-driver-left-front.service'],
+        ['systemctl', '--user', 'start', 'uwa-ur-driver-left-front.service'],
+    ]

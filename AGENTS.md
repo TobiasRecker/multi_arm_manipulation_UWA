@@ -33,12 +33,16 @@
   `--all-phases`. Aufgabenbezogene Freigaben einholen. Reguläres Beenden von `ros.urp`,
   Standby und vollständiges Abschalten sind Bedienaktionen auf ausdrücklichen Auftrag.
   Native Schutzstopps wirksam lassen und weder umgehen noch automatisch quittieren.
-- **Tempo.** Ohne ausdrücklichen Auftrag die freigegebenen Grenzen beibehalten.
-  Aktueller Realwert 0,1 rad/s. Der gemeinsame Pilotregler beginnt bei 33⅓ % von 0,3
-  rad/s und 250 mm/s TCP, die Aufgabe bindet ihre gewählten Limits und Controllerzeiten.
-  Bei Transfers/Drehungen `>= 15 s` außerhalb von Kontaktproben Auslastung (`max|v| / v_limit`
-  bzw. `timing_efficiency`) prüfen; bei `< 60 %` ohne TCP-Deckel mit `chord_parameterize`
-  + `plan_time_optimal` (TOPP) neu timen, keine überbremsten Schleichbahnen einreichen.
+- **Tempo (10.12.2026).** Ohne ausdrücklichen Auftrag die freigegebenen Grenzen beibehalten.
+  Der gemeinsame Pilotregler beginnt bei `50 %` von `0,3 rad/s` und `250 mm/s` TCP
+  (`0,15 rad/s` / `125 mm/s` im freien Raum – auch mit gehaltenem Objekt – und über
+  `SphereModel.clearance_distances` + `proximity_scale` automatische Abstandsrampe auf
+  `0,10 rad/s` / `83,3 mm/s` bei Roboter-zu-Roboter `100 → 60 mm` und Objekten/Umgebung
+  `120 → 80 mm`; Kontakt-, Approach-, Retreat- und Probe-Phasen bleiben bei `0,10 rad/s`).
+  Die Aufgabe bindet ihre gewählten Limits und Controllerzeiten. Bei Transfers/Drehungen
+  `>= 15 s` außerhalb von Kontaktproben greift automatisches `retime_trajectory_group`
+  (`_arc_length_resample` + `chord_parameterize` + `plan_time_optimal`) mit hartem
+  `timing_efficiency`-Gate (ohne TCP-Deckel keine Schleichbahnen unter `55–60 %` einreichen).
   Gazebo bis 1 rad/s je Armgelenk, im genehmigten Aufgabenrahmen höchstes zulässiges
   Tempo. Keine zusätzliche Streckung zur Beobachtung. Die bestehende Offline-Prüfung
   verwenden. Gazebo dient Wiedergabe und Kontaktphysik ohne Laufzeitwächter sowie ohne

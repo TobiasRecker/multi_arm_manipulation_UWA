@@ -181,27 +181,43 @@ def driver_unit(arm):
 
 
 def launch_driver(arm, get_transport):
-    """Start a missing local driver only; MATCH retains its per-arm launch lock."""
+    """Start a missing local driver only; persistent user units are preferred over transient ones."""
     repo = INVENTORY.parent.parent
     workspace = repo.parents[1]
     unit = driver_unit(arm)
     action = (f'ROS-Umgebung und Treiberprotokoll prüfen: journalctl --user -u {unit}. '
               'Alternativ in UWA Robot Power → Restart ROS driver starten.')
-    command = [
-        'systemd-run', '--user', '--collect', f'--unit={unit}',
-        f'--property=WorkingDirectory={workspace}', '--property=KillSignal=SIGINT',
-        *(['--setenv=UWA_PROTECTION_BACKEND=minimal', f'--setenv=UWA_WS={workspace}',
-           f'--setenv=UWA_MINIMAL_INSTALL={workspace}/install_lyrical']
-          if os.environ.get('UWA_PROTECTION_BACKEND') == 'minimal' else []),
-        '/usr/bin/bash', '-c',
-        'source "$1" && exec ros2 launch uwa_cell_control arms.launch.py '
-        'mode:=hardware "arms:=$2" "inventory:=$3"',
-        'uwa-ur-driver', str(repo/'scripts/control_env.bash'), arm.id, str(INVENTORY),
-    ]
     if get_transport(arm)[0]:
         return
+    has_persistent_unit = False
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=8)
+        unit_check = subprocess.run(
+            ['systemctl', '--user', 'cat', unit],
+            capture_output=True, text=True, timeout=5,
+        )
+        has_persistent_unit = (unit_check.returncode == 0
+                               and '/systemd/transient/' not in unit_check.stdout
+                               and 'transient unit file' not in unit_check.stdout)
+    except (OSError, subprocess.SubprocessError):
+        has_persistent_unit = False
+    if has_persistent_unit:
+        command = ['systemctl', '--user', 'start', unit]
+        launch_timeout = 15
+    else:
+        command = [
+            'systemd-run', '--user', '--collect', f'--unit={unit}',
+            f'--property=WorkingDirectory={workspace}', '--property=KillSignal=SIGINT',
+            *(['--setenv=UWA_PROTECTION_BACKEND=minimal', f'--setenv=UWA_WS={workspace}',
+               f'--setenv=UWA_MINIMAL_INSTALL={workspace}/install_lyrical']
+              if os.environ.get('UWA_PROTECTION_BACKEND') == 'minimal' else []),
+            '/usr/bin/bash', '-c',
+            'source "$1" && exec ros2 launch uwa_cell_control arms.launch.py '
+            'mode:=hardware "arms:=$2" "inventory:=$3"',
+            'uwa-ur-driver', str(repo/'scripts/control_env.bash'), arm.id, str(INVENTORY),
+        ]
+        launch_timeout = 8
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=launch_timeout)
     except (OSError, subprocess.SubprocessError) as error:
         raise Blocked('ros_driver_start_failed', f'Lokaler Treiberstart fehlgeschlagen: {error}.', action) from error
     deadline = time.monotonic() + 25
@@ -251,7 +267,15 @@ def next_step(arm, state, listening, reverse):
         if state.mode != 'RUNNING':
             raise Blocked('state_inconsistent', 'ROS-Programm spielt, aber der Roboter meldet nicht RUNNING.',
                           'Aktuellen Zustand am Teach Pendant prüfen.')
-        return 'ready' if reverse else 'wait_ros'
+        if reverse:
+            return 'ready'
+        if not listening:
+            raise Blocked('ros_driver_missing', f'Der lokale UR-Treiber lauscht nicht auf TCP {arm.script_port}.',
+                          'In UWA Robot Power → Restart ROS driver oder Start + ROS ausführen.')
+        if state.remote is False:
+            raise Blocked('local_control', 'ros.urp läuft ohne ROS-Reverse-Verbindung und der UR ist in Local Control.',
+                          'Am Teach Pendant Remote Control wählen oder ros.urp am Teach Pendant stoppen und neu starten.')
+        return 'reconnect'
     if state.playback != 'STOPPED':
         raise Blocked('program_in_use', f'Programm {state.program or state.playback_program or "unbekannt"} ist {state.playback}.',
                       'Laufendes oder pausiertes Programm am Teach Pendant prüfen; ggf. bewusst beenden und erneut aufrufen.')
@@ -282,7 +306,8 @@ def write(dash, arm, step, log):
                       'Zustand mit --status und am Teach Pendant prüfen, bevor erneut vorbereitet wird.') from error
     entry['reply'] = reply
     expected = {'load': 'loading program:', 'power on': 'powering on',
-                'brake release': 'brake releasing', 'play': 'starting program'}[step]
+                'brake release': 'brake releasing', 'play': 'starting program',
+                'stop': 'stopped'}[step]
     if reply.lower().startswith(expected):
         return
     lower = reply.lower()
@@ -316,6 +341,8 @@ def wait_for(dash, arm, step, get_transport, report, *, seconds, clock=time.mono
             return
         if step == 'brake release' and state.mode == 'RUNNING':
             return
+        if step == 'stop' and state.playback == 'STOPPED':
+            return
         if step in ('play', 'wait_ros') and running_target(arm, state) and state.mode == 'RUNNING':
             if get_transport(arm)[1]:
                 return
@@ -335,7 +362,7 @@ def wait_for(dash, arm, step, get_transport, report, *, seconds, clock=time.mono
                     raise Blocked('play_not_confirmed', 'PolyScope meldet ros.urp nicht als laufend.',
                                   'Am Teach Pendant die Programmmeldung und den External-Control-Knoten prüfen.')
                 raise Blocked('ros_not_connected', 'ros.urp läuft, aber keine bestätigte ROS-Reverse-Verbindung.',
-                              f'ROS-Treiber und External-Control-Host/Port in der Installation prüfen (Script-Port {arm.script_port}).')
+                              f'Start + ROS erneut ausführen oder ROS-Treiberlog und External-Control-Host/Port prüfen (Script-Port {arm.script_port}).')
             raise Blocked('transition_timeout', f'Zielzustand nach {step!r} nicht bestätigt.',
                           'Letzten Zustand und Meldungen am Teach Pendant prüfen; der Befehl wird nicht wiederholt.')
         sleep(.25)
@@ -356,7 +383,7 @@ def run_arm(arm, apply, *, dashboard=Dashboard, get_transport=transport,
                 listening, reverse = get_transport(arm)
                 report.update(ros_script_listener=listening, ros_reverse_connected=reverse)
                 if (apply and start_driver and not listening
-                        and eligible in ('load', 'power on', 'brake release', 'play')):
+                        and eligible in ('load', 'power on', 'brake release', 'play', 'reconnect')):
                     if report['driver_start_attempted']:
                         raise Blocked('ros_driver_start_failed', 'Der ROS-Script-Port ist wieder ausgefallen.',
                                       'Lokales Treiberprotokoll prüfen und erneut mit --status abfragen.')
@@ -367,11 +394,13 @@ def run_arm(arm, apply, *, dashboard=Dashboard, get_transport=transport,
                 if step == 'ready':
                     return dict(report, code='ready', message='ROS-Programm läuft und Reverse-Verbindung ist aktiv.')
                 if not apply:
-                    msg = ('ros.urp läuft ohne bestätigte ROS-Reverse-Verbindung.' if step == 'wait_ros'
-                           else f'Noch nicht bereit; nächster Schritt: {step}.')
-                    action = (f'ROS-Treiber und External-Control-Host/Port prüfen (Script-Port {arm.script_port}).'
-                              if step == 'wait_ros' else None)
-                    return dict(report, code='needs_preparation', next_step=step, message=msg, manual_action=action)
+                    if step == 'reconnect':
+                        return dict(
+                            report, code='ros_not_connected', next_step='reconnect',
+                            message='ros.urp läuft ohne bestätigte ROS-Reverse-Verbindung.',
+                            manual_action=f'In UWA Robot Power → Start + ROS ausführen (stoppt und startet ros.urp neu) oder am Teach Pendant Stop und Play wählen (Script-Port {arm.script_port}).')
+                    return dict(report, code='needs_preparation', next_step=step,
+                                message=f'Noch nicht bereit; nächster Schritt: {step}.', manual_action=None)
                 if step == 'wait':
                     end = time.monotonic() + transition_timeout
                     while state.mode in TRANSIENT and time.monotonic() < end:
@@ -383,11 +412,22 @@ def run_arm(arm, apply, *, dashboard=Dashboard, get_transport=transport,
                         raise Blocked('transition_timeout', f'UR verbleibt in {state.mode}.',
                                       'Initialisierung am Teach Pendant prüfen.')
                     continue
+                if step == 'reconnect':
+                    grace_end = time.monotonic() + min(2.0, transition_timeout)
+                    while time.monotonic() < grace_end:
+                        time.sleep(.25)
+                        if get_transport(arm)[1]:
+                            report['ros_reverse_connected'] = True
+                            break
+                    if report['ros_reverse_connected']:
+                        continue
+                    step = 'stop'
                 if step != 'wait_ros':
                     # The socket/driver check takes time. Re-read just before writing.
                     current = inspect(dash, arm)
                     report['state'] = asdict(current)
-                    if next_step(arm, current, listening, reverse) != step:
+                    current_step = next_step(arm, current, listening, reverse)
+                    if current_step != step and not (step == 'stop' and current_step == 'reconnect'):
                         continue
                     command = f'load {PurePosixPath(arm.program).name}' if step == 'load' else step
                     if any(record['command'] == command for record in report['commands']):

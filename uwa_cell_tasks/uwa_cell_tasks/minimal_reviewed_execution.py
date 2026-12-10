@@ -80,13 +80,14 @@ def start_programs(client, directory, arms, *, review=None, scene=None):
     for arm in arms:
         command.extend(['--arm', arm])
     directory = Path(directory)
+    budget = max(60., 45. * len(arms))
     if client is None:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30.)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=budget)
     else:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(subprocess.run, command, capture_output=True, text=True, timeout=30.)
-            client.wait(future.done, timeout=35.)
+            future = pool.submit(subprocess.run, command, capture_output=True, text=True, timeout=budget)
+            client.wait(future.done, timeout=budget + 5.)
             result = future.result()
     path = directory/'program-start.json'
     path.write_text(result.stdout)

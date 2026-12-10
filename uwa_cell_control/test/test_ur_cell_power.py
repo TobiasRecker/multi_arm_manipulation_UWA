@@ -111,3 +111,13 @@ def test_driver_restart_requires_a_new_instance_and_fresh_positions(monkeypatch,
     if observations:
         assert observations[0]['arm'] == 'right_front'
         assert observations[0]['received_after'] > 0
+        assert 'Start + ROS' in report['detail']
+
+
+def test_status_reports_missing_driver_when_listener_is_down():
+    robot = StandbyRobot(5, mode='RUNNING', program=TARGET, playback='PLAYING', listener=False)
+    with dashboard(robot) as arm:
+        report = power.status(arm, get_transport=robot.transport)
+    assert report['code'] == 'ros_driver_missing'
+    assert report['ros_script_listener'] is False
+    assert report['ros_reverse_connected'] is True

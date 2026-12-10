@@ -74,6 +74,26 @@ def load_checked(plan_path, analysis_path, tracking=None):
     return plan,analysis,description,rounds
 
 
+def validated_scan(plan_path, analysis_path):
+    """Check a saved scan plan against its proof and the shared speed ceiling.
+
+    A lightweight companion to :func:`load_checked`: the analysis must belong
+    to this exact plan file and no controller point may exceed the current
+    0.15 rad/s joint or 0.20 rad/s² acceleration ceiling.
+    """
+    plan_path, analysis_path = Path(plan_path), Path(analysis_path)
+    plan = json.loads(plan_path.read_text())
+    analysis = json.loads(analysis_path.read_text())
+    if hashlib.sha256(plan_path.read_bytes()).hexdigest() != analysis.get('source_plan_sha256'):
+        raise ValueError('Separation proof does not belong to this exact plan')
+    for step in plan.get('steps', ()):
+        for point in step.get('points', ()):
+            if (max(abs(np.asarray(point['velocities']))) > .150001
+                    or max(abs(np.asarray(point['accelerations']))) > .200001):
+                raise ValueError('Scan trajectory exceeds 0.15rad/s or 0.20rad/s²')
+    return plan, analysis
+
+
 class ScanCancelled(RuntimeError):
     """An explicit operator cancellation, separate from controller failures."""
 

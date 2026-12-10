@@ -102,6 +102,7 @@ class Preview(QtWidgets.QWidget):
         self.setMinimumSize(245, 165)
         self.image = QtGui.QPixmap()
         self.rotated = True
+        self.board_target = False
         self.placeholder = "Camera disconnected"
 
     def show_image(self, image):
@@ -110,6 +111,10 @@ class Preview(QtWidgets.QWidget):
 
     def set_rotated(self, rotated):
         self.rotated = rotated
+        self.update()
+
+    def set_board_target(self, visible):
+        self.board_target = visible
         self.update()
 
     def clear(self, message):
@@ -129,12 +134,27 @@ class Preview(QtWidgets.QWidget):
         target.setSize(target.size().scaled(self.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatio))
         target.moveCenter(self.rect().center())
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        center = QtCore.QRectF(target).center()
+        painter.save()
         if self.rotated:
-            center = QtCore.QRectF(target).center()
             painter.translate(center)
             painter.rotate(180)
             painter.translate(-center)
         painter.drawPixmap(target, self.image)
+        painter.restore()
+        if self.board_target:
+            radius = target.height() * 0.10
+            guide = QtGui.QPainterPath()
+            guide.addEllipse(center, radius, radius)
+            for axis in (QtCore.QPointF(radius, 0), QtCore.QPointF(0, radius)):
+                guide.moveTo(center - axis * 1.3)
+                guide.lineTo(center - axis * 0.72)
+                guide.moveTo(center + axis * 0.72)
+                guide.lineTo(center + axis * 1.3)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            for color, width in (("#0a131d", 6), ("#83fbd3", 2.5)):
+                painter.setPen(QtGui.QPen(QtGui.QColor(color), width))
+                painter.drawPath(guide)
 
 
 def camera_panel(name, socket, preview):
@@ -156,7 +176,7 @@ def camera_panel(name, socket, preview):
 
 
 class Window(QtWidgets.QMainWindow):
-    def __init__(self, session):
+    def __init__(self, session, *, board_target=False):
         super().__init__()
         self.session = session
         self.state = "disconnected"
@@ -220,6 +240,10 @@ class Window(QtWidgets.QMainWindow):
         rotate.setChecked(True)
         rotate.toggled.connect(self.left.set_rotated)
         rotate.toggled.connect(self.right.set_rotated)
+        target = QtWidgets.QCheckBox("Show board target")
+        target.setToolTip("Place the center of the board inside both rings. The rings guide image position only.")
+        target.toggled.connect(self.left.set_board_target)
+        target.toggled.connect(self.right.set_board_target)
         self.folder = QtWidgets.QPushButton("Open captures")
         self.folder.clicked.connect(self.open_captures)
         self.capture_button = QtWidgets.QPushButton("Capture pair")
@@ -231,6 +255,7 @@ class Window(QtWidgets.QMainWindow):
         self.capture_shortcut.activated.connect(self.capture_pair)
         controls.addWidget(self.connection)
         controls.addWidget(rotate)
+        controls.addWidget(target)
         controls.addStretch()
         controls.addWidget(self.folder)
         controls.addWidget(self.capture_button)
@@ -241,6 +266,10 @@ class Window(QtWidgets.QMainWindow):
         )
         hint.setObjectName("captureHint")
         hint.setWordWrap(True)
+        capture_hint = hint.text()
+        target.toggled.connect(lambda visible: hint.setText(
+            "Place the center of the board inside both rings." if visible else capture_hint))
+        target.setChecked(board_target)
         layout.addWidget(hint)
 
         session.state_changed.connect(self.set_state)
@@ -327,11 +356,12 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--connect", action="store_true", help="Connect to the stereo camera on launch.")
+    parser.add_argument("--board-target", action="store_true", help="Show the board center target on launch.")
     args = parser.parse_args(argv)
     app = QtWidgets.QApplication([sys.argv[0]])
     app.setApplicationName(TITLE)
     session = StereoSession()
-    window = Window(session)
+    window = Window(session, board_target=args.board_target)
     window.show()
     if args.connect:
         QtCore.QTimer.singleShot(0, window.toggle_connection)

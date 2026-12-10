@@ -185,7 +185,7 @@ class ReviewPanel(QtWidgets.QWidget):
         page.addWidget(self.feedback)
         page.addStretch(1)
         self.controls()
-        self.timer = QtCore.QTimer(self, interval=2000)
+        self.timer = QtCore.QTimer(self, interval=5000 if remote else 1000)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
         QtCore.QTimer.singleShot(0, self.refresh)
@@ -378,6 +378,8 @@ class ReviewPanel(QtWidgets.QWidget):
         self.history_ids = {row['id'] for row in history}
         if reconnect or self.feedback.text().startswith('Decision recorded.'):
             self.feedback.setText('Motion review connected.' if reconnect else 'Decision recorded.')
+        if self.remote:
+            self.timer.setInterval(2000 if items else 5000)
         self.controls()
 
     def clear_export(self):

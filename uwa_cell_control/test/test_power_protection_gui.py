@@ -40,6 +40,14 @@ def test_confirm_safety_guidance_reports_mode_without_claiming_configuration_cha
     assert 'configuration' not in guidance.lower()
 
 
+def test_present_marks_ready_arm_rtde_stale_when_unavailable():
+    row = dict(code='ready', state=dict(mode='RUNNING', safety='NORMAL', remote=True))
+    assert present(row)[0] == 'ROS READY'
+    heading, level, guidance = present(row, rtde_unavailable=True)
+    assert (heading, level) == ('RTDE STALE', 'warn')
+    assert 'No fresh RTDE joint data' in guidance
+
+
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setattr(QtWidgets.QSystemTrayIcon, 'isSystemTrayAvailable', lambda: False)

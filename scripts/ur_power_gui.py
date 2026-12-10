@@ -36,7 +36,7 @@ GUIDANCE = {
     'transition_timeout': 'The requested state was not confirmed. Check the Teach Pendant.',
     'ros_driver_missing': 'Start the local ROS driver using Start + ROS or Restart ROS driver.',
     'ros_driver_start_failed': 'The ROS driver did not start. Check the driver log.',
-    'ros_not_connected': 'Check the ROS driver and External Control settings.',
+    'ros_not_connected': 'ros.urp is running without a ROS reverse link. Click Start + ROS to reconnect ros.urp.',
     'play_not_confirmed': 'Check ros.urp and the External Control node at the Teach Pendant.',
     'load_rejected': 'Check ros.urp and its installation at the Teach Pendant.',
     'identity_mismatch': 'Controller serial number differs from the inventory.',
@@ -89,6 +89,7 @@ def controller_shutdown_command(n100):
 class ProtectionControls(QtWidgets.QFrame):
     """Independent transport keeps the stop button usable during power/review work."""
     audit = QtCore.Signal(str, object)
+    unavailableArmsChanged = QtCore.Signal(object)
 
     def __init__(self, command, parent=None):
         super().__init__(parent)
@@ -96,6 +97,7 @@ class ProtectionControls(QtWidgets.QFrame):
         self.closed = False
         self.available = False
         self.paused = False
+        self.unavailable_arms = set()
         self.sequence = 0
         self.stdout = bytearray()
         self.last_status = 0.
@@ -221,6 +223,10 @@ class ProtectionControls(QtWidgets.QFrame):
         self.last_status = time.monotonic()
         self.available = True
         self.paused = status.get('paused') is True
+        unavailable = {str(arm) for arm in (status.get('unavailable_arms') or [])}
+        if unavailable != self.unavailable_arms:
+            self.unavailable_arms = unavailable
+            self.unavailableArmsChanged.emit(set(unavailable))
         state = str(status.get('state') or ('PAUSED' if self.paused else 'RUNNING ENABLED'))
         self.state_label.setText(state +
                                 ' · ' + str(status.get('reason') or 'minimal collision protection'))
@@ -272,6 +278,9 @@ class ProtectionControls(QtWidgets.QFrame):
 
     def unavailable(self, detail):
         self.available = False
+        if self.unavailable_arms:
+            self.unavailable_arms = set()
+            self.unavailableArmsChanged.emit(set())
         self.resume_button.setEnabled(False)
         self.state_label.setText('UNAVAILABLE · minimal protection endpoint')
         self.state_label.setStyleSheet('font-weight:800;font-size:14px;color:#840611')
@@ -308,7 +317,7 @@ class ProtectionControls(QtWidgets.QFrame):
                     self.process.waitForFinished(350)
 
 
-def present(row):
+def present(row, *, rtde_unavailable=False):
     code, data = row.get('code'), row.get('state') or {}
     details = []
     if data.get('safety') and data['safety'] != 'NORMAL':
@@ -316,6 +325,9 @@ def present(row):
     if data.get('remote') is False and code != 'local_control':
         details.append('Local Control')
     if code == 'ready':
+        if rtde_unavailable:
+            return 'RTDE STALE', 'warn', ' · '.join(
+                ['Drives on · ros.urp connected · No fresh RTDE joint data (Restart ROS driver if persistent)', *details])
         return 'ROS READY', 'good', ' · '.join(['Drives on · ros.urp connected', *details])
     if code == 'standby':
         return 'DRIVES OFF', 'off', ' · '.join(['Control box online', *details])
@@ -421,6 +433,7 @@ class Window(QtWidgets.QWidget):
             raise ValueError('Unknown protection backend: ' + str(protection_backend))
         self.protection = ProtectionControls(protection_transport or protection_command(n100, self.mock), self)
         self.protection.audit.connect(self.record)
+        self.protection.unavailableArmsChanged.connect(self.refresh_rtde_badges)
         page.addWidget(self.protection)
         if program_library:
             self.library_runs = (review_mock.resolve() / 'program-runs' if self.mock else
@@ -534,12 +547,13 @@ class Window(QtWidgets.QWidget):
         self.completed = False
         self.changed = set()
         self.last_issues = {}
+        self.last_rows = {}
         self.controls()
         self.process = QtCore.QProcess(self)
         self.process.readyReadStandardOutput.connect(self.read_output)
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.process_error)
-        self.refresh_timer = QtCore.QTimer(self, interval=5000)
+        self.refresh_timer = QtCore.QTimer(self, interval=10000)
         self.refresh_timer.timeout.connect(lambda: self.launch('status'))
         if not self.mock:
             self.refresh_timer.start()
@@ -709,6 +723,24 @@ class Window(QtWidgets.QWidget):
             except (ValueError, TypeError, KeyError):
                 continue
 
+    def refresh_rtde_badges(self, *_):
+        for rid, row in self.last_rows.items():
+            if row.get('code') == 'ready':
+                self.render_arm_row(rid, row, record_issue=False)
+
+    def render_arm_row(self, rid, row, *, record_issue=True):
+        self.last_rows[rid] = row
+        rtde_unavailable = self.protection.available and rid in self.protection.unavailable_arms
+        title, style, detail = present(row, rtde_unavailable=rtde_unavailable)
+        if record_issue and self.mode in ACTIONS:
+            if row['code'] not in ('ready', 'standby', 'driver_restarted'):
+                self.last_issues[rid] = detail
+            else:
+                self.last_issues.pop(rid, None)
+        if self.mode == 'status' and self.last_issues.get(rid, detail) != detail:
+            detail += ' · Last action: ' + self.last_issues[rid]
+        self.set_arm(rid, title, style, detail)
+
     def handle(self, packet):
         event = packet['event']
         if event == 'progress':
@@ -720,15 +752,7 @@ class Window(QtWidgets.QWidget):
             rid = row['arm']
             self.record(f'{self.mode} · {rid}', row, repeat=self.mode in ACTIONS)
             self.changed.add(rid)
-            title, style, detail = present(row)
-            if self.mode in ACTIONS:
-                if row['code'] not in ('ready', 'standby', 'driver_restarted'):
-                    self.last_issues[rid] = detail
-                else:
-                    self.last_issues.pop(rid, None)
-            if self.mode == 'status' and self.last_issues.get(rid, detail) != detail:
-                detail += ' · Last action: '+self.last_issues[rid]
-            self.set_arm(rid, title, style, detail)
+            self.render_arm_row(rid, row)
         elif event == 'done':
             self.completed = True
             if self.mode == 'status':
@@ -739,7 +763,7 @@ class Window(QtWidgets.QWidget):
                 self.have_result = True
                 if self.mode == 'restart-driver':
                     target = LABELS[self.action_arm]
-                    message = (f'RESTART DONE · {target}.'
+                    message = (f'RESTART DONE · {target} · Click Start + ROS to reconnect ros.urp.'
                                if packet['success'] else
                                f'RESTART INCOMPLETE · {target} · Check the driver message above.')
                 elif not packet['success']:
@@ -775,12 +799,15 @@ class Window(QtWidgets.QWidget):
                 self.feedback.setText('Status update ended early. Refresh before retrying.')
             for rid in set(self.rows if self.action_arm is None else (self.action_arm,))-self.changed:
                 self.set_arm(rid, 'UNKNOWN', 'warn', 'No current status available.')
+        finished_mode = self.mode
         if self.driver_restart_lease is not None:
             os.close(self.driver_restart_lease)
             self.driver_restart_lease = None
         self.mode = None
         self.action_arm = None
         self.controls()
+        if finished_mode in ACTIONS and not self.mock and self.refresh_timer.isActive():
+            QtCore.QTimer.singleShot(500, lambda: self.launch('status'))
 
     def process_error(self, error):
         if error == QtCore.QProcess.ProcessError.FailedToStart:

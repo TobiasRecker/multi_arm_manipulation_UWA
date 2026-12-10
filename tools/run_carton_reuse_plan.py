@@ -264,6 +264,24 @@ def _retime_reused_group(problem, group, speed, *, tcp=None, scope=None):
 def qualify_prefix(problem, group, scope, box, speed):
     tcp = scope.get('tcp_m_s') if isinstance(scope, dict) else None
     group, _, retimed = _retime_reused_group(problem, group, speed, tcp=tcp, scope=scope)
+    envelope = speed_envelope(problem, ARMS, speed)
+    eff = timing_efficiency(group['trajectories'], speed, duration_s=group.get('duration_s'), envelope=envelope)
+    if (eff['slow_warning'] and not str(group.get('phase', '')).startswith(('probe_', 'approach_', 'retreat_', 'reverse_'))):
+        acc_lim = float(problem.cfg['acceleration_limit_rad_s2'])
+        jerk_lim = float(problem.cfg.get('jerk_limit_rad_s3', 2.0))
+        new_trajs, eff_new, retimed = retime_trajectory_group(
+            group['trajectories'], (float(speed), acc_lim, jerk_lim), envelope=envelope)
+        if retimed:
+            proof_retimed, err_retimed = prove_group(problem, group['start'], new_trajs, speed)
+            if not err_retimed:
+                duration = max(float(tr['duration_s']) for tr in new_trajs.values())
+                group = dict(group, trajectories=new_trajs, duration_s=duration)
+                command = trajectory_sha256([group])
+                proof_retimed['timing_efficiency'] = eff_new
+                proof_retimed['reusable_high'] = dict(
+                    command_sha256=command, scope=scope,
+                    sweep=sweep_boxes(problem, group, scope['open_task_meshes'] is not None))
+                return dict(group, proof=proof_retimed), 'rechecked'
     command = trajectory_sha256([group])
     certificate = group['proof'].get('reusable_high', {})
     if (certificate.get('command_sha256') == command

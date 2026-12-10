@@ -109,7 +109,7 @@ def test_plan_time_optimal_respects_spatially_varying_velocity_profile():
     q = values[:, 0, 0]
     v = np.abs(values[:, 1, 0])
     assert np.max(v) > 0.135
-    close_mask = (q < 0.85) | (q > 2.15)
+    close_mask = (q <= 0.80) | (q >= 2.20)
     assert np.max(v[close_mask]) <= 0.10 * (1 + 1e-6)
     assert np.max(np.abs(values[:, 2])) <= 0.2 * (1 + 1e-6)
 

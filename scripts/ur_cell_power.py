@@ -95,8 +95,12 @@ def status(arm, *, dashboard=Dashboard, get_transport=transport):
         if state.safety not in SAFE:
             return dict(result, code='safety_blocked')
         if state.mode == 'RUNNING' and running_target(arm, state):
-            _, reverse = get_transport(arm)
-            return dict(result, ros_reverse_connected=reverse, code='ready' if reverse else 'ros_not_connected')
+            listening, reverse = get_transport(arm)
+            result['ros_script_listener'] = listening
+            result['ros_reverse_connected'] = reverse
+            if not listening:
+                return dict(result, code='ros_driver_missing')
+            return dict(result, code='ready' if reverse else 'ros_not_connected')
         return dict(result, code='local_control' if state.remote is False else 'needs_preparation')
     except Blocked as error:
         return dict(result, code=error.code)
@@ -135,9 +139,9 @@ def restart_driver(arm):
         observe(arm=arm.id, received_after=time.monotonic(), timeout=3.)
     except Exception as error:
         return dict(report, code='driver_restarted',
-                    detail=f'N100 driver restarted (live RTDE readback unconfirmed: {error or "timeout"}).')
+                    detail=f'N100 driver restarted (live RTDE readback unconfirmed: {error or "timeout"}). Click Start + ROS to reconnect ros.urp.')
     return dict(report, code='driver_restarted',
-                detail='N100 driver restarted and fresh RTDE joint positions confirmed.')
+                detail='N100 driver restarted and fresh RTDE confirmed. Click Start + ROS to reconnect ros.urp.')
 
 
 def execute(mode, arms, emit):

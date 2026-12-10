@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import sys
 from types import SimpleNamespace
 
@@ -380,3 +381,137 @@ def test_archive_path_deduplicates_ramp_clusters(monkeypatch):
     assert np.max(steps) < 0.03
     assert len(path) == len(progress)
     assert len(solve_calls) == len(path) - 1
+
+
+def test_retime_trajectory_group_auto_fixes_slow_and_enforces_hard_gate(monkeypatch):
+    from uwa_cell_tasks import timing as timing_mod
+
+    t_slow = np.linspace(0., 120., 61)
+    s = .5 - .5 * np.cos(np.pi * np.linspace(0., 1., 61))
+    ds_dt = .5 * np.pi / 120. * np.sin(np.pi * np.linspace(0., 1., 61))
+    d2s_dt2 = .5 * (np.pi / 120.) ** 2 * np.cos(np.pi * np.linspace(0., 1., 61))
+    slow_traj = {
+        'right_front': {
+            'joint_names': ['j0', 'j1', 'j2', 'j3', 'j4', 'j5'],
+            'duration_s': 120.,
+            'points': [
+                dict(time=float(t), positions=[float(3.0 * sv), 0., 0., 0., 0., 0.],
+                     velocities=[float(3.0 * v), 0., 0., 0., 0., 0.],
+                     accelerations=[float(3.0 * a), 0., 0., 0., 0., 0.])
+                for t, sv, v, a in zip(t_slow, s, ds_dt, d2s_dt2)
+            ],
+        },
+    }
+    # Contact/probe phases must keep their reviewed timing.
+    kept, kept_eff, kept_flag = timing_mod.retime_trajectory_group(
+        slow_traj, (.15, .2, 2.), is_contact_or_probe=True,
+    )
+    assert kept_flag is False
+    assert kept['right_front']['duration_s'] == 120.
+    assert kept_eff['slow_warning'] is True
+
+    # Non-probe slow phases are retimed automatically near the 0.15 rad/s limit.
+    fast, fast_eff, retimed = timing_mod.retime_trajectory_group(
+        slow_traj, (.15, .2, 2.), enforce_efficiency=True,
+    )
+    assert retimed is True
+    assert fast['right_front']['duration_s'] < 30.
+    assert fast_eff['peak_utilization'] > .85
+    assert fast_eff['slow_warning'] is False
+
+    # Hard gate rejects a non-probe trajectory that stays slow without a TCP limit.
+    from uwa_cell_motion import smooth_paths
+    monkeypatch.setattr(smooth_paths, 'plan_time_optimal',
+                        lambda q, k, **kw: (t_slow, np.stack([
+                            np.column_stack([3.0 * s, np.zeros((61, 5))]),
+                            np.column_stack([3.0 * ds_dt, np.zeros((61, 5))]),
+                            np.column_stack([3.0 * d2s_dt2, np.zeros((61, 5))]),
+                        ], axis=1)))
+    with pytest.raises(ValueError, match='Slow motion'):
+        timing_mod.retime_trajectory_group(slow_traj, (.15, .2, 2.), enforce_efficiency=True)
+
+
+def test_cross_module_speed_limit_50pct_and_replay_retiming(tmp_path, monkeypatch):
+    from uwa_cell_tasks.motion_review import START_PERCENT, caps
+    from uwa_cell_control import object_scan_plan, parallel_scan, parking, scan_separation
+    from uwa_cell_description.configuration import joint_names
+
+    assert START_PERCENT == 50.
+    assert caps(START_PERCENT) == pytest.approx((.15, .125))
+
+    # Parking accepts up to 0.15 rad/s and rejects above 0.15 rad/s.
+    with pytest.raises(ValueError, match='Parking limits: velocity <=0.15 rad/s'):
+        parking.plan_parking(SimpleNamespace(check=lambda _: (True, [])), {}, 'right_front', {}, velocity=.16)
+    with pytest.raises(ValueError, match='Start state|in collision'):
+        parking.plan_parking(SimpleNamespace(check=lambda *a, **kw: (False, []), description='<robot/>', bounds={}),
+                             {}, 'right_front', {}, velocity=.15)
+
+    # Object scan schedule accepts 0.15 rad/s and rejects 0.16 rad/s.
+    rid = 'right_front'
+    names = joint_names(rid)
+    start = dict(zip(names, np.zeros(6)))
+    with pytest.raises(ValueError, match='0.15 rad/s'):
+        object_scan_plan.checked_schedule(SimpleNamespace(check=lambda _: (True, [])), start,
+                                          {rid: [dict(joints=[0.05] + [0.] * 5, camera_world=np.eye(4).tolist())]},
+                                          lambda _: True, velocity=.16)
+    res = object_scan_plan.checked_schedule(
+        SimpleNamespace(check=lambda _: (True, [])), start,
+        {rid: [dict(joints=[0.05] + [0.] * 5, camera_world=np.eye(4).tolist())]},
+        lambda _: True, velocity=.15,
+    )
+    assert res is not None and max(abs(np.asarray(res[1][0]['points'][1]['velocities']))) >= 0.0
+
+    # Parallel scan ceiling allows up to 0.15 rad/s and rejects > 0.15 rad/s.
+    plan_file = tmp_path / 'scan.json'
+    analysis_file = tmp_path / 'analysis.json'
+    urdf_file = tmp_path / 'cell.urdf'
+    snap_file = tmp_path / 'snap.json'
+    urdf_file.write_text('<robot name="cell"/>')
+    snap_file.write_text('{}')
+    import hashlib
+    snap_sha = hashlib.sha256(b'{}').hexdigest()
+    from uwa_cell_motion.common import ROBOT_IDS
+    steps = [dict(arm=a, purpose='common_object_initial_view',
+                  points=[dict(time=0., positions=[0.] * 6, velocities=[0.] * 6, accelerations=[0.] * 6),
+                          dict(time=1., positions=[.1] + [0.] * 5, velocities=[.15] + [0.] * 5, accelerations=[0.] * 6)])
+             for a in ROBOT_IDS] + [
+        dict(arm=a, purpose='additional_object_view',
+             points=[dict(time=0., positions=[.1] + [0.] * 5, velocities=[0.] * 6, accelerations=[0.] * 6),
+                     dict(time=1., positions=[.2] + [0.] * 5, velocities=[.16] + [0.] * 5, accelerations=[0.] * 6)])
+        for a in ROBOT_IDS
+    ]
+    plan_file.write_text(json.dumps(dict(snapshot=str(snap_file), snapshot_sha256=snap_sha, steps=steps)))
+    analysis_file.write_text(json.dumps(dict(
+        source_plan_sha256=hashlib.sha256(plan_file.read_bytes()).hexdigest(),
+        source_urdf_sha256=hashlib.sha256(urdf_file.read_bytes()).hexdigest(),
+        required_interarm_clearance_m=.04,
+        mesh_sha256={},
+        phases=dict(initial=dict(all_four_phase_independent_separation_proven=True),
+                    extra=dict(all_four_phase_independent_separation_proven=True)),
+    )))
+    monkeypatch.setattr(scan_separation, 'validated_steps', lambda *a, **kw: None)
+    with pytest.raises(ValueError, match='exceeds 0.15rad/s'):
+        parallel_scan.load_checked(plan_file, analysis_file)
+    steps[4]['points'][1]['velocities'][0] = .15
+    plan_file.write_text(json.dumps(dict(snapshot=str(snap_file), snapshot_sha256=snap_sha, steps=steps)))
+    analysis_file.write_text(json.dumps(dict(
+        source_plan_sha256=hashlib.sha256(plan_file.read_bytes()).hexdigest(),
+        source_urdf_sha256=hashlib.sha256(urdf_file.read_bytes()).hexdigest(),
+        required_interarm_clearance_m=.04,
+        mesh_sha256={},
+        phases=dict(initial=dict(all_four_phase_independent_separation_proven=True),
+                    extra=dict(all_four_phase_independent_separation_proven=True)),
+    )))
+    for st in steps[4:]:
+        st['points'][1]['velocities'][0] = .15
+    plan_file.write_text(json.dumps(dict(snapshot=str(snap_file), snapshot_sha256=snap_sha, steps=steps)))
+    analysis_file.write_text(json.dumps(dict(
+        source_plan_sha256=hashlib.sha256(plan_file.read_bytes()).hexdigest(),
+        source_urdf_sha256=hashlib.sha256(urdf_file.read_bytes()).hexdigest(),
+        required_interarm_clearance_m=.04,
+        mesh_sha256={},
+        phases=dict(initial=dict(all_four_phase_independent_separation_proven=True),
+                    extra=dict(all_four_phase_independent_separation_proven=True)),
+    )))
+    loaded_plan, _, _, _ = parallel_scan.load_checked(plan_file, analysis_file)
+    assert len(loaded_plan['steps']) == 8
