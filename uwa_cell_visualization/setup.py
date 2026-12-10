@@ -13,4 +13,5 @@ setup(name='uwa_cell_visualization',version='0.1.0',packages=find_packages(),
         'hardware_overlay = uwa_cell_visualization.bridge:main',
         'live_distance_field = uwa_cell_visualization.live_distance_field:main',
         'live_arm_state = uwa_cell_visualization.live_arm_state:main',
+        'distance_field_controls = uwa_cell_visualization.distance_field_controls:main',
     ]})
