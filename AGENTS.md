@@ -27,11 +27,17 @@
   Shared-View-Vorschau auf 70. ROSmini plant und prüft offline, der N100 betreibt die
   realen Treiber, Regelung, Ausführung und Schutz. Längere Rechenaufträge bevorzugt im
   eigenen Container auf titanpc. RViz zeigt Istzustände getrennt, ohne Kommandobrücke.
-- **Reale Bedienung.** Jede Fahrt auf den konkreten Auftrag, den geprüften Controllerweg
-  und die aktuellen Istzustände binden. Der Bediener setzt **Trust** pro Aufgabe.
-  Höchstens eine gebündelte Motion Review pro Vorgang, auch für Return to Home mit
-  `--all-phases`. Aufgabenbezogene Freigaben einholen. Reguläres Beenden von `ros.urp`,
-  Standby und vollständiges Abschalten sind Bedienaktionen auf ausdrücklichen Auftrag.
+- **Reale Bedienung & einheitliche N100-Runtime (10.12.2026).** Jede Fahrt auf den
+  konkreten Auftrag, den geprüften Controllerweg und die aktuellen Istzustände
+  binden. Auf dem N100 laufen alle vier UR-Treiber (persistente User-Units
+  `uwa-ur-driver-*.service`), `uwa-minimal-protection.service`, `power.sh` und
+  `review.sh` einheitlich über `~/uwa-ur-runtime/active`; keine gemischten
+  Einzelarm-Kandidaten oder In-Place-`.so`-Patches im Betrieb. Der Bediener
+  setzt **Trust** pro Aufgabe. Höchstens eine gebündelte Motion Review pro
+  Vorgang, auch für Return to Home mit `--all-phases`. Aufgabenbezogene
+  Freigaben einholen. Reguläres Beenden von `ros.urp`, Standby und vollständiges
+  Abschalten sind Bedienaktionen auf ausdrücklichen Auftrag (**Start + ROS**
+  verbindet `ros.urp` bei fehlendem Reverse-Socket per `stop` + `play` neu).
   Native Schutzstopps wirksam lassen und weder umgehen noch automatisch quittieren.
 - **Tempo (10.12.2026).** Ohne ausdrücklichen Auftrag die freigegebenen Grenzen beibehalten.
   Der gemeinsame Pilotregler beginnt bei `50 %` von `0,3 rad/s` und `250 mm/s` TCP

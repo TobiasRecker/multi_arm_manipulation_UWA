@@ -16,9 +16,12 @@ int main()
   assert(clock.observe(4., 100.02).value() == 100.);
   assert(!clock.observe(4., 100.04));
   assert(!clock.observe(3.99, 100.04));
-  assert(!clock.observe(7.05, 100.07));
-  const double after_outlier = clock.observe(4.05, 100.07).value();
-  assert(std::abs(after_outlier - 100.05) < .001);
+  RtdeSourceClock forward_step(100.);
+  assert(forward_step.observe(4., 100.02).value() == 100.);
+  const double recovered = forward_step.observe(7.05, 100.07).value();
+  assert(std::abs(recovered - 100.02) < 1e-9);
+  const double steady = clock.observe(4.05, 100.07).value();
+  assert(std::abs(steady - 100.05) < .001);
 
   // Delay that lasts much longer than the freshness window never becomes
   // fresh solely because subsequent packets are evenly spaced.
