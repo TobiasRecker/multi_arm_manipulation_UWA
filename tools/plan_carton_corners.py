@@ -26,8 +26,9 @@ from carton_corner_geometry import (
     bind_carton_observation, build_scene, clip_contact_cloud, first_surface, hull_box_vertices,
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
 )
+from uwa_cell_motion.smooth_paths import CLOSE_PROXIMITY_RATIO, clearance_velocity_profile
 from uwa_cell_tasks.directional_probe import withdrawal_feed
-from uwa_cell_tasks.timing import timing_efficiency
+from uwa_cell_tasks.timing import retime_trajectory_group, timing_efficiency
 
 ROOT = HERE.parents[1]
 DEFAULT_REFERENCE = ROOT / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
@@ -352,9 +353,17 @@ class CornerPlanner:
     def group(self, name, states, *, approach=None, permitted_after=None, search=False, feature_line=None,
               axial_endpoints=None):
         start, end = states[0], states[-1]
+        is_close = bool(approach is not None or search or name.startswith(('probe_', 'approach_', 'retreat_')))
+        held_box_fn = lambda st: (self.object_pose(st), self.teacher.dimensions / 2)
+        phase_kwargs = (
+            dict(held_box_fn=held_box_fn, held_arms=drawing.HOLDERS)
+            if not is_close else
+            ({} if search else dict(velocity_profile=np.full(
+                len(states), CLOSE_PROXIMITY_RATIO * self.scene.limits['joint_rad_s'])))
+        )
         record, _ = drawing.qualify_controller_phase(
             self.teacher, name, states, start, envelope=self.scene.envelope, audit=False,
-            allow_retime=search or self.continuous_feed is not None)
+            allow_retime=search or self.continuous_feed is not None, **phase_kwargs)
         # A uniform scale preserves the entire interpolant. The 5 mm/s check is
         # at the selected physical feature instead of the generic flange TCP.
         if search:
@@ -388,13 +397,53 @@ class CornerPlanner:
             raise ValueError(f'{name}: unexpected moving arm set')
         trajectories = {arm: record['trajectories'][arm] for arm in arms}
         if not search and not name.startswith(('probe_', 'reverse_')):
-            eff = timing_efficiency(
-                trajectories, self.scene.limits['joint_rad_s'],
-                duration_s=record['duration_s'], envelope=self.scene.envelope,
-            )
+            if not is_close:
+                arm_jnames = [j for arm in arms for j in drawing.joint_names(arm)]
+                vel_profile_fn = (
+                    (lambda q_arr: clearance_velocity_profile(
+                        self.teacher.problem.spheres,
+                        [dict(start, **dict(zip(arm_jnames, row))) for row in q_arr],
+                        arms, self.scene.limits['joint_rad_s'],
+                        held_box_fn=held_box_fn, held_arms=drawing.HOLDERS))
+                    if hasattr(self.teacher, 'problem') and hasattr(self.teacher.problem, 'spheres')
+                    else None
+                )
+                retimed_trajs, eff, retimed = retime_trajectory_group(
+                    trajectories,
+                    (self.scene.limits['joint_rad_s'], self.scene.limits['acceleration_rad_s2'], drawing.JERK_RAD_S3),
+                    envelope=self.scene.envelope, velocity_profile_fn=vel_profile_fn,
+                    enforce_efficiency=True,
+                )
+                if retimed:
+                    duration = max(float(tr['duration_s']) for tr in retimed_trajs.values())
+                    duration = round(duration * 1e9) / 1e9
+                    record['duration_s'] = duration
+                    record['trajectories'].update(retimed_trajs)
+                    ref_pts = next(iter(retimed_trajs.values()))['points']
+                    for arm in drawing.ROBOT_IDS:
+                        if arm in retimed_trajs:
+                            record['trajectories'][arm]['duration_s'] = duration
+                            self.scene.envelope.check_trajectory(arm, record['trajectories'][arm]['points'])
+                        else:
+                            jns = drawing.joint_names(arm)
+                            hold_pos = [start[j] for j in jns]
+                            zeros = [0.] * len(jns)
+                            record['trajectories'][arm] = dict(
+                                joint_names=jns, duration_s=duration,
+                                points=[dict(time=p['time'], positions=list(hold_pos),
+                                             velocities=list(zeros), accelerations=list(zeros))
+                                        for p in ref_pts])
+                    trajectories = {arm: record['trajectories'][arm] for arm in arms}
+                    times, values = drawing.phase_controller_arrays(record, NAMES)
+                    samples = drawing.interpolated_samples(times, values)
+                    evidence = self.audit(name, start, samples, approach, permitted_after, feature_line, axial_endpoints)
+            else:
+                eff = timing_efficiency(
+                    trajectories, self.scene.limits['joint_rad_s'],
+                    duration_s=record['duration_s'], envelope=self.scene.envelope,
+                    effective_limit_rad_s=CLOSE_PROXIMITY_RATIO * self.scene.limits['joint_rad_s'],
+                )
             evidence['timing_efficiency'] = eff
-            if eff['slow_warning']:
-                print(f'TIMING_WARNING {name}: {eff["warning_reason"]}', flush=True)
         return dict(phase=name, arms=arms, start={j: start[j] for j in NAMES},
                     end={j: end[j] for j in NAMES},
                     trajectories=trajectories,

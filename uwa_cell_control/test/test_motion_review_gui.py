@@ -145,7 +145,7 @@ def test_carton_continuation_controls_apply_speed_and_trust_to_the_selected_task
             assert 'Probe feed up to 5 mm/s' in panel.speed_note.text()
         panel.task.setCurrentIndex(panel.task.findData(TASK))
         wait(lambda: panel.status['settings']['task'] == TASK)
-        assert panel.speed.value() == 100
+        assert panel.speed.value() == round(3 * START_PERCENT)
         assert panel.trust.value() == 0
     finally:
         window.finish_quit()

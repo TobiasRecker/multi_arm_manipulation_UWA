@@ -237,15 +237,44 @@ def candidates_for_arm(model, layout, geometry, start, target, rid, config, wall
     return result[:config['keep_per_arm']], reasons
 
 
-def checked_schedule(model, start, candidates, final_check, *, velocity=.10, acceleration=.20):
+def _build_sphere_model(model):
+    description = getattr(model, 'description', None)
+    if not isinstance(description, str) or '<robot' not in description:
+        return None
+    from uwa_cell_motion.geometry import SphereModel
+
+    names = {rid: list(joint_names(rid)) for rid in ROBOT_IDS}
+    return SphereModel(description, names)
+
+
+def _clearance_scaled_velocity(spheres, rid, start, target, velocity):
+    vel = float(velocity)
+    if spheres is None or vel <= 0.10 + 1e-9:
+        return vel
+    from uwa_cell_motion.smooth_paths import proximity_scale
+
+    names = joint_names(rid)
+    q0 = np.array([float(start[j]) for j in names], dtype=float)
+    q1 = np.array([float(q) for q in target], dtype=float)
+    min_scale = 1.0
+    for alpha in np.linspace(0.0, 1.0, 11):
+        st = dict(start)
+        st.update(zip(names, (q0 + alpha * (q1 - q0)).tolist()))
+        rob, obj = spheres.clearance_distances(st, [rid])
+        min_scale = min(min_scale, proximity_scale(rob, obj))
+    return min(vel, max(0.10, vel * min_scale))
+
+
+def checked_schedule(model, start, candidates, final_check, *, velocity=.15, acceleration=.20):
     """Backtrack across serial arm orders and candidates; sweep every connection."""
-    if not 0 < velocity <= .100001 or not 0 < acceleration <= .200001:
-        raise ValueError('Motion limits exceed 0.10 rad/s or 0.20 rad/s²')
+    if not 0 < velocity <= .150001 or not 0 < acceleration <= .200001:
+        raise ValueError('Motion limits exceed 0.15 rad/s or 0.20 rad/s²')
     if not model.check(start)[0]:
         raise ValueError('Full-cell start state is invalid')
     arms = tuple(candidates)
     if not arms or any(not candidates[rid] for rid in arms):
         return None
+    spheres = _build_sphere_model(model)
     for order in permutations(arms):
         def search(state, index, steps):
             if index == len(order):
@@ -253,7 +282,8 @@ def checked_schedule(model, start, candidates, final_check, *, velocity=.10, acc
             rid = order[index]
             for entry in candidates[rid]:
                 try:
-                    points = timed_path(model, rid, state, entry['joints'], velocity, acceleration)
+                    step_vel = _clearance_scaled_velocity(spheres, rid, state, entry['joints'], velocity)
+                    points = timed_path(model, rid, state, entry['joints'], step_vel, acceleration)
                 except ValueError:
                     continue
                 end = dict(state, **dict(zip(joint_names(rid), entry['joints'])))
@@ -311,8 +341,9 @@ def extra_views(model, layout, geometry, state, target, config, wall_check=lambd
     req_full = config.get('require_full_bounds_in_extra', True)
     req_ref = config.get('require_reference_in_extra', True)
     min_corners = int(config.get('min_visible_corners_in_extra', 4 if req_full else 2))
-    vel = float(config.get('velocity_rad_s', 0.10))
+    vel = float(config.get('velocity_rad_s', 0.15))
     acc = float(config.get('acceleration_rad_s2', 0.20))
+    spheres = _build_sphere_model(model)
     max_dq = float(config.get('extra_max_joint_change_rad', 0.85))
     default_target_count = len(config.get('extra_camera_orbit_rings', [])) + len(config.get('extra_camera_xy_offsets_m', []))
     for rid in ROBOT_IDS:
@@ -341,7 +372,8 @@ def extra_views(model, layout, geometry, state, target, config, wall_check=lambd
                 rejected.append(dict(arm=rid, offset=offset, reason='object bounds/occlusion'))
                 continue
             try:
-                points = timed_path(model, rid, state, q, vel, acc)
+                step_vel = _clearance_scaled_velocity(spheres, rid, state, q, vel)
+                points = timed_path(model, rid, state, q, step_vel, acc)
             except ValueError:
                 rejected.append(dict(arm=rid, offset=offset, reason='full-cell path collision'))
                 continue
@@ -409,7 +441,7 @@ def plan_scan(layout, model, start, sources, config):
         result['last_combination_visibility'] = views
         return all(v['passes'] for v in views.values())
     schedule = checked_schedule(model, start, candidates, all_visible,
-                                velocity=config.get('velocity_rad_s', 0.10),
+                                velocity=config.get('velocity_rad_s', 0.15),
                                 acceleration=config.get('acceleration_rad_s2', 0.20))
     if schedule is None:
         result['failure'] = 'No common five-camera view with fully checked serial connections found in this search'

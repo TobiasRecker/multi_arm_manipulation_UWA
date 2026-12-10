@@ -12,6 +12,6 @@ rotation_steps_deg: [0, 45, 90, 135, 180, 225, 270, 315]
 tilt_angles_deg: [0, 25]
 capture_cameras: [oak4, oak_pro, wrist_left_front, wrist_left_rear, wrist_right_rear]
 oak4_mode: standard
-velocity_rad_s: 0.10
+velocity_rad_s: 0.15
 acceleration_rad_s2: 0.20
 mask_gripper_by_urdf_and_sam2: true

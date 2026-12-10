@@ -42,7 +42,7 @@ from uwa_cell_motion.carton_paths import solve_near
 from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config, sha
 from uwa_cell_motion.geometry import SphereModel
 from uwa_cell_motion.object_transport import skew
-from uwa_cell_motion.smooth_paths import chord_parameterize, plan_segment, sample_segment
+from uwa_cell_motion.smooth_paths import clearance_velocity_profile, chord_parameterize, plan_segment, sample_segment
 from task_obstacles import append_boxes
 from uwa_cell_tasks.box_drawing import DrawingModel, STANDOFF, SURFACES
 from uwa_cell_tasks.contact_drawing import controller_spline
@@ -50,7 +50,7 @@ from uwa_cell_tasks.core import ARMS, seal
 from uwa_cell_tasks.reviewed_carton import START_TOLERANCE
 from carton_drawing_limits import JERK_RAD_S3, START_PERCENT, drawing_envelope, drawing_limits
 from uwa_cell_tasks.scene import append_obstacle_boxes, carton_shapes, right_table_mount_obstacles
-from uwa_cell_tasks.timing import interpolation_peaks, timing_efficiency
+from uwa_cell_tasks.timing import interpolation_peaks, retime_trajectory_group, timing_efficiency
 from uwa_cell_tasks.workpiece_paths import SurfacePolyline, point_segment_distance
 
 WORKER = 'left_rear'
@@ -953,7 +953,8 @@ def interpolated_samples(times, values):
 
 
 def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke=None, *,
-                             knots=None, envelope=None, audit=True, allow_retime=False):
+                             knots=None, envelope=None, audit=True, allow_retime=False,
+                             velocity_profile=None, held_box_fn=None, held_arms=()):
     all_names_24 = [j for a in ROBOT_IDS for j in joint_names(a)]
     limits = drawing_limits(teacher.speed_percent)
     envelope_hw = envelope or drawing_envelope(teacher.problem, list(ROBOT_IDS), teacher.speed_percent)
@@ -969,7 +970,19 @@ def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke
             rows = rows_arr.tolist()
         else:
             knots = np.linspace(0.0, 1.0, len(rows))
-    times, values, _, _ = controller_spline(rows, knots, hw_limits, pid, allow_retime=allow_retime)
+    state_rows = [dict(prev_state, **dict(zip(all_names_24, row))) for row in rows]
+    moving_arms = [a for a in ROBOT_IDS
+                   if any(np.ptp([st[j] for st in state_rows]) > 1e-6 for j in joint_names(a))]
+    if (velocity_profile is None and stroke is None and moving_arms
+            and hasattr(teacher, 'problem') and hasattr(teacher.problem, 'spheres')):
+        velocity_profile = clearance_velocity_profile(
+            teacher.problem.spheres, state_rows, moving_arms, limits['joint_rad_s'],
+            held_box_fn=held_box_fn, held_arms=held_arms)
+    if velocity_profile is not None and len(velocity_profile) != len(rows):
+        source = np.linspace(0.0, 1.0, len(velocity_profile))
+        velocity_profile = np.interp(knots, source, np.asarray(velocity_profile, dtype=float))
+    times, values, _, _ = controller_spline(rows, knots, hw_limits, pid, allow_retime=allow_retime,
+                                            velocity_profile=velocity_profile)
     # A fixed joint stays exactly fixed in the dispatched spline, even if
     # interpolation of a short connector gives it numerical derivatives.
     fixed = np.all(np.asarray(rows) == rows[0], axis=0)
@@ -1073,6 +1086,35 @@ def _spline_derivative_peaks(spline, times):
     return peaks
 
 
+ARCHIVED_TRANSFER_PHASES = frozenset({'lift', 'set_down', 'worker_to_drawing_start',
+    'reverse_worker_to_drawing_start', 'to_drawing_pose', 'join_drawing_standoff'})
+
+
+def retime_archived_plan(phase, names, prev_state, limits, envelope, *,
+                         target_step=0.015, max_knots=200):
+    """Re-time an archived non-drawing transfer phase with chord-resampled TOPP."""
+    trajectories = {arm: dict(tr) for arm, tr in phase['trajectories'].items()}
+    new_trajs, _, retimed = retime_trajectory_group(
+        trajectories,
+        (float(limits['joint_rad_s']), float(limits['acceleration_rad_s2']), float(JERK_RAD_S3)),
+        envelope=envelope, target_step=target_step, max_knots=max_knots,
+    )
+    if not retimed:
+        return phase, None
+    for tr in new_trajs.values():
+        for point in tr['points']:
+            point['time'] = round(float(point['time']) * 1e9) / 1e9
+    duration = max(float(tr['points'][-1]['time']) for tr in new_trajs.values())
+    for tr in new_trajs.values():
+        tr['duration_s'] = duration
+    end = dict(prev_state)
+    for tr in new_trajs.values():
+        end.update(dict(zip(tr['joint_names'], tr['points'][-1]['positions'])))
+    result = dict(phase, duration_s=duration, start=dict(prev_state), end=end, trajectories=new_trajs)
+    times, values = phase_controller_arrays(result, names)
+    return result, interpolated_samples(times, values)
+
+
 def _retime_controller_phase_uniform(source, names, prev_state, limits, envelope, *,
                                      retime=False, holder_override=False):
     """Preserve or uniformly rescale an existing quintic controller phase without double-easing."""
@@ -1119,7 +1161,18 @@ def _retime_controller_phase_uniform(source, names, prev_state, limits, envelope
                 valid = False
                 break
         if valid:
+            # A reused (not yet uniformly rescaled) non-drawing transfer may
+            # still be unnecessarily slow at the current cell limits.
+            if pid in ARCHIVED_TRANSFER_PHASES:
+                phase_topp, samples_topp = retime_archived_plan(phase, names, start, limits, envelope)
+                if samples_topp is not None:
+                    return phase_topp, samples_topp
             return phase, interpolated_samples(times, values)
+
+    if pid in ARCHIVED_TRANSFER_PHASES:
+        phase_topp, samples_topp = retime_archived_plan(phase, names, start, limits, envelope)
+        if samples_topp is not None:
+            return phase_topp, samples_topp
 
     spline = BPoly.from_derivatives(times, values)
     peaks = _spline_derivative_peaks(spline, times)
@@ -1219,7 +1272,6 @@ def _arc_length_resample(times, values, *, target_step=0.015, max_knots=200):
 
 
 _AUDIT_WORKER_CTX = {}
-
 
 def _init_audit_worker(worker_cfg):
     """Initialize per-process MoveIt/SphereModel/Chain context once per worker."""

@@ -93,8 +93,8 @@ def plan_parking(model, layout, rid, start, *, target=None, velocity=.05,
     """Find an outward, raised pose, then sweep the entire connecting path."""
     if rid not in ROBOT_IDS:
         raise ValueError('Unknown arm')
-    if not 0 < velocity <= .10 or not 0 < acceleration <= .20:
-        raise ValueError('Parking limits: velocity <=0.10 rad/s, acceleration <=0.20 rad/s²')
+    if not 0 < velocity <= .15 or not 0 < acceleration <= .20:
+        raise ValueError('Parking limits: velocity <=0.15 rad/s, acceleration <=0.20 rad/s²')
     if not model.check(start)[0]:
         model.check(start, contacts=True)
         raise ValueError('Full-cell start state is in collision or outside limits; no path generated')

@@ -174,7 +174,52 @@ def _sample_planned(segment,point_period=.04):
     return times,values
 
 
-def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,point_period=.04):
+ROBOT_RAMP_LOW_M = 0.060
+ROBOT_RAMP_HIGH_M = 0.100
+OBJECT_RAMP_LOW_M = 0.080
+OBJECT_RAMP_HIGH_M = 0.120
+CLOSE_PROXIMITY_RATIO = 2.0 / 3.0
+
+
+def _ramp_alpha(value, low, high):
+    """Linear ramp from 0 at ``low`` to 1 at ``high`` with clear inf/None ends."""
+    if value is None:
+        return 1.0
+    value = float(value)
+    if np.isnan(value):
+        raise ValueError('Clearance may not be NaN')
+    if value == float('inf'):
+        return 1.0
+    if value == float('-inf'):
+        return 0.0
+    if value <= low:
+        return 0.0
+    return float(np.clip((value - low) / (high - low), 0.0, 1.0))
+
+
+def proximity_scale(robot_clearance_m, object_clearance_m, *, close_ratio=CLOSE_PROXIMITY_RATIO,
+                    robot_low=ROBOT_RAMP_LOW_M, robot_high=ROBOT_RAMP_HIGH_M,
+                    object_low=OBJECT_RAMP_LOW_M, object_high=OBJECT_RAMP_HIGH_M):
+    """Speed scale from 2/3 in close proximity to 1.0 once both ramps open."""
+    alpha_r = _ramp_alpha(robot_clearance_m, robot_low, robot_high)
+    alpha_o = _ramp_alpha(object_clearance_m, object_low, object_high)
+    return float(close_ratio + (1.0 - close_ratio) * min(alpha_r, alpha_o))
+
+
+def clearance_velocity_profile(spheres, states, moving_arms, max_velocity_rad_s, *,
+                               held_box_fn=None, held_arms=(), close_ratio=CLOSE_PROXIMITY_RATIO):
+    """Per-state speed limit following the dual clearance ramps."""
+    scales = []
+    for st in states:
+        robot_clearance_m, object_clearance_m = spheres.clearance_distances(
+            st, moving_arms,
+            held_box=(held_box_fn(st) if held_box_fn is not None else None),
+            held_arms=held_arms)
+        scales.append(proximity_scale(robot_clearance_m, object_clearance_m, close_ratio=close_ratio))
+    return np.asarray(scales, dtype=float) * float(max_velocity_rad_s)
+
+
+def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,point_period=.04,velocity_profile=None):
     """Jerk-bounded time-optimal path parameterization (TOPP) along a C4/C2 spline."""
     if not np.isfinite([velocity,acceleration,jerk,point_period]).all() or min(velocity,acceleration,jerk,point_period)<=0:
         raise ValueError('Positive finite limits required')
@@ -182,10 +227,28 @@ def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,poi
     k_arr=np.asarray(knots,dtype=float)
     if pts.ndim!=2 or k_arr.shape!=(len(pts),):
         raise ValueError('Matching 2D positions and 1D knots required')
-    kind='JOINT' if len(pts)<=2 else 'CARTESIAN_LINE'
-    baseline=plan_segment(dict(kind=kind,knots=k_arr.tolist(),positions=pts.tolist(),check={}),
-                          velocity=velocity,acceleration=acceleration,jerk=jerk)
+    v_prof=None
+    if velocity_profile is not None:
+        v_prof=np.asarray(velocity_profile,dtype=float)
+        if v_prof.shape!=(len(pts),) or not np.isfinite(v_prof).all() or np.any(v_prof<=0):
+            raise ValueError('Positive finite velocity profile matching the positions required')
+        v_prof=np.minimum(v_prof,float(velocity))
+    def _baseline(v):
+        kind='JOINT' if len(pts)<=2 else 'CARTESIAN_LINE'
+        return plan_segment(dict(kind=kind,knots=k_arr.tolist(),positions=pts.tolist(),check={}),
+                            velocity=v,acceleration=acceleration,jerk=jerk)
     total_arc=float(np.sum(np.max(np.abs(np.diff(pts,axis=0)),axis=1))) if len(pts)>1 else 0.
+    if v_prof is not None and len(pts)==2:
+        if total_arc>0.05 and float(np.max(v_prof)-np.min(v_prof))>1e-6:
+            # Densify the straight run so the local profile can change along it.
+            u=np.linspace(0.,1.,25)
+            pts=np.column_stack([np.interp(u,k_arr,pts[:,j]) for j in range(pts.shape[1])])
+            v_prof=np.interp(u,k_arr,v_prof)
+            k_arr=u
+            total_arc=float(np.sum(np.max(np.abs(np.diff(pts,axis=0)),axis=1)))
+        else:
+            return _sample_planned(_baseline(float(np.min(v_prof))),point_period)
+    baseline=_baseline(float(np.min(v_prof)) if v_prof is not None else velocity)
     if len(pts)<=2 or total_arc<1e-9:
         return _sample_planned(baseline,point_period)
     sp=make_interp_spline(k_arr,pts,k=5) if len(pts)>=6 else CubicSpline(k_arr,pts,bc_type='not-a-knot')
@@ -197,7 +260,8 @@ def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,poi
     g1=np.maximum(np.max(np.abs(q1),axis=1),1e-12)
     g2=np.maximum(np.max(np.abs(q2),axis=1),1e-12)
     g3=np.maximum(np.max(np.abs(q3),axis=1),1e-12)
-    sd_cap=np.minimum.reduce([vl/g1,np.sqrt(al/g2),np.cbrt(jl/g3)])
+    vl_s=(.96*np.interp(s,k_arr,v_prof)) if v_prof is not None else vl
+    sd_cap=np.minimum.reduce([vl_s/g1,np.sqrt(al/g2),np.cbrt(jl/g3)])
     sd_cap[0]=sd_cap[-1]=0.
     u=sd_cap**2
     for i in range(n_grid-1):
@@ -245,6 +309,11 @@ def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,poi
     values[[0,-1],0]=pts[[0,-1]]
     values[[0,-1],1:]=0.
     scale=_bernstein_scale(times,values,(velocity,acceleration,jerk))
+    if v_prof is not None:
+        v_lim_out=np.interp(sv,k_arr,v_prof)
+        local_ratio=float(np.max(np.max(np.abs(v_out),axis=1)/np.maximum(v_lim_out,1e-12)))
+        if local_ratio>1.0:
+            scale=max(scale,local_ratio*(1.0+1e-8))
     if scale>1.:
         times=times*scale
         values[:,1]/=scale

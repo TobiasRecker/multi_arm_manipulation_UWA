@@ -74,7 +74,7 @@ def test_speed_change_invalidates_a_review_and_area_is_released(tmp_path):
     store.settings(speed=25)
     with pytest.raises(ValueError):
         store.claim(pending)
-    assert caps(START_PERCENT) == pytest.approx((.1, .25/3))
+    assert caps(START_PERCENT) == pytest.approx((.15, .125))
 
 
 def test_carton_sync_pilot_uses_task_trust_and_bound_photo(tmp_path):
@@ -282,7 +282,7 @@ def test_complete_workflow_with_mock_devices_uses_same_revisions(tmp_path, monke
             dump(run/f"review-{kind}.json",dict(phase=kind,groups=[dict(arms=arms,trajectories=trajectories)],
                  start=state(a),carton=dict(world_pose=[[1]],shell_boxes=[]),preview_urdf=str(xml),
                  preview_urdf_sha256=hashlib.sha256(xml.read_bytes()).hexdigest(),
-                 joint_limit_rad_s=.1,tcp_limit_m_s=.25/3))
+                 joint_limit_rad_s=.15,tcp_limit_m_s=.125))
         if name == "prepare_grippers":
             assert history[-2] == "high"
             assert tool == "carton_gripper_phase.py"
@@ -388,8 +388,8 @@ def test_named_offline_program_replans_for_each_pose_without_live_review(tmp_pat
             }
         elif name in {"prepare_high", "prepare_entry"}:
             assert tool == {"prepare_high": "run_carton_pregrasp.py", "prepare_entry": "run_carton_open_entry.py"}[name]
-            assert float(args[args.index("--command-velocity") + 1]) == pytest.approx(.1)
-            assert float(args[args.index("--tcp-speed-m-s") + 1]) == pytest.approx(.25 / 3)
+            assert float(args[args.index("--command-velocity") + 1]) == pytest.approx(.15)
+            assert float(args[args.index("--tcp-speed-m-s") + 1]) == pytest.approx(.125)
             bundle = Path(args[args.index("--prepare-reviewed") + 1])
             cycle_runner.atomic_json(bundle, {"fixture": name})
         else:
@@ -450,13 +450,13 @@ def test_drawing_speed_and_trust_are_independent_and_bound_to_its_review(tmp_pat
     store = ReviewStore(tmp_path)
     old = store.submit("supported-grasp", packet(), {})
     assert store.status(DRAWING_TASK)["settings"]["speed_percent"] == START_PERCENT
-    store.settings(task=DRAWING_TASK, speed=50., trust=100)
+    store.settings(task=DRAWING_TASK, speed=40., trust=100)
     assert store.status(TASK)["settings"]["speed_percent"] == START_PERCENT
     assert store.status(TASK)["settings"]["trust"] == 0
     assert any(item["id"] == old for item in store.status()["pending"])
     settings = store.status(DRAWING_TASK)["settings"]
-    assert settings["speed_percent"] == 50. and settings["trust"] == 100
-    drawing = dict(packet(risk="high"), task=DRAWING_TASK, speed_percent=50., explicit_regular_start=True)
+    assert settings["speed_percent"] == 40. and settings["trust"] == 100
+    drawing = dict(packet(risk="high"), task=DRAWING_TASK, speed_percent=40., explicit_regular_start=True)
     with pytest.raises(ValueError, match="Speed changed"):
         store.submit("stale-drawing", dict(drawing, speed_percent=START_PERCENT), {})
     initial = store.submit("initial-drawing", drawing, {})

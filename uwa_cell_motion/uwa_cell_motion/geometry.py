@@ -152,6 +152,78 @@ class SphereModel:
                                     (world[b][j]-direction*self.radii[b][j]).tolist()],
                     centres=[world[a][i].tolist(), world[b][j].tolist()])
 
+    def clearance_distances(self, positions, moving_arms, *, held_box=None, held_arms=()):
+        """Return (robot, object) clearance of the requested moving arms.
+
+        Robot clearance covers every arm pair that involves a moving arm.
+        Object clearance covers the moving spheres against the modeled cell
+        boxes, the floor, and an optional held box. The structural hover of a
+        shoulder pivot (and the proximal upper-arm spheres) over its own
+        mounting table is excluded, because it is present at every pose.
+        """
+        world = self.world(positions)
+        frames = self.geometry.fk.frames(positions)
+        moving_set = set(moving_arms)
+        held_set = set(held_arms)
+        names = list(self.names)
+        robot_clearance_m = float('inf')
+        for index, a in enumerate(names):
+            for b in names[index + 1:]:
+                if a in moving_set or b in moving_set:
+                    robot_clearance_m = min(
+                        robot_clearance_m, float(self.nearest(world, a, b)['clearance_m']))
+        object_clearance_m = float('inf')
+        for rid in moving_set:
+            moving = np.any(self.motion_radii[rid] > 1e-5, axis=1)
+            if not np.any(moving):
+                continue
+            side_table = rid.split('_')[0] + '_table_plate'
+            links = self.links[rid]
+            local_norm = np.linalg.norm(self.local[rid], axis=1)
+            for body in self.environment:
+                T = frames[body.link] @ body.fixed
+                local = (world[rid] - T[:3, 3]) @ T[:3, :3]
+                lo, hi = body.visual_vertices.min(axis=0), body.visual_vertices.max(axis=0)
+                dist = np.linalg.norm(local - np.clip(local, lo, hi), axis=1) - self.radii[rid]
+                mask = moving.copy()
+                if body.link == side_table:
+                    for k in np.flatnonzero(mask):
+                        if (links[k].endswith('_shoulder_link')
+                                or (links[k].endswith('_upper_arm_link') and local_norm[k] < 0.18)):
+                            mask[k] = False
+                if np.any(mask):
+                    object_clearance_m = min(object_clearance_m, float(np.min(dist[mask])))
+            floor_d = world[rid][:, 2] - self.radii[rid] + 0.003
+            object_clearance_m = min(object_clearance_m, float(np.min(floor_d[moving])))
+        if held_box is not None:
+            box_pose, half = held_box
+            box_pose = np.asarray(box_pose, dtype=float)
+            half = np.asarray(half, dtype=float)
+            both_moving = bool(held_set & moving_set)
+            for rid in names:
+                if rid in held_set or not (rid in moving_set or both_moving):
+                    continue
+                moving = np.any(self.motion_radii[rid] > 1e-5, axis=1)
+                if np.any(moving):
+                    local = (world[rid] - box_pose[:3, 3]) @ box_pose[:3, :3]
+                    dist = np.linalg.norm(local - np.clip(local, -half, half), axis=1) - self.radii[rid]
+                    object_clearance_m = min(object_clearance_m, float(np.min(dist[moving])))
+            if both_moving:
+                faces = np.vstack([np.eye(3), -np.eye(3)])
+                corners = np.array(list(np.ndindex(2, 2, 2)), dtype=float)
+                corners = np.where(corners == 0, -half, half)
+                face_points = faces * half
+                sample_local = np.vstack([corners, face_points])
+                sample_world = sample_local @ box_pose[:3, :3].T + box_pose[:3, 3]
+                for body in self.environment:
+                    T = frames[body.link] @ body.fixed
+                    local = (sample_world - T[:3, 3]) @ T[:3, :3]
+                    lo, hi = body.visual_vertices.min(axis=0), body.visual_vertices.max(axis=0)
+                    dist = np.linalg.norm(local - np.clip(local, lo, hi), axis=1)
+                    object_clearance_m = min(object_clearance_m, float(np.min(dist)))
+                object_clearance_m = min(object_clearance_m, float(np.min(sample_world[:, 2])))
+        return (float(robot_clearance_m), float(object_clearance_m))
+
     def arm_budget(self, rid, velocities, age, cfg):
         if cfg.get('stopping_reserve_model')==BODY_RESERVE_MODEL:
             budget=self.body_budget(rid,velocities,age,cfg)

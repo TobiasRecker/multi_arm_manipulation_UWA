@@ -160,20 +160,20 @@ def test_two_ring_orbit_targets_and_relaxed_visibility_and_presets():
     assert r1 == pytest.approx(0.48, abs=1e-6)
     assert views[1][1][2, 3] > views[0][1][2, 3]
 
-    # Presets parse cleanly and use 0.10 rad/s and 40 mm buffer.
+    # Presets parse cleanly and use 0.15 rad/s free-space speed and 40 mm buffer.
     presets_dir = REPO / 'config/digitization/presets'
     for name in ('small_object.yaml', 'medium_object.yaml', 'long_beam.yaml', 'in_hand_rotation.yaml'):
         cfg = yaml.safe_load((presets_dir / name).read_text())
-        assert cfg['velocity_rad_s'] == pytest.approx(0.10)
+        assert cfg['velocity_rad_s'] == pytest.approx(0.15)
         assert cfg['acceleration_rad_s2'] == pytest.approx(0.20)
 
-    # Checked schedule accepts 0.10 rad/s / 0.20 rad/s^2.
+    # Checked schedule accepts 0.15 rad/s / 0.20 rad/s^2.
     rid = 'right_front'
     names = joint_names(rid)
     start = dict(zip(names, np.zeros(6)))
     model = SimpleNamespace(check=lambda q: (True, []))
     res = checked_schedule(model, start, {rid: [dict(joints=[0.05, 0, 0, 0, 0, 0], camera_world=np.eye(4).tolist())]},
-                           lambda _: True, velocity=0.10, acceleration=0.20)
+                           lambda _: True, velocity=0.15, acceleration=0.20)
     assert res is not None
 
     # Relaxed visibility works even without visible ChArUco markers and partial object framing.

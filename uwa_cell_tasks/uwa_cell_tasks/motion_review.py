@@ -20,7 +20,7 @@ TASK_SPEED_KEYS = {DRAWING_TASK: "drawing_speed_percent", CORNER_TASK: "corner_s
                    SYNC_TASK: "sync_speed_percent"}
 TASK_LABELS = {DRAWING_TASK: "drawing", CORNER_TASK: "corner contact", PROBE_TASK: "directional probe",
                SYNC_TASK: "synchronized carton grasp"}
-START_PERCENT = 100 / 3
+START_PERCENT = 50.
 SYNC_MAX_SPEED_PERCENT = 50.
 RISKS = {"low": 1, "medium": 2, "high": 3}
 TRUST = {0: 0, 50: 1, 100: 2}

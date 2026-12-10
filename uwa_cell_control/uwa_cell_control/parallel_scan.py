@@ -63,8 +63,8 @@ def load_checked(plan_path, analysis_path, tracking=None):
     validated_steps(plan,{rid:joint_names(rid) for rid in ROBOT_IDS})
     for step in plan['steps']:
         for point in step['points']:
-            if max(abs(np.asarray(point['velocities'])))>.100001 or max(abs(np.asarray(point['accelerations'])))>.200001:
-                raise ValueError('Scan trajectory exceeds 0.10rad/s or 0.20rad/s²')
+            if max(abs(np.asarray(point['velocities'])))>.150001 or max(abs(np.asarray(point['accelerations'])))>.200001:
+                raise ValueError('Scan trajectory exceeds 0.15rad/s or 0.20rad/s²')
     # One initial view and the same number of extra views per robot.
     initial=[i for i,s in enumerate(plan['steps']) if s['purpose']=='common_object_initial_view']
     extras={rid:[i for i,s in enumerate(plan['steps']) if s['arm']==rid and s['purpose']=='additional_object_view'] for rid in ROBOT_IDS}

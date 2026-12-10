@@ -111,10 +111,13 @@ def scale_object_time(trajectory,cfg):
 
 
 def timing_efficiency(trajectories, joint_limit_rad_s, *, duration_s=None, envelope=None,
-                      min_warn_duration_s=15., min_peak_utilization=.55):
+                      min_warn_duration_s=15., min_peak_utilization=.55, effective_limit_rad_s=None):
     """Measure joint speed utilization and flag unnecessarily slow non-probing motions."""
     if not np.isfinite(joint_limit_rad_s) or joint_limit_rad_s<=0:
         raise ValueError('Positive finite joint speed limit required')
+    limit=float(effective_limit_rad_s) if effective_limit_rad_s is not None else float(joint_limit_rad_s)
+    if not np.isfinite(limit) or limit<=0:
+        raise ValueError('Positive finite effective joint speed limit required')
     max_path=0.;peak_speed=0.;dur=float(duration_s) if duration_s is not None else 0.
     for trajectory in trajectories.values():
         pts=trajectory['points']
@@ -125,11 +128,11 @@ def timing_efficiency(trajectories, joint_limit_rad_s, *, duration_s=None, envel
         max_path=max(max_path,float(np.max(np.sum(np.abs(np.diff(qs,axis=0)),axis=0))))
         peak_speed=max(peak_speed,float(np.max(np.abs(vs))))
         if duration_s is None:dur=max(dur,float(ts[-1]-ts[0]))
-    theoretical_min=max_path/float(joint_limit_rad_s)
-    peak_util=peak_speed/float(joint_limit_rad_s)
+    theoretical_min=max_path/limit
+    peak_util=peak_speed/limit
     mean_util=min(1.,theoretical_min/dur) if dur>1e-9 else 1.
     tcp_limited=False
-    if envelope is not None and peak_speed*1.25<=joint_limit_rad_s+1e-9 and max_path>.05:
+    if envelope is not None and peak_speed*1.25<=float(joint_limit_rad_s)+1e-9 and max_path>.05:
         factor=1.25
         for arm,trajectory in trajectories.items():
             pts=[dict(time=p['time']/factor,positions=p['positions'],
@@ -142,8 +145,152 @@ def timing_efficiency(trajectories, joint_limit_rad_s, *, duration_s=None, envel
                 tcp_limited=True
                 break
     slow=bool(dur>=min_warn_duration_s and max_path>.05 and peak_util<min_peak_utilization and not tcp_limited)
-    reason=(f'Slow motion: {dur:.1f}s for {max_path:.2f} rad (peak {peak_speed:.4f}/{joint_limit_rad_s:.4f} '
+    reason=(f'Slow motion: {dur:.1f}s for {max_path:.2f} rad (peak {peak_speed:.4f}/{limit:.4f} '
             f'rad/s = {100*peak_util:.1f}%, theoretical min {theoretical_min:.1f}s)' if slow else None)
     return dict(duration_s=dur,max_joint_path_rad=max_path,theoretical_min_s=theoretical_min,
                 peak_joint_speed_rad_s=peak_speed,peak_utilization=peak_util,mean_utilization=mean_util,
                 tcp_limited=tcp_limited,slow_warning=slow,warning_reason=reason)
+
+
+def _scale_group_times(trajectories, scale):
+    """Uniformly stretch joint times and rescale derivatives in place."""
+    for trajectory in trajectories.values():
+        for point in trajectory['points']:
+            point['time']=round(float(point['time'])*scale*1e9)/1e9
+            point['velocities']=(np.asarray(point['velocities'])/scale).tolist()
+            point['accelerations']=(np.asarray(point['accelerations'])/scale**2).tolist()
+        trajectory['duration_s']=float(trajectory['points'][-1]['time']) if trajectory['points'] else 0.
+
+
+def retime_trajectory_group(trajectories, limits, *, envelope=None, target_step=0.015, max_knots=200,
+                            velocity_profile_fn=None, is_contact_or_probe=False, force=False,
+                            enforce_efficiency=False, min_warn_duration_s=15., min_peak_utilization=.55):
+    """Replace one synchronized group by a chord-resampled TOPP retime when slow.
+
+    Contact and probe groups keep their reviewed timing. The returned flag
+    reports whether the new trajectories replaced the inputs.
+    """
+    from uwa_cell_motion.smooth_paths import chord_parameterize, plan_time_optimal
+    joint_vel, accel, jerk = limits
+    eff = timing_efficiency(trajectories, joint_vel, envelope=envelope,
+                            min_warn_duration_s=min_warn_duration_s,
+                            min_peak_utilization=min_peak_utilization)
+    if is_contact_or_probe:
+        return trajectories, eff, False
+    final_trajs, final_eff, retimed = trajectories, eff, False
+    if force or eff['slow_warning']:
+        arms = list(trajectories)
+        ts_ref = None
+        position_blocks = []
+        velocity_blocks = []
+        accel_blocks = []
+        columns = []
+        has_v = all(all(p.get('velocities') is not None and len(p['velocities'])
+                        for p in trajectories[arm]['points']) for arm in arms)
+        has_a = has_v and all(all(p.get('accelerations') is not None and len(p['accelerations'])
+                                  for p in trajectories[arm]['points']) for arm in arms)
+        for arm in arms:
+            points = trajectories[arm]['points']
+            t = np.asarray([float(p['time']) for p in points], dtype=float)
+            if ts_ref is None:
+                ts_ref = t
+            elif not np.allclose(t, ts_ref, atol=1e-6):
+                raise ValueError('Arm trajectories are not synchronized for retiming')
+            position_blocks.append(np.asarray([p['positions'] for p in points], dtype=float))
+            if has_v:
+                velocity_blocks.append(np.asarray([p['velocities'] for p in points], dtype=float))
+            if has_a:
+                accel_blocks.append(np.asarray([p['accelerations'] for p in points], dtype=float))
+            columns.append(list(trajectories[arm]['joint_names']))
+        ts = ts_ref
+        keep_t = np.concatenate(([True], np.diff(ts) > 1e-9))
+        ts = ts[keep_t]
+        derivs = [np.hstack(position_blocks)[keep_t]]
+        if has_v:
+            derivs.append(np.hstack(velocity_blocks)[keep_t])
+        if has_a:
+            derivs.append(np.hstack(accel_blocks)[keep_t])
+        vals = np.stack(derivs, axis=1)
+        spline = BPoly.from_derivatives(ts, vals)
+        n_dense = max(200, min(4000, len(ts) * 4))
+        t_dense = np.linspace(float(ts[0]), float(ts[-1]), n_dense)
+        samples = spline(t_dense)
+        cum = np.concatenate(([0.], np.cumsum(np.max(np.abs(np.diff(samples, axis=0)), axis=1))))
+        new_trajs = None
+        eff_lim = float(joint_vel)
+        if cum[-1] > 1e-9:
+            n_out = min(max_knots, max(3, int(np.ceil(cum[-1] / target_step)) + 1))
+            s_grid = np.linspace(0., float(cum[-1]), n_out)
+            q_grid = np.column_stack([np.interp(s_grid, cum, samples[:, j])
+                                      for j in range(samples.shape[1])])
+            q_grid[0] = vals[0, 0]
+            q_grid[-1] = vals[-1, 0]
+            q_k, knots = chord_parameterize(q_grid, min_step=1e-9)
+            v_prof = velocity_profile_fn(q_k) if velocity_profile_fn is not None else None
+            eff_lim = float(np.max(v_prof)) if v_prof is not None else float(joint_vel)
+            times, values = plan_time_optimal(q_k, knots, velocity=joint_vel, acceleration=accel,
+                                              jerk=jerk, velocity_profile=v_prof)
+            fixed_cols = np.all(np.abs(q_k - q_k[0][None, :]) <= 1e-12, axis=0)
+            offsets = np.cumsum([0] + [len(names) for names in columns])
+            new_trajs = {}
+            for index, arm in enumerate(arms):
+                sl = slice(int(offsets[index]), int(offsets[index + 1]))
+                positions = values[:, 0, sl]
+                velocities = values[:, 1, sl].copy()
+                accelerations = values[:, 2, sl].copy()
+                fixed = fixed_cols[sl]
+                if np.any(fixed):
+                    velocities[:, fixed] = 0.
+                    accelerations[:, fixed] = 0.
+                points = [dict(time=round(float(t) * 1e9) / 1e9, positions=p.tolist(),
+                               velocities=v.tolist(), accelerations=a.tolist())
+                          for t, p, v, a in zip(times, positions, velocities, accelerations)]
+                new_trajs[arm] = dict(joint_names=columns[index], points=points,
+                                      duration_s=float(times[-1]))
+            if envelope is not None:
+                has_time_scale = all(hasattr(envelope, 'time_scale') for _ in arms)
+                if has_time_scale:
+                    scale = 1.
+                    for arm, tr in new_trajs.items():
+                        scale = max(scale, float(envelope.time_scale(arm, tr['points'])))
+                else:
+                    def _ok(factor):
+                        for arm, tr in new_trajs.items():
+                            pts = [dict(time=round(float(p['time']) * factor * 1e9) / 1e9,
+                                        positions=p['positions'],
+                                        velocities=(np.asarray(p['velocities']) / factor).tolist(),
+                                        accelerations=(np.asarray(p['accelerations']) / factor**2).tolist())
+                                   for p in tr['points']]
+                            try:
+                                envelope.check_trajectory(arm, pts)
+                            except ValueError:
+                                return False
+                        return True
+                    scale = 1.
+                    if not _ok(1.):
+                        lo, hi = 1., 4.
+                        for _ in range(20):
+                            mid = 0.5 * (lo + hi)
+                            if _ok(mid):
+                                hi = mid
+                            else:
+                                lo = mid
+                        scale = hi
+                if scale > 1. + 1e-12:
+                    _scale_group_times(new_trajs, scale)
+            eff_new = timing_efficiency(new_trajs, joint_vel, envelope=envelope,
+                                        min_warn_duration_s=min_warn_duration_s,
+                                        min_peak_utilization=min_peak_utilization,
+                                        effective_limit_rad_s=eff_lim)
+            if force or eff_new['duration_s'] < eff['duration_s'] - 1e-6:
+                final_trajs, final_eff, retimed = new_trajs, eff_new, True
+            else:
+                # Keep the reviewed timing, but measure it against the actual
+                # clearance-limited speed so close proximity does not false-fail.
+                final_eff = timing_efficiency(trajectories, joint_vel, envelope=envelope,
+                                              min_warn_duration_s=min_warn_duration_s,
+                                              min_peak_utilization=min_peak_utilization,
+                                              effective_limit_rad_s=eff_lim)
+    if enforce_efficiency and final_eff['slow_warning'] and not final_eff['tcp_limited']:
+        raise ValueError(final_eff['warning_reason'])
+    return final_trajs, final_eff, retimed

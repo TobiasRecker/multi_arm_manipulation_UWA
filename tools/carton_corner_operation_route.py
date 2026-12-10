@@ -10,6 +10,7 @@ import numpy as np
 from uwa_cell_motion.operation_route import (
     CheckedConnection, PhaseVariant, RejectedConnection, select_operation_route,
 )
+from uwa_cell_tasks.timing import retime_trajectory_group
 
 
 PREFIX_ALTERNATIVES = 4
@@ -187,6 +188,17 @@ def improve_corner_prefix(planner, proof, original, operation, *, names, worker_
                 minimum_neighbor_gap_m=min(group['qualification']['minimum_neighbor_gap_m'] for group in groups)), selected
 
 
+def _cell_limits(planner):
+    """Current joint/acceleration/jerk limits of the reviewed carton cell."""
+    try:
+        from carton_drawing_limits import JERK_RAD_S3
+    except ModuleNotFoundError:  # pragma: no cover - tools dir is importable in use
+        JERK_RAD_S3 = 2.
+    return (float(planner.scene.limits['joint_rad_s']),
+            float(planner.scene.limits['acceleration_rad_s2']),
+            float(JERK_RAD_S3))
+
+
 def load_qualified_reference(path, expected_sha256, planner, order, joint_names):
     """Read a content-bound virtual reference for the offline A/B replay."""
     raw = path.read_bytes()
@@ -211,4 +223,29 @@ def load_qualified_reference(path, expected_sha256, planner, order, joint_names)
             or proof.get('corner_ids') != order or not np.isclose(_duration(plan['sequence']),
                                                                 proof['nominal_duration_s'], rtol=0., atol=1e-8)):
         raise ValueError('The virtual reference does not match the current four-arm start, end or checked route')
-    return dict(proof, input_corner_plan_sha256=expected_sha256), plan['sequence']
+    sequence = plan['sequence']
+    limits = _cell_limits(planner)
+    for item in sequence:
+        if item.get('kind') != 'motion':
+            continue
+        group = item['group']
+        if (group['phase'].startswith(('probe_', 'approach_', 'retreat_', 'reverse_'))
+                or float(group.get('duration_s', 0.)) < 15.):
+            continue
+        trajectories = group.get('trajectories')
+        if (not isinstance(trajectories, dict) or not trajectories
+                or any(not isinstance(tr, dict) or not tr.get('points')
+                       for tr in trajectories.values())):
+            continue
+        # A reused non-contact transfer may still be unnecessarily slow at the
+        # current cell limits; retime it in the shared chord/TOPP form.
+        new_trajs, eff, retimed = retime_trajectory_group(
+            trajectories, limits, envelope=planner.scene.envelope)
+        if retimed:
+            duration = max(float(tr['duration_s']) for tr in new_trajs.values())
+            group['trajectories'] = new_trajs
+            group['duration_s'] = duration
+            if isinstance(group.get('qualification'), dict):
+                group['qualification']['timing_efficiency'] = eff
+    return dict(proof, nominal_duration_s=_duration(sequence),
+                input_corner_plan_sha256=expected_sha256), sequence

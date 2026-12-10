@@ -31,6 +31,7 @@ from uwa_cell_tasks.hardware_carton_approach import open_carton_collision
 from uwa_cell_tasks.hardware_posture import branch_allowed
 from uwa_cell_tasks.hardware_registration import validate_per_arm_binding
 from uwa_cell_tasks.motion_review import START_PERCENT, caps, percent
+from uwa_cell_tasks.timing import retime_trajectory_group, timing_efficiency
 from uwa_cell_tasks.reviewed_carton import (
     ARMS, START_TOLERANCE, TRACKING_TOLERANCE, _joint_boxes, carton_representation,
     center_radii, check_boundaries, checker_identity, compile_groups, file_hash, preview_model,
@@ -218,7 +219,51 @@ def end_state(group):
     return result
 
 
+def _retime_reused_group(problem, group, speed, *, tcp=None, scope=None):
+    """Feed an unnecessarily slow reused group through the shared TOPP retime.
+
+    Probe/approach/retreat groups keep their reviewed contact timing. Anything
+    that cannot be certified against the current cell is returned unchanged so
+    existing reuse certificates stay valid.
+    """
+    trajectories = group.get('trajectories')
+    if not isinstance(trajectories, dict) or not trajectories:
+        return group, None, False
+    if str(group.get('phase', '')).startswith(('probe_', 'approach_', 'retreat_', 'reverse_')):
+        return group, None, False
+    if any(not isinstance(tr, dict) or not tr.get('points') for tr in trajectories.values()):
+        return group, None, False
+    tcp_limit = float(tcp if tcp is not None else .25 * float(speed) / .3)
+    try:
+        envelope = speed_envelope(problem, list(trajectories), float(speed), tcp_limit)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return group, None, False
+    eff = timing_efficiency(trajectories, float(speed), duration_s=group.get('duration_s'),
+                            envelope=envelope)
+    if not eff['slow_warning']:
+        return group, eff, False
+    acc_lim = float(problem.cfg['acceleration_limit_rad_s2'])
+    jerk_lim = float(problem.cfg.get('jerk_limit_rad_s3', 2.0))
+    new_trajs, eff_new, retimed = retime_trajectory_group(
+        trajectories, (float(speed), acc_lim, jerk_lim), envelope=envelope)
+    if not retimed:
+        return group, eff, False
+    proof, error = prove_group(problem, group['start'], new_trajs, float(speed))
+    if error:
+        return group, eff, False
+    duration = max(float(tr['duration_s']) for tr in new_trajs.values())
+    group = dict(group, trajectories=new_trajs, duration_s=duration)
+    proof = dict(proof, timing_efficiency=eff_new)
+    if isinstance(scope, dict):
+        proof['reusable_high'] = dict(
+            command_sha256=trajectory_sha256([group]), scope=scope,
+            sweep=sweep_boxes(problem, group, scope.get('open_task_meshes') is not None))
+    return dict(group, proof=proof), eff_new, True
+
+
 def qualify_prefix(problem, group, scope, box, speed):
+    tcp = scope.get('tcp_m_s') if isinstance(scope, dict) else None
+    group, _, retimed = _retime_reused_group(problem, group, speed, tcp=tcp, scope=scope)
     command = trajectory_sha256([group])
     certificate = group['proof'].get('reusable_high', {})
     if (certificate.get('command_sha256') == command
@@ -226,7 +271,7 @@ def qualify_prefix(problem, group, scope, box, speed):
             and (certificate['scope'] == scope or sweep_clear(certificate['sweep'], box, problem.names))):
         # The current carton was unchanged or entirely outside every arm hull.
         proof = dict(group['proof'], reusable_high=dict(certificate, scope=scope))
-        return dict(group, proof=proof), 'reused'
+        return dict(group, proof=proof), 'rechecked' if retimed else 'reused'
     proof, error = prove_group(problem, group['start'], group['trajectories'], speed)
     if error:
         raise ValueError('Saved high group rejected by current geometry: ' + error)

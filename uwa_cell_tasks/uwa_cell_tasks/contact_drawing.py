@@ -20,11 +20,12 @@ from .scene import apply_object
 from .workpiece_paths import point_segment_distance
 
 
-def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False, time_optimal=True):
+def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False, time_optimal=True, velocity_profile=None):
     """Joint limits and timing of the actual shared-controller interpolant."""
-    if time_optimal and len(rows) > 2:
+    if time_optimal and (len(rows) > 2 or velocity_profile is not None):
         times, values = plan_time_optimal(
             rows, knots, velocity=limits[0], acceleration=limits[1], jerk=limits[2],
+            velocity_profile=velocity_profile,
         )
     else:
         law = plan_segment(dict(kind='CARTESIAN_LINE' if len(rows)>2 else 'JOINT',

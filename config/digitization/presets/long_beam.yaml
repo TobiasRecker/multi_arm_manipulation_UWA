@@ -13,7 +13,7 @@ azimuth_offsets_deg: [0, -35, 35, -60, 60]
 roll_deg: [0, 180]
 keep_per_arm: 4
 per_arm_wall_buffer_m: 0.04
-velocity_rad_s: 0.10
+velocity_rad_s: 0.15
 acceleration_rad_s2: 0.20
 extra_max_joint_change_rad: 0.95
 require_full_bounds_in_initial: false
