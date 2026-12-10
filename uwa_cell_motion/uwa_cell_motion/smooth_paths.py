@@ -2,7 +2,7 @@
 from copy import deepcopy
 from math import comb
 import numpy as np
-from scipy.interpolate import CubicSpline,make_interp_spline,PPoly
+from scipy.interpolate import BPoly,CubicSpline,make_interp_spline,PPoly
 
 
 def curve(segment):
@@ -108,3 +108,146 @@ def path_at(path,t,derivative=0):
 
 def spatial_deviation(original,smoothed,s):
     return curve(smoothed)(s)-CubicSpline(original['knots'],original['positions'],bc_type='natural')(s)
+
+
+def chord_parameterize(positions,*,min_step=0.,min_points=None):
+    """Deduplicate near-identical waypoints and compute L_inf chord-length knots on [0, 1]."""
+    arr=np.asarray(positions,dtype=float)
+    if arr.ndim!=2 or not np.isfinite(arr).all():
+        raise ValueError('Finite 2D waypoint array required')
+    if len(arr)<=1:return arr.copy(),np.zeros(len(arr),dtype=float)
+    if len(arr)==2:return arr.copy(),np.array([0.,1.],dtype=float)
+    def _select(step):
+        keep=[0]
+        for i in range(1,len(arr)-1):
+            if np.max(np.abs(arr[i]-arr[keep[-1]]))>=step:keep.append(i)
+        if len(keep)>1 and np.max(np.abs(arr[-1]-arr[keep[-1]]))<.5*step:keep[-1]=len(arr)-1
+        else:keep.append(len(arr)-1)
+        return keep
+    step=max(float(min_step),1e-9)
+    keep=_select(step)
+    if min_points is not None and len(keep)<min(int(min_points),len(arr)):
+        keep=_select(1e-12)
+        if len(keep)<2:keep=[0,len(arr)-1]
+    qc=arr[keep]
+    d=np.max(np.abs(np.diff(qc,axis=0)),axis=1)
+    while len(qc)>2 and np.any(d<=1e-12):
+        drop=int(np.flatnonzero(d<=1e-12)[0])
+        keep.pop(drop if drop<len(qc)-1 else len(qc)-2)
+        qc=arr[keep]
+        d=np.max(np.abs(np.diff(qc,axis=0)),axis=1)
+    total=float(np.sum(d))
+    if total<=1e-12:return arr.copy(),np.linspace(0.,1.,len(arr))
+    knots=np.concatenate(([0.],np.cumsum(d)))
+    knots/=knots[-1]
+    knots[0],knots[-1]=0.,1.
+    return qc,knots
+
+
+def _bernstein_scale(times,values,limits):
+    spline=BPoly.from_derivatives(times,values)
+    widths=np.diff(times)
+    scale=1.
+    for k,limit in enumerate(limits,1):
+        poly=PPoly.from_bernstein_basis(spline.derivative(k))
+        power=np.arange(len(poly.c)-1,-1,-1)
+        scaled=poly.c*widths[None,:,None]**power[:,None,None]
+        unit=PPoly(scaled,np.arange(len(times),dtype=float))
+        peak=float(np.max(np.abs(BPoly.from_power_basis(unit).c)))
+        if k==3 and peak>limit:
+            q2,q1,q0=scaled
+            vx=np.clip(np.divide(-q1,2*q2,out=np.zeros_like(q1),where=q2!=0),0.,1.)
+            peak=float(np.max(np.abs([q0,q2+q1+q0,(q2*vx+q1)*vx+q0])))
+        if peak>limit:scale=max(scale,(peak/limit)**(1./k)*(1.+1e-8))
+    return scale
+
+
+def _sample_planned(segment,point_period=.04):
+    dur=segment['time_law']['duration_s']
+    vmax=segment['smooth_bounds']['velocity_rad_s']
+    period=min(float(point_period),.004/vmax) if vmax>1e-12 else float(point_period)
+    times=np.linspace(0.,dur,max(3,int(np.ceil(dur/period))+1))
+    values=np.stack([sample_segment(segment,times,k) for k in (0,1,2)],axis=1)
+    pts=np.asarray(segment['positions'],dtype=float)
+    values[[0,-1],0]=pts[[0,-1]]
+    values[[0,-1],1:]=0.
+    return times,values
+
+
+def plan_time_optimal(positions,knots,*,velocity=.45,acceleration=.4,jerk=2.,point_period=.04):
+    """Jerk-bounded time-optimal path parameterization (TOPP) along a C4/C2 spline."""
+    if not np.isfinite([velocity,acceleration,jerk,point_period]).all() or min(velocity,acceleration,jerk,point_period)<=0:
+        raise ValueError('Positive finite limits required')
+    pts=np.asarray(positions,dtype=float)
+    k_arr=np.asarray(knots,dtype=float)
+    if pts.ndim!=2 or k_arr.shape!=(len(pts),):
+        raise ValueError('Matching 2D positions and 1D knots required')
+    kind='JOINT' if len(pts)<=2 else 'CARTESIAN_LINE'
+    baseline=plan_segment(dict(kind=kind,knots=k_arr.tolist(),positions=pts.tolist(),check={}),
+                          velocity=velocity,acceleration=acceleration,jerk=jerk)
+    total_arc=float(np.sum(np.max(np.abs(np.diff(pts,axis=0)),axis=1))) if len(pts)>1 else 0.
+    if len(pts)<=2 or total_arc<1e-9:
+        return _sample_planned(baseline,point_period)
+    sp=make_interp_spline(k_arr,pts,k=5) if len(pts)>=6 else CubicSpline(k_arr,pts,bc_type='not-a-knot')
+    n_grid=max(400,min(1200,len(pts)*8))
+    s=np.linspace(0.,1.,n_grid)
+    ds=s[1]-s[0]
+    q1,q2,q3=sp(s,1),sp(s,2),sp(s,3)
+    vl,al,jl=.96*velocity,.90*acceleration,.80*jerk
+    g1=np.maximum(np.max(np.abs(q1),axis=1),1e-12)
+    g2=np.maximum(np.max(np.abs(q2),axis=1),1e-12)
+    g3=np.maximum(np.max(np.abs(q3),axis=1),1e-12)
+    sd_cap=np.minimum.reduce([vl/g1,np.sqrt(al/g2),np.cbrt(jl/g3)])
+    sd_cap[0]=sd_cap[-1]=0.
+    u=sd_cap**2
+    for i in range(n_grid-1):
+        sdd_hi=max(0.,(al-g2[i]*u[i])/g1[i])
+        u[i+1]=min(u[i+1],u[i]+2.*sdd_hi*ds)
+    for i in range(n_grid-2,-1,-1):
+        sdd_hi=max(0.,(al-g2[i+1]*u[i+1])/g1[i+1])
+        u[i]=min(u[i],u[i+1]+2.*sdd_hi*ds)
+    sd=np.sqrt(np.maximum(u,0.))
+    denom=sd[:-1]+sd[1:]
+    dt_s=np.where(denom>1e-12,2.*ds/np.maximum(denom,1e-12),0.)
+    t_s=np.concatenate(([0.],np.cumsum(dt_s)))
+    t_raw=float(t_s[-1])
+    if t_raw<=1e-9:return _sample_planned(baseline,point_period)
+    dt_u=min(.02,max(1e-4,t_raw/80.))
+    t_u=np.arange(0.,t_raw+.5*dt_u,dt_u)
+    keep_t=np.concatenate(([True],np.diff(t_s)>1e-9))
+    if np.count_nonzero(keep_t)<2:return _sample_planned(baseline,point_period)
+    sd_t=np.interp(t_u,t_s[keep_t],sd[keep_t])
+    tau=min(.25,max(.05,1.5*acceleration/jerk),max(.02,t_raw/4.))
+    w=max(3,int(round(tau/dt_u)))
+    kern=np.ones(w)/w
+    sd_sm=np.convolve(np.convolve(np.convolve(sd_t,kern,mode='full'),kern,mode='full'),kern,mode='full')
+    sd_sm=np.concatenate(([0.],sd_sm,[0.]))
+    s_int=np.concatenate(([0.],np.cumsum(.5*(sd_sm[:-1]+sd_sm[1:])*dt_u)))
+    total_s=float(s_int[-1])
+    if total_s<=1e-12:return _sample_planned(baseline,point_period)
+    s_of_t=s_int/total_s
+    t_sm=(np.arange(len(sd_sm))*dt_u)/total_s
+    t_topp=float(t_sm[-1])
+    s_spline=CubicSpline(t_sm,s_of_t,bc_type=((1,0.),(1,0.)))
+    dt_out=min(float(point_period),.004/float(velocity))
+    n_out=max(3,int(np.ceil(t_topp/dt_out))+1)
+    times=np.linspace(0.,t_topp,n_out)
+    sv=np.clip(s_spline(times),0.,1.)
+    sdv=np.maximum(0.,s_spline(times,1))
+    sddv=s_spline(times,2)
+    sv[0],sv[-1]=0.,1.
+    sdv[0]=sdv[-1]=0.
+    sddv[0]=sddv[-1]=0.
+    q_out=sp(sv)
+    v_out=sp(sv,1)*sdv[:,None]
+    a_out=sp(sv,2)*(sdv[:,None]**2)+sp(sv,1)*sddv[:,None]
+    values=np.stack([q_out,v_out,a_out],axis=1)
+    values[[0,-1],0]=pts[[0,-1]]
+    values[[0,-1],1:]=0.
+    scale=_bernstein_scale(times,values,(velocity,acceleration,jerk))
+    if scale>1.:
+        times=times*scale
+        values[:,1]/=scale
+        values[:,2]/=scale**2
+    if times[-1]<baseline['time_law']['duration_s']:return times,values
+    return _sample_planned(baseline,point_period)

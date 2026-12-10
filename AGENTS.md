@@ -36,6 +36,9 @@
 - **Tempo.** Ohne ausdrücklichen Auftrag die freigegebenen Grenzen beibehalten.
   Aktueller Realwert 0,1 rad/s. Der gemeinsame Pilotregler beginnt bei 33⅓ % von 0,3
   rad/s und 250 mm/s TCP, die Aufgabe bindet ihre gewählten Limits und Controllerzeiten.
+  Bei Transfers/Drehungen `>= 15 s` außerhalb von Kontaktproben Auslastung (`max|v| / v_limit`
+  bzw. `timing_efficiency`) prüfen; bei `< 60 %` ohne TCP-Deckel mit `chord_parameterize`
+  + `plan_time_optimal` (TOPP) neu timen, keine überbremsten Schleichbahnen einreichen.
   Gazebo bis 1 rad/s je Armgelenk, im genehmigten Aufgabenrahmen höchstes zulässiges
   Tempo. Keine zusätzliche Streckung zur Beobachtung. Die bestehende Offline-Prüfung
   verwenden. Gazebo dient Wiedergabe und Kontaktphysik ohne Laufzeitwächter sowie ohne

@@ -14,7 +14,6 @@ import time
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from scipy.interpolate import BPoly
 from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation, Slerp
 
@@ -28,6 +27,7 @@ from carton_corner_geometry import (
     overlap_radius, point_for_tool, probe_envelope, read_recipe, read_tool,
 )
 from uwa_cell_tasks.directional_probe import withdrawal_feed
+from uwa_cell_tasks.timing import timing_efficiency
 
 ROOT = HERE.parents[1]
 DEFAULT_REFERENCE = ROOT / 'setup/tasks/carton-drawing-repeat-20261203/offline-repeat'
@@ -386,9 +386,18 @@ class CornerPlanner:
             for i, joint in enumerate(drawing.joint_names(arm)))]
         if not arms or 'left_front' in arms:
             raise ValueError(f'{name}: unexpected moving arm set')
+        trajectories = {arm: record['trajectories'][arm] for arm in arms}
+        if not search and not name.startswith(('probe_', 'reverse_')):
+            eff = timing_efficiency(
+                trajectories, self.scene.limits['joint_rad_s'],
+                duration_s=record['duration_s'], envelope=self.scene.envelope,
+            )
+            evidence['timing_efficiency'] = eff
+            if eff['slow_warning']:
+                print(f'TIMING_WARNING {name}: {eff["warning_reason"]}', flush=True)
         return dict(phase=name, arms=arms, start={j: start[j] for j in NAMES},
                     end={j: end[j] for j in NAMES},
-                    trajectories={arm: record['trajectories'][arm] for arm in arms},
+                    trajectories=trajectories,
                     duration_s=record['duration_s'], qualification=evidence)
 
     def approach_candidates(self, corner_id, pose, held, current, *, budget, pen_operation=None):
@@ -634,21 +643,22 @@ class CornerPlanner:
         source_ids = ('present_z_min', 'present_y_min')[min(begin, finish):max(begin, finish)]
         if reverse:
             source_ids = source_ids[::-1]
-        path, progress = [state], []
+        recordings = []
         for source_id in source_ids:
             source = self.scene.archived[source_id]
             samples, values = drawing.phase_controller_arrays(source, NAMES)
-            curve = BPoly.from_derivatives(samples, values)
-            times = np.linspace(samples[0], samples[-1], max(25, int(samples[-1] * 2)))
+            q_grid, _ = drawing._arc_length_resample(samples, values, target_step=0.02, max_knots=120)
             if reverse:
-                times = times[::-1]
-            if not progress:
-                progress.append(dict(zip(NAMES, curve(times[0]))))
-            for joints in curve(times[1:]):
-                recording = dict(zip(NAMES, joints))
-                pose = self.holder_chain.forward(recording) @ self.archive_object_inverse
-                path.append(self.teacher.solve(pose, path[-1]))
-                progress.append(recording)
+                q_grid = q_grid[::-1]
+            batch = q_grid if not recordings else q_grid[1:]
+            recordings.extend(batch)
+        path = [state]
+        progress = [dict(zip(NAMES, recordings[0]))]
+        for joints in recordings[1:]:
+            recording = dict(zip(NAMES, joints))
+            pose = self.holder_chain.forward(recording) @ self.archive_object_inverse
+            path.append(self.teacher.solve(pose, path[-1]))
+            progress.append(recording)
         if np.max(np.abs(self.object_pose(path[-1]) - target)) > 1e-6:
             raise ValueError('Archive did not end at the selected held pose')
         return path, progress

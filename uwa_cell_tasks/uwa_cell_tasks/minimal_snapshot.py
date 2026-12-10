@@ -11,6 +11,24 @@ from uwa_cell_motion.common import ROBOT_IDS
 from uwa_cell_motion.hardware_state import require_domain
 
 
+def _position_issue(row, now, received_after):
+    if not isinstance(row, dict):
+        return 'no joint sample'
+    stamp = row.get('received_monotonic_s', row.get('received'))
+    if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp > now:
+        return 'invalid receive timestamp'
+    age = now - stamp
+    if age > 2.:
+        return f'last sample {age:.1f} s old'
+    if not stamp >= received_after:
+        return f'sample predates the requested read ({age:.1f} s old)'
+    q = row.get('q')
+    if not isinstance(q, list) or len(q) != 6 or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in q):
+        return f'invalid joint positions ({age:.1f} s old)'
+    return None
+
+
 def observe(mode='hardware', timeout=15., *, arm=None, arms=None, received_after=0.):
     if arm is not None and arms is not None:
         raise ValueError('Specify at most one of arm or arms')
@@ -45,23 +63,24 @@ def observe(mode='hardware', timeout=15., *, arm=None, arms=None, received_after
         while True:
             rclpy.spin_once(node, timeout_sec=.05)
             records = latest.get('records', {})
-            if arms is not None:
-                records = {name: records[name] for name in arms if name in records}
             now = time.monotonic()
-            def usable(row):
-                if not isinstance(row,dict):
-                    return False
-                stamp = row.get('received_monotonic_s',row.get('received',0.))
-                q = row.get('q',())
-                return (type(stamp) in (int,float) and stamp >= received_after and 0 <= now-stamp <= 2. and
-                        isinstance(q,list) and len(q)==6 and
-                        all(type(v) in (int,float) and math.isfinite(v) for v in q))
-            if set(records) == required and all(usable(row) for row in records.values()):
+            if not isinstance(records, dict):
+                records = {}
+            issues = {name: _position_issue(records.get(name), now, received_after)
+                      for name in ROBOT_IDS if name in required}
+            unexpected = records.keys() - required if arms is None else set()
+            if not any(issues.values()) and not unexpected:
                 break
             if now >= deadline:
-                raise TimeoutError('Current native positions unavailable for planning snapshot')
+                details = [f"{name.replace('_', ' ').title()} ({issue})"
+                           for name, issue in issues.items() if issue]
+                if unexpected:
+                    details.append(f"unexpected records for {', '.join(sorted(unexpected))}")
+                raise TimeoutError(f"Current native positions unavailable for planning snapshot: {', '.join(details)}")
         arms = {}
         for arm, row in records.items():
+            if arm not in required:
+                continue
             sample = dict(actual_q=row['q'], actual_qd=row.get('v', [0.]*6),
                           device_timestamp_s=row.get('device_timestamp', row.get('device_timestamp_s')),
                           received_monotonic_s=row.get('received_monotonic_s', row.get('received')))

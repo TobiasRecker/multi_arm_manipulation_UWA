@@ -483,7 +483,7 @@ def test_uniform_retime_and_arc_resample_avoid_double_easing():
             env50.check_trajectory(arm, tr['points'])
             assert max(interpolation_peaks(tr, 2)) <= lim50['acceleration_rad_s2'] + 1e-8
 
-        # Arc-length resampling of present_z_min preserves ~69.2 s at 33% instead of ~96.6 s double-easing.
+        # TOPP along arc-length resampled present_z_min reaches ~36 s at 33% instead of ~96.6 s.
         pts = present_ph['trajectories']['left_rear']['points']
         times = np.array([p['time'] for p in pts])
         vals = np.zeros((len(times), 3, 24))
@@ -492,7 +492,7 @@ def test_uniform_retime_and_arc_resample_avoid_double_easing():
                 vals[:, ki, ai * 6:(ai + 1) * 6] = [p[key] for p in present_ph['trajectories'][arm]['points']]
         q_grid, knots = _arc_length_resample(times, vals, target_step=0.015, max_knots=200)
         t_new, _, _, _ = controller_spline(q_grid, knots, (0.1, 0.2, 2.0), 'present_z_min')
-        assert 60.0 < float(t_new[-1]) <= present_ph['duration_s'] + 1.0
+        assert 25.0 < float(t_new[-1]) <= present_ph['duration_s'] + 1.0
 
 
 def test_exact_min_neighbor_gap_matches_brute_force(tmp_path):

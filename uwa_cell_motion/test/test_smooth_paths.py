@@ -3,7 +3,8 @@ import sys
 import numpy as np
 import pytest
 sys.path.insert(0,str(Path(__file__).parents[1]))
-from uwa_cell_motion.smooth_paths import (curve,curve_bounds,plan_segment,progress,ramp_profile,
+from uwa_cell_motion.smooth_paths import (chord_parameterize,curve,curve_bounds,plan_segment,
+                                         plan_time_optimal,progress,ramp_profile,
                                          sample_segment,spatial_deviation)
 
 
@@ -46,3 +47,38 @@ def test_curve_bounds_cover_dense_derivatives():
 @pytest.mark.parametrize('caps',[(0,1,1),(1,-1,1),(1,1,float('nan'))])
 def test_invalid_limits(caps):
     with pytest.raises(ValueError):ramp_profile(*caps)
+
+
+def test_chord_parameterize_deduplicates_clusters_and_keeps_endpoints():
+    cluster=np.vstack([
+        np.zeros((8,2)),
+        np.column_stack([np.linspace(0.,2.,25),np.linspace(0.,1.,25)]),
+        np.tile([2.,1.],(6,1))+1e-4*np.random.default_rng(0).normal(size=(6,2)),
+    ])
+    cluster[-1]=[2.,1.]
+    qc,knots=chord_parameterize(cluster,min_step=.05)
+    assert len(qc)<len(cluster)-8
+    assert np.allclose(qc[0],cluster[0]) and np.allclose(qc[-1],cluster[-1])
+    assert knots[0]==0. and knots[-1]==1. and np.all(np.diff(knots)>0)
+
+
+def test_plan_time_optimal_eliminates_two_phase_ramp_slowdown():
+    # Two joined segments with dense standstill/ramp clusters and a corner turn,
+    # mimicking archive_path(present_z_min + present_y_min).
+    t1=np.linspace(0.,1.,50)
+    s1=.5-.5*np.cos(np.pi*t1)
+    seg1=np.column_stack([2.0*s1,0.5*s1,0.2*np.sin(np.pi*s1)])
+    seg2=np.column_stack([2.0+0.8*s1,0.5-2.5*s1,0.2*s1])
+    raw=np.vstack([seg1,seg2[1:]])
+    # Classic uniform-knot global scaling chokes on the dense ramp clusters.
+    classic=plan_segment(dict(kind='CARTESIAN_LINE',knots=np.linspace(0.,1.,len(raw)).tolist(),
+                              positions=raw.tolist(),check={}),velocity=.1,acceleration=.2,jerk=2.)
+    qc,knots=chord_parameterize(raw,min_step=.04)
+    times,values=plan_time_optimal(qc,knots,velocity=.1,acceleration=.2,jerk=2.)
+    assert times[0]==0. and np.all(np.diff(times)>0)
+    assert np.allclose(values[0,0],raw[0]) and np.allclose(values[-1,0],raw[-1])
+    assert np.allclose(values[[0,-1],1:],0.,atol=1e-10)
+    assert np.max(abs(values[:,1]))<=.1*(1+1e-6)
+    assert np.max(abs(values[:,2]))<=.2*(1+1e-6)
+    assert np.max(abs(values[:,1]))>=.080
+    assert times[-1]<classic['time_law']['duration_s']*0.65

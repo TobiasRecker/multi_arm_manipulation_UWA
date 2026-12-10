@@ -12,7 +12,7 @@ from uwa_cell_description.configuration import joint_names
 from uwa_cell_gazebo.charuco_views import Chain
 from uwa_cell_motion.common import ROBOT_IDS
 from uwa_cell_motion.object_transport import ObjectTransport
-from uwa_cell_motion.smooth_paths import curve, plan_segment, sample_segment
+from uwa_cell_motion.smooth_paths import curve, plan_segment, plan_time_optimal, sample_segment
 from .box_drawing import DrawingModel, PEN_LENGTH, SURFACES, WORKER
 from .core import ARMS, verify, write_json
 from .planning import support_exemptions
@@ -20,20 +20,25 @@ from .scene import apply_object
 from .workpiece_paths import point_segment_distance
 
 
-def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False):
+def controller_spline(rows, knots, limits, phase_id, *, allow_retime=False, time_optimal=True):
     """Joint limits and timing of the actual shared-controller interpolant."""
-    law = plan_segment(dict(kind='CARTESIAN_LINE' if len(rows)>2 else 'JOINT',
-        knots=knots.tolist(),positions=rows,check={}),
-        velocity=limits[0],acceleration=limits[1],jerk=limits[2])
-    duration = law['time_law']['duration_s']
-    # Keep the previous 4 mrad maximum travel between controller
-    # points, so speeding up preserves the spatial sweep resolution.
-    point_period = min(.04, .004 / law['smooth_bounds']['velocity_rad_s'])
-    times = np.linspace(0,duration,max(3,int(np.ceil(duration/point_period))+1))
-    values = np.stack([sample_segment(law,times,k) for k in (0,1,2)], axis=1)
-    # Preserve the exact rest conditions when spline evaluation rounds an endpoint.
-    values[[0, -1], 0] = np.asarray(rows)[[0, -1]]
-    values[[0, -1], 1:] = 0.
+    if time_optimal and len(rows) > 2:
+        times, values = plan_time_optimal(
+            rows, knots, velocity=limits[0], acceleration=limits[1], jerk=limits[2],
+        )
+    else:
+        law = plan_segment(dict(kind='CARTESIAN_LINE' if len(rows)>2 else 'JOINT',
+            knots=knots.tolist(),positions=rows,check={}),
+            velocity=limits[0],acceleration=limits[1],jerk=limits[2])
+        duration = law['time_law']['duration_s']
+        # Keep the previous 4 mrad maximum travel between controller
+        # points, so speeding up preserves the spatial sweep resolution.
+        point_period = min(.04, .004 / law['smooth_bounds']['velocity_rad_s'])
+        times = np.linspace(0,duration,max(3,int(np.ceil(duration/point_period))+1))
+        values = np.stack([sample_segment(law,times,k) for k in (0,1,2)], axis=1)
+        # Preserve the exact rest conditions when spline evaluation rounds an endpoint.
+        values[[0, -1], 0] = np.asarray(rows)[[0, -1]]
+        values[[0, -1], 1:] = 0.
     # The controller uses exactly these quintics. Check its coefficients
     # conservatively in Bernstein form and sample its realized geometry.
     spline = BPoly.from_derivatives(times, values)

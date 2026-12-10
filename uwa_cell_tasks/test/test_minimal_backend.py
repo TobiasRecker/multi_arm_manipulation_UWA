@@ -113,8 +113,8 @@ def test_minimal_planning_snapshot_needs_positions_without_stationarity_speed_or
         hardware_preparation.validate_planning_snapshot(missing)
 
 
-@pytest.mark.parametrize('selected', [None, 'right_front'])
-def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeypatch, selected):
+@pytest.mark.parametrize('selected, times_out', [(None, False), ('right_front', False), (None, True)])
+def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeypatch, selected, times_out):
     monkeypatch.setenv('ROS_DOMAIN_ID', '67')
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     callbacks, spins, alive, closed = [], [], [False], []
@@ -135,8 +135,20 @@ def test_shared_snapshot_waits_for_valid_complete_current_positions_only(monkeyp
         stamp = (99.95 if selected else 160.) if len(spins) == 1 else 100.
         records = {arm:dict(q=[.1]*6, v=[100.]*6, device_timestamp=42.,
                            received_monotonic_s=stamp) for arm in ((selected,) if selected else ROBOT_IDS)}
+        if times_out:
+            del records['left_front']
+            records['left_rear']['received_monotonic_s'] = 95.
+            records['right_front']['received_monotonic_s'] = 100.
+            records['right_rear'] = dict(received_monotonic_s=100., q=[0.])
         callbacks[0](Box(data=json.dumps(dict(records=records, model_signature='model-v1'))))
     monkeypatch.setattr(minimal_snapshot.rclpy, 'spin_once', spin)
+    if times_out:
+        with pytest.raises(TimeoutError) as error:
+            minimal_snapshot.observe(mode='mock', timeout=0.)
+        assert str(error.value).endswith('Left Front (no joint sample), Left Rear (last sample 5.0 s old), '
+                                         'Right Rear (invalid joint positions (0.0 s old))')
+        assert closed and not alive[0]
+        return
     result = minimal_snapshot.observe(mode='mock', timeout=1., arm=selected, received_after=100. if selected else 0.)
     assert len(spins) == 2 and closed and not alive[0]
     assert result['model_signature'] == 'model-v1'

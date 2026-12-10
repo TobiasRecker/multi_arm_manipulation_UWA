@@ -108,3 +108,42 @@ def scale_object_time(trajectory,cfg):
             points=[dict(positions=p['positions'],object_pose=p.get('object_pose')) for p in trajectory['points']])),
         statement='Identical positions and object poses, t/f, v*f, a*f^2, jerk*f^3')
     return seal(result)
+
+
+def timing_efficiency(trajectories, joint_limit_rad_s, *, duration_s=None, envelope=None,
+                      min_warn_duration_s=15., min_peak_utilization=.55):
+    """Measure joint speed utilization and flag unnecessarily slow non-probing motions."""
+    if not np.isfinite(joint_limit_rad_s) or joint_limit_rad_s<=0:
+        raise ValueError('Positive finite joint speed limit required')
+    max_path=0.;peak_speed=0.;dur=float(duration_s) if duration_s is not None else 0.
+    for trajectory in trajectories.values():
+        pts=trajectory['points']
+        if len(pts)<2:continue
+        qs=np.asarray([p['positions'] for p in pts],dtype=float)
+        vs=np.asarray([p.get('velocities') or np.zeros_like(pts[0]['positions']) for p in pts],dtype=float)
+        ts=np.asarray([p['time'] for p in pts],dtype=float)
+        max_path=max(max_path,float(np.max(np.sum(np.abs(np.diff(qs,axis=0)),axis=0))))
+        peak_speed=max(peak_speed,float(np.max(np.abs(vs))))
+        if duration_s is None:dur=max(dur,float(ts[-1]-ts[0]))
+    theoretical_min=max_path/float(joint_limit_rad_s)
+    peak_util=peak_speed/float(joint_limit_rad_s)
+    mean_util=min(1.,theoretical_min/dur) if dur>1e-9 else 1.
+    tcp_limited=False
+    if envelope is not None and peak_speed*1.25<=joint_limit_rad_s+1e-9 and max_path>.05:
+        factor=1.25
+        for arm,trajectory in trajectories.items():
+            pts=[dict(time=p['time']/factor,positions=p['positions'],
+                      velocities=(np.asarray(p['velocities'])*factor).tolist(),
+                      accelerations=(np.asarray(p['accelerations'])*factor**2).tolist())
+                 for p in trajectory['points'] if p.get('velocities') is not None]
+            if len(pts)<2:continue
+            try:envelope.check_trajectory(arm,pts)
+            except ValueError:
+                tcp_limited=True
+                break
+    slow=bool(dur>=min_warn_duration_s and max_path>.05 and peak_util<min_peak_utilization and not tcp_limited)
+    reason=(f'Slow motion: {dur:.1f}s for {max_path:.2f} rad (peak {peak_speed:.4f}/{joint_limit_rad_s:.4f} '
+            f'rad/s = {100*peak_util:.1f}%, theoretical min {theoretical_min:.1f}s)' if slow else None)
+    return dict(duration_s=dur,max_joint_path_rad=max_path,theoretical_min_s=theoretical_min,
+                peak_joint_speed_rad_s=peak_speed,peak_utilization=peak_util,mean_utilization=mean_util,
+                tcp_limited=tcp_limited,slow_warning=slow,warning_reason=reason)

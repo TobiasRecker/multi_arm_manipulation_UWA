@@ -42,7 +42,7 @@ from uwa_cell_motion.carton_paths import solve_near
 from uwa_cell_motion.common import PAIRS, ROBOT_IDS, config, sha
 from uwa_cell_motion.geometry import SphereModel
 from uwa_cell_motion.object_transport import skew
-from uwa_cell_motion.smooth_paths import plan_segment, sample_segment
+from uwa_cell_motion.smooth_paths import chord_parameterize, plan_segment, sample_segment
 from task_obstacles import append_boxes
 from uwa_cell_tasks.box_drawing import DrawingModel, STANDOFF, SURFACES
 from uwa_cell_tasks.contact_drawing import controller_spline
@@ -50,7 +50,7 @@ from uwa_cell_tasks.core import ARMS, seal
 from uwa_cell_tasks.reviewed_carton import START_TOLERANCE
 from carton_drawing_limits import JERK_RAD_S3, START_PERCENT, drawing_envelope, drawing_limits
 from uwa_cell_tasks.scene import append_obstacle_boxes, carton_shapes, right_table_mount_obstacles
-from uwa_cell_tasks.timing import interpolation_peaks
+from uwa_cell_tasks.timing import interpolation_peaks, timing_efficiency
 from uwa_cell_tasks.workpiece_paths import SurfacePolyline, point_segment_distance
 
 WORKER = 'left_rear'
@@ -964,7 +964,11 @@ def qualify_controller_phase(teacher, pid, states, prev_state, face=None, stroke
         raise ValueError(f'{pid}: phase junction discontinuity')
     rows[0] = [prev_state[j] for j in all_names_24]
     if knots is None:
-        knots = np.linspace(0.0, 1.0, len(rows))
+        if len(rows) > 2:
+            rows_arr, knots = chord_parameterize(rows, min_step=1e-6, min_points=min(6, len(rows)))
+            rows = rows_arr.tolist()
+        else:
+            knots = np.linspace(0.0, 1.0, len(rows))
     times, values, _, _ = controller_spline(rows, knots, hw_limits, pid, allow_retime=allow_retime)
     # A fixed joint stays exactly fixed in the dispatched spline, even if
     # interpolation of a short connector gives it numerical derivatives.

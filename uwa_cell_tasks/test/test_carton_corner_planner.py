@@ -312,3 +312,71 @@ def test_actual_axial_samples_follow_the_checked_step(monkeypatch, progress, end
         assert evidence['minimum_axial_travel_m'] == .0265
         assert evidence['maximum_axial_travel_m'] == .027
         assert evidence['possible_contact_bound_mm'] == 8.
+
+
+def test_timing_efficiency_flags_slow_motion_and_passes_topp():
+    from uwa_cell_tasks.timing import timing_efficiency
+
+    t_slow = np.linspace(0., 300., 61)
+    q_slow = np.linspace(0., 3.0, 61)
+    v_slow = np.full(61, 0.01)
+    slow_traj = dict(arm=dict(points=[
+        dict(time=float(t), positions=[float(q), 0., 0., 0., 0., 0.],
+             velocities=[float(v), 0., 0., 0., 0., 0.], accelerations=[0.] * 6)
+        for t, q, v in zip(t_slow, q_slow, v_slow)
+    ]))
+    slow_report = timing_efficiency(slow_traj, .1)
+    assert slow_report['slow_warning'] is True
+    assert slow_report['peak_utilization'] < .2
+
+    t_fast = np.linspace(0., 33., 61)
+    v_fast = 0.095 * np.sin(np.pi * t_fast / 33.)
+    q_fast = np.linspace(0., 3.0, 61)
+    fast_traj = dict(arm=dict(points=[
+        dict(time=float(t), positions=[float(q), 0., 0., 0., 0., 0.],
+             velocities=[float(v), 0., 0., 0., 0., 0.], accelerations=[0.] * 6)
+        for t, q, v in zip(t_fast, q_fast, v_fast)
+    ]))
+    fast_report = timing_efficiency(fast_traj, .1)
+    assert fast_report['slow_warning'] is False
+    assert fast_report['peak_utilization'] > .9
+
+
+def test_archive_path_deduplicates_ramp_clusters(monkeypatch):
+    planner = planning.CornerPlanner.__new__(planning.CornerPlanner)
+    stations = {'upright': np.eye(4), 'tilted': np.eye(4) * 2, 'turned': np.eye(4) * 3}
+    planner.stations = stations
+    planner.archive_object_inverse = np.eye(4)
+    planner.holder_chain = SimpleNamespace(forward=lambda rec: np.eye(4))
+    planner.object_pose = lambda st: stations['turned'] if st.get('done') else stations['upright']
+    solve_calls = []
+
+    def fake_solve(pose, prev):
+        solve_calls.append(pose)
+        return dict(prev, done=True)
+
+    planner.teacher = SimpleNamespace(solve=fake_solve)
+    n_names = len(planning.NAMES)
+    # 150s phases with standstill ends -> would yield ~600 clustered samples without resampling.
+    t = np.array([0., 45., 55., 95., 105., 150.])
+    base = np.array([0., 0., 0.25, 0.75, 1.0, 1.0])
+
+    def fake_arrays(src, names):
+        vals = np.zeros((6, 3, n_names))
+        vals[:, 0, 0] = base + float(src['offset'])
+        return t, vals
+
+    planner.scene = SimpleNamespace(archived={
+        'present_z_min': {'offset': 0.},
+        'present_y_min': {'offset': 1.},
+    })
+    monkeypatch.setattr(planning.drawing, 'phase_controller_arrays', fake_arrays)
+    start = {j: 0. for j in planning.NAMES}
+    path, progress = planner.archive_path(stations['upright'], stations['turned'], start)
+    q0 = np.array([row[planning.NAMES[0]] for row in progress], dtype=float)
+    steps = np.abs(np.diff(q0))
+    assert len(path) < 120
+    assert np.min(steps) > 0.015
+    assert np.max(steps) < 0.03
+    assert len(path) == len(progress)
+    assert len(solve_calls) == len(path) - 1
